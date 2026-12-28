@@ -16,7 +16,7 @@ Visit **http://127.0.0.1:8787**. Create the owner username and a unique password
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
-This service binds only to loopback. For use from another device, put it behind a correctly configured HTTPS reverse proxy with access controls; never expose Waitress directly. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely: losing the key makes app settings unreadable. Do not commit either. A stolen password verifier can impersonate the owner: see [security limitations](docs/architecture.md#security-boundary).
+This service binds only to loopback. For use from another device, put it behind a correctly configured HTTPS reverse proxy with access controls; never expose Waitress directly. The dashboard does **not** encrypt or copy OpenCode's source database. After login, all API traffic is sealed in per-session AES-256-GCM envelopes derived from a fresh ECDH key exchange that is regenerated on every login; this protects against passive eavesdroppers and traffic loggers but is **not** a substitute for TLS and does not stop an active man-in-the-middle (see [security limitations](docs/architecture.md#security-boundary)). Back up both `data/stats.sqlite3` and `data/secret.key` securely: losing the key makes app settings unreadable. Do not commit either. A stolen password verifier can impersonate the owner: see [security limitations](docs/architecture.md#security-boundary).
 
 ## Explore
 
@@ -25,7 +25,7 @@ This service binds only to loopback. For use from another device, put it behind 
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping, estimated user text volume.
 - **LLM servers**: compact status view with a heartbeat on each ping, automatic checks every five minutes, manual checks and encrypted 24-hour response-time history.
-- **Configuration**: source database path, monitored servers, appearance.
+- **Configuration**: source database path, monitored servers, appearance, and the auto-refresh interval (15–120 seconds). The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.
 

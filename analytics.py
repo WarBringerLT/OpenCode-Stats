@@ -79,7 +79,9 @@ def read_stats(path: str) -> dict:
             "COALESCE(SUM(CASE WHEN type='assistant' THEN "
             "CAST(json_extract(data,'$.tokens.input') AS INTEGER) ELSE 0 END),0) AS input, "
             "COALESCE(SUM(CASE WHEN type='assistant' THEN "
-            "CAST(json_extract(data,'$.tokens.output') AS INTEGER) ELSE 0 END),0) AS output "
+            "CAST(json_extract(data,'$.tokens.output') AS INTEGER) ELSE 0 END),0) AS output, "
+            "COALESCE(SUM(CASE WHEN type='assistant' THEN "
+            "CAST(json_extract(data,'$.tokens.cache.read') AS INTEGER) ELSE 0 END),0) AS cache "
             "FROM session_message WHERE time_created >= ? "
             "GROUP BY day ORDER BY day",
             (int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp() * 1000),),

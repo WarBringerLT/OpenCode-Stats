@@ -7,6 +7,14 @@ let stats = null;
 let config = null;
 let selectedServer = null;
 let checkingServers = false;
+let lastHash = null;
+let refreshTimer = null;
+let refreshing = false;
+let wasNarrow = false;
+// Per-login transport encryption: a fresh ECDH pair per login, derived AES-256-GCM
+// key held only in this tab's JS heap. Never written to cookies or storage.
+let encPrivate = null;
+let sessionKey = null;
 const lastCheckTimes = new Map();
 const $ = (selector) => document.querySelector(selector);
 const text = (node, value) => { node.textContent = String(value); return node; };
@@ -19,20 +27,92 @@ const fmt = (n) => new Intl.NumberFormat().format(n || 0);
 const compact = (n) => new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(n || 0);
 const bytes = (value) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4-value.length%4)%4)), c => c.charCodeAt(0));
 const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+function unbytes(value) {
+  const raw = atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4));
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+// ---- Per-session transport encryption ------------------------------------
+// Handshake endpoints (/api/status, /api/challenge, /api/login, /api/setup)
+// speak plaintext because no session key exists yet. Every other API call uses
+// AES-256-GCM envelopes with the key derived from a fresh ECDH exchange done
+// during login; the key lives only in this tab's heap and dies with the tab.
+// The derivation is done manually (deriveBits + HMAC) instead of WebCrypto's
+// ECDH deriveKey, which is broken in some builds; the output is byte-identical
+// to the server's HKDF-SHA256: PRK = HMAC(salt, shared), T(1) = HMAC(PRK, info||0x01).
+async function generateEcdhPair() {
+  try {
+    return await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, []);
+  } catch {
+    // Some engines reject empty usages for ECDH key generation.
+    return await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]);
+  }
+}
+async function sessionKeyFrom(serverPubRaw) {
+  const serverPub = await crypto.subtle.importKey("raw", serverPubRaw,
+    { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: serverPub }, encPrivate, 256);
+  const salt = encoder.encode("opencode-stats-salt-v1");
+  const info = encoder.encode("opencode-stats-session-v1:" + token);
+  const saltKey = await crypto.subtle.importKey("raw", salt, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const prk = new Uint8Array(await crypto.subtle.sign("HMAC", saltKey, shared));
+  const prkKey = await crypto.subtle.importKey("raw", prk, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const block = new Uint8Array(info.length + 1);
+  block.set(info);
+  block[info.length] = 1;
+  const okm = new Uint8Array(await crypto.subtle.sign("HMAC", prkKey, block));
+  return crypto.subtle.importKey("raw", okm.subarray(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function sealEnvelope(method, path, payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: encoder.encode(token + ":" + method + ":" + path) },
+    sessionKey, encoder.encode(JSON.stringify(payload ?? {}))));
+  return { enc: 1, iv: b64url(iv), ct: b64url(ct) };
+}
+async function openEnvelope(method, path, envelope) {
+  const plaintext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: unbytes(envelope.iv),
+      additionalData: encoder.encode(token + ":" + method + ":" + path) },
+    sessionKey, unbytes(envelope.ct));
+  return JSON.parse(new TextDecoder().decode(plaintext));
+}
+function b64url(input) {
+  const bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : input;
+  let str = "";
+  for (const byte of bytes) str += String.fromCharCode(byte);
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
 
 async function api(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
   const headers = {"Content-Type":"application/json"};
   if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(path, {...options, headers, cache:"no-store", credentials:"omit"});
-  const result = await response.json();
+  const fetchOptions = {...options, headers, cache:"no-store", credentials:"omit"};
+  // Non-handshake writes travel as sealed envelopes; the server refuses plaintext.
+  if (method !== "GET" && sessionKey) {
+    fetchOptions.body = JSON.stringify(await sealEnvelope(method, path, JSON.parse(options.body || "{}")));
+  }
+  const response = await fetch(path, fetchOptions);
+  let result;
+  try { result = await response.json(); } catch { result = null; }
+  if (result && result.enc === 1 && sessionKey) {
+    try { result = await openEnvelope(method, path, result); } catch { result = null; }
+  }
   if (!response.ok) {
     if (response.status === 401 && token) lockTab();
-    throw Error(result.error || `Request failed (${response.status})`);
+    throw Error((result && result.error) || `Request failed (${response.status})`);
   }
   return result;
 }
 function lockTab() {
   token = null; stats = null; config = null;
+  encPrivate = null; sessionKey = null;
+  lastHash = null;
+  clearTimeout(refreshTimer); refreshTimer = null;
+  closeAccountPanel(); closeSidebar();
   $("#app").classList.add("hidden");
   $("#auth").classList.remove("hidden");
   $("#password").value = "";
@@ -57,21 +137,35 @@ async function authenticate(event) {
     );
     const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign", "verify"]);
     const publicKey = b64(await crypto.subtle.exportKey("spki", pair.publicKey));
-    const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}`);
+    // Fresh ECDH pair for this login only; enc_key is committed into the signed
+    // message so a substituted point breaks both the HMAC proof and the signature.
+    const encPair = await generateEcdhPair();
+    encPrivate = encPair.privateKey;
+    const encKey = b64(await crypto.subtle.exportKey("raw", encPair.publicKey));
+    const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}:${encKey}`);
     const hmacKey = await crypto.subtle.importKey("raw", verifier, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
     const proof = b64(await crypto.subtle.sign("HMAC", hmacKey, message));
     const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
-    const body = {nonce:challenge.nonce, username_hash:usernameHash, public_key:publicKey, proof, signature};
+    const body = {nonce:challenge.nonce, username_hash:usernameHash, public_key:publicKey, enc_key:encKey, proof, signature};
     if (challenge.setup) body.verifier = b64(verifier);
     if (challenge.recovery) body.recovery_code = $("#recovery-code").value.trim();
     const result = await api(challenge.setup ? "/api/setup" : "/api/login", {method:"POST", body:JSON.stringify(body)});
     token = result.token;
+    // Rebuild the server's uncompressed P-256 point (0x04 || x || y) and derive
+    // the session key; it never leaves this tab and is destroyed on lock/logout.
+    const serverPoint = new Uint8Array(65);
+    serverPoint[0] = 4;
+    serverPoint.set(unbytes(result.enc_pub.x), 1);
+    serverPoint.set(unbytes(result.enc_pub.y), 33);
+    sessionKey = await sessionKeyFrom(serverPoint);
     $("#password").value = "";
     $("#recovery-code").value = "";
     $("#auth").classList.add("hidden");
     $("#app").classList.remove("hidden");
     await loadDashboard();
+    await startRefreshLoop();
   } catch (error) {
+    encPrivate = null; sessionKey = null;
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
   } finally { submit.disabled = false; }
 }
@@ -101,33 +195,88 @@ function chart(daily) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox","0 0 720 190"); svg.setAttribute("preserveAspectRatio","none");
   const indexed = new Map(daily.map(d=>[d.day,d]));
-  const source = Array.from({length:90},(_,i)=>{
+  const dates = Array.from({length:90},(_,i)=>{
     const date = new Date();
     date.setUTCHours(0,0,0,0);
     date.setUTCDate(date.getUTCDate() - 89 + i);
-    return indexed.get(date.toISOString().slice(0,10)) || {input:0,output:0};
+    return date.toISOString().slice(0,10);
   });
-  const max = Math.max(1,...source.map(d => (d.input||0) + (d.output||0)));
+  const source = dates.map(day => indexed.get(day) || {input:0,output:0,cache:0});
+  const max = Math.max(1, ...source.map(d => (d.input||0) + (d.output||0) + (d.cache||0)));
   for (let i=0;i<4;i++) {
     const line = document.createElementNS(svg.namespaceURI,"line");
     for (const [key,value] of Object.entries({x1:0,x2:720,y1:15+i*51,y2:15+i*51,stroke:"var(--line)","stroke-dasharray":"3 5"})) line.setAttribute(key,value);
     svg.append(line);
   }
-  function draw(key,color,fill) {
-    const points = source.map((d,i) => [source.length < 2 ? 0 : i*720/(source.length-1), 173 - (d[key]||0)*148/max]);
-    if (!points.length) return;
-    const path = document.createElementNS(svg.namespaceURI,"path");
-    path.setAttribute("d", "M" + points.map(p => p.join(",")).join(" L") + (fill ? " L720,173 L0,173 Z" : ""));
-    path.setAttribute("fill",fill ? "rgba(var(--accent-rgb),.08)" : "none");
-    path.setAttribute("stroke",fill ? "none" : color);
-    path.setAttribute("stroke-width",fill ? "0" : "2");
-    path.setAttribute("vector-effect","non-scaling-stroke");
-    svg.append(path);
-  }
-  draw("input","",true);
-  draw("input","var(--accent)",false);
-  draw("output","#81828a",false);
+  const xAt = i => source.length < 2 ? 0 : i*720/(source.length-1);
+  const yAt = v => 173 - v*148/max;
+  // Stacked area, bottom to top: cache (gray), input (accent), output (deep blue).
+  const bands = [
+    {key:"cache", fill:"rgba(138,141,150,.35)", stroke:"var(--chart-cache)"},
+    {key:"input", fill:"rgba(var(--accent-rgb),.5)", stroke:"var(--accent)"},
+    {key:"output", fill:"var(--chart-output)", stroke:"var(--chart-output)", opacity:.85}
+  ];
+  const tops = [];
+  let base = source.map(()=>0);
+  bands.forEach(band => {
+    const bottom = base;
+    const top = base.map((v,i) => v + (source[i][band.key]||0));
+    tops.push(top); base = top;
+    const crest = top.map((v,i) => `${xAt(i)},${yAt(v)}`);
+    const floor = bottom.map((v,i) => `${xAt(i)},${yAt(v)}`).reverse();
+    const area = document.createElementNS(svg.namespaceURI,"path");
+    area.setAttribute("d", "M" + crest.join(" L") + " L" + floor.join(" L") + " Z");
+    area.setAttribute("fill", band.fill);
+    if (band.opacity !== undefined) area.setAttribute("fill-opacity", band.opacity);
+    svg.append(area);
+    const edge = document.createElementNS(svg.namespaceURI,"path");
+    edge.setAttribute("d", "M" + crest.join(" L"));
+    edge.setAttribute("fill","none");
+    edge.setAttribute("stroke", band.stroke);
+    edge.setAttribute("stroke-width","1.5");
+    edge.setAttribute("vector-effect","non-scaling-stroke");
+    svg.append(edge);
+  });
+  const guide = svgElement("line",{x1:0,x2:0,y1:15,y2:173,stroke:"var(--muted)","stroke-width":1,"stroke-dasharray":"3 4",opacity:0});
+  svg.append(guide);
+  const dots = bands.map(band => svgElement("circle",{r:3,fill:band.stroke,stroke:"var(--surface)","stroke-width":1.5,"vector-effect":"non-scaling-stroke",opacity:0}));
+  dots.forEach(dot => svg.append(dot));
+  const hideTrendTip = () => {
+    guide.setAttribute("opacity",0);
+    dots.forEach(dot => dot.setAttribute("opacity",0));
+    $("#calendar-tooltip").classList.add("hidden");
+  };
+  svg.addEventListener("pointermove", event => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const idx = Math.max(0, Math.min(89, Math.round((event.clientX - rect.left) / rect.width * 89)));
+    const xx = xAt(idx);
+    guide.setAttribute("x1",xx); guide.setAttribute("x2",xx); guide.setAttribute("opacity",1);
+    tops.forEach((top,bandIndex) => {
+      dots[bandIndex].setAttribute("cx",xx);
+      dots[bandIndex].setAttribute("cy",yAt(top[idx]));
+      dots[bandIndex].setAttribute("opacity",1);
+    });
+    const input = source[idx].input||0, output = source[idx].output||0, cache = source[idx].cache||0;
+    const total = make("small","tip-row tip-total");
+    total.append(document.createTextNode("Total"), make("b","",fmt(input+output+cache)));
+    showTip([
+      make("strong","",new Date(dates[idx]+"T00:00:00Z").toLocaleDateString("en",{
+        timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
+      })),
+      tipRow("Input","tip-input",input),
+      tipRow("Output","tip-output",output),
+      tipRow("Cache","tip-cache",cache),
+      total
+    ], event);
+  });
+  svg.addEventListener("pointerleave", hideTrendTip);
   mount.append(svg);
+}
+function tipRow(label, cls, value) {
+  const row = make("span","tip-row");
+  row.append(make("i","tip-dot " + cls), document.createTextNode(label), make("b","",fmt(value)));
+  return row;
 }
 function make(tag, cls, value) {
   const node = document.createElement(tag);
@@ -135,20 +284,48 @@ function make(tag, cls, value) {
   if (value !== undefined) node.textContent = value;
   return node;
 }
-function showDayTooltip(node, day, daily, event) {
+function showTip(children, event, anchor) {
   const tip=$("#calendar-tooltip");
+  tip.replaceChildren(...children);
+  tip.classList.remove("hidden");
+  const box=tip.getBoundingClientRect();
+  const rect=anchor?.getBoundingClientRect();
+  const x=event?.clientX ?? rect?.left ?? 8;
+  const y=event?.clientY ?? rect?.top ?? 8;
+  tip.style.left=Math.max(8,Math.min(window.innerWidth-box.width-8,x+14))+"px";
+  tip.style.top=Math.max(8, y-box.height-14)+"px";
+}
+function showDayTooltip(node, day, daily, event) {
   const date=new Date(day.date+"T00:00:00Z").toLocaleDateString("en",{
     timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
   });
-  tip.replaceChildren(make("strong","",date),
+  showTip([make("strong","",date),
     make("span","",`${fmt(day.count)} sessions · ${fmt(daily?.messages||0)} messages`),
-    make("small","",`${compact((daily?.input||0)+(daily?.output||0))} reported input + output tokens`));
-  tip.classList.remove("hidden");
-  const box=tip.getBoundingClientRect();
-  const x=event?.clientX ?? node.getBoundingClientRect().left;
-  const y=event?.clientY ?? node.getBoundingClientRect().top;
-  tip.style.left=Math.max(8,Math.min(window.innerWidth-box.width-8,x+14))+"px";
-  tip.style.top=Math.max(8, y-box.height-14)+"px";
+    make("small","",`${compact((daily?.input||0)+(daily?.output||0))} reported input + output tokens`)], event, node);
+}
+function hourTip(bar, hour, count, event) {
+  const end = (hour+1)%24;
+  showTip([make("strong","",`${String(hour).padStart(2,"0")}:00 – ${String(end).padStart(2,"0")}:00 UTC`),
+    make("span","",`${fmt(count)} sessions started`)], event, bar);
+}
+function closeSidebar() {
+  document.body.classList.remove("sidebar-open");
+  $("#mobile-menu").setAttribute("aria-expanded","false");
+}
+function toggleSidebar() {
+  const open = document.body.classList.toggle("sidebar-open");
+  $("#mobile-menu").setAttribute("aria-expanded", String(open));
+}
+function closeAccountPanel() {
+  $("#account-panel").classList.add("hidden");
+  $("#account-menu").setAttribute("aria-expanded","false");
+}
+function toggleAccountPanel() {
+  const nowHidden = $("#account-panel").classList.toggle("hidden");
+  $("#account-menu").setAttribute("aria-expanded", String(!nowHidden));
+}
+async function signOut() {
+  try { await api("/api/logout",{method:"POST",body:"{}"}); } finally { lockTab(); }
 }
 async function previewDay(date) {
   const dialog=$("#day-dialog");
@@ -200,7 +377,13 @@ function renderDashboard(data) {
   data.hours_utc.forEach((count,hour) => {
     const bar = make("div","hour-bar" + (hour===peak ? " peak" : ""));
     bar.style.height = Math.max(3, count/max*100) + "%";
-    bar.title = `${hour}:00 UTC · ${fmt(count)} sessions`;
+    bar.tabIndex = 0;
+    bar.setAttribute("aria-label",`${String(hour).padStart(2,"0")}:00 UTC · ${fmt(count)} sessions`);
+    bar.addEventListener("pointerenter",event=>hourTip(bar,hour,count,event));
+    bar.addEventListener("pointermove",event=>hourTip(bar,hour,count,event));
+    bar.addEventListener("focus",event=>hourTip(bar,hour,count,event));
+    bar.addEventListener("pointerleave",()=>$("#calendar-tooltip").classList.add("hidden"));
+    bar.addEventListener("blur",()=>$("#calendar-tooltip").classList.add("hidden"));
     hours.append(bar);
   });
   text($("#peak-label"),"Peak: " + String(peak).padStart(2,"0") + ":00–" + String((peak+1)%24).padStart(2,"0") + ":00 UTC · " + fmt(max) + " sessions");
@@ -232,14 +415,16 @@ function renderDashboard(data) {
     node.addEventListener("click",()=>previewDay(day.date));
     cal.append(node);
   });
-  text($("#calendar-total"),fmt(data.calendar.reduce((sum,d)=>sum+d.count,0))+" SESSIONS");
-  text($("#active-days"),fmt(data.calendar.filter(d=>d.count).length)+" ACTIVE DAYS");
+  const totalSessions = make("b","stat-num",fmt(data.calendar.reduce((sum,d)=>sum+d.count,0)));
+  $("#calendar-total").replaceChildren(totalSessions,document.createTextNode(" SESSIONS"));
+  const activeCount = make("b","stat-num",fmt(data.calendar.filter(d=>d.count).length));
+  $("#active-days").replaceChildren(activeCount,document.createTextNode(" ACTIVE DAYS"));
   const preview = $("#project-preview"); preview.replaceChildren();
   (data.projects.slice(0,4)).forEach(p => {
     const row = make("div","project-entry");
     row.append(make("span","project-glyph","▧"));
     const copy = make("div","project-copy");
-    copy.append(make("b","",p.name),make("small","",`${fmt(p.sessions)} lifetime sessions`));
+    copy.append(make("b","",p.name),make("small","",`${fmt(p.sessions)} total sessions`));
     row.append(copy,make("strong","",fmt(p.recent)));
     preview.append(row);
   });
@@ -260,12 +445,21 @@ function renderDashboard(data) {
   });
   table($("#model-table"),["MODEL","ASSISTANT MESSAGES","INPUT","OUTPUT"],
     data.models.map(m => [m.name,fmt(m.messages),fmt(m.input),fmt(m.output)]));
+  const scroller = $(".calendar-scroll");
+  if (window.matchMedia("(max-width:760px)").matches) scroller.scrollLeft = scroller.scrollWidth;
+  wasNarrow = window.matchMedia("(max-width:760px)").matches;
+}
+function renderServerCard(entries) {
+  const total = entries.length;
+  const online = entries.filter(s=>s.latest?.healthy).length;
+  text($("#stat-servers"), total ? `${online} / ${total}` : "—");
+  text($("#stat-servers-foot"), total ? "Online / total tracked" : "No servers tracked yet");
 }
 async function loadDashboard() {
   try {
-    const [data, settings] = await Promise.all([api("/api/stats"),api("/api/config")]);
+    const [data, settings, servers] = await Promise.all([api("/api/stats"),api("/api/config"),api("/api/servers")]);
     stats = data; config = settings;
-    renderDashboard(data); renderConfig(settings);
+    renderDashboard(data); renderConfig(settings); renderServerCard(servers);
   } catch (error) {
     if (!token) return;
     const alert = $("#db-alert");
@@ -273,6 +467,55 @@ async function loadDashboard() {
     alert.classList.remove("hidden");
     try { config = await api("/api/config"); renderConfig(config); } catch (_) { /* Already reported */ }
   }
+}
+async function syncHash() {
+  try { lastHash = (await api("/api/stats/fingerprint")).hash; } catch (_) { /* The next cycle will retry */ }
+}
+async function startRefreshLoop() {
+  clearTimeout(refreshTimer);
+  await syncHash();
+  refreshCycle();
+}
+function refreshCycle() {
+  clearTimeout(refreshTimer);
+  const seconds = Number(config?.refresh_interval) || 60;
+  refreshTimer = setTimeout(async () => {
+    if (!token) return;
+    if (document.visibilityState !== "visible") { refreshCycle(); return; }
+    await pollFingerprint();
+    refreshCycle();
+  }, seconds*1000);
+}
+async function pollFingerprint() {
+  if (refreshing || !token) return;
+  refreshing = true;
+  let changed = false;
+  try {
+    const result = await api("/api/stats/fingerprint");
+    changed = result.hash !== lastHash;
+    if (changed) lastHash = result.hash;
+  } catch (error) {
+    const alert = $("#db-alert");
+    if (alert.classList.contains("hidden")) {
+      alert.textContent = error.message + " Open Configuration to check the database path.";
+      alert.classList.remove("hidden");
+    }
+  } finally { refreshing = false; }
+  if (changed) await silentRefresh();
+}
+async function silentRefresh() {
+  if (refreshing || !token) return;
+  refreshing = true;
+  try {
+    const [data, servers] = await Promise.all([api("/api/stats"),api("/api/servers")]);
+    stats = data;
+    renderDashboard(data); renderServerCard(servers);
+    $("#db-alert").classList.add("hidden");
+  } catch (error) {
+    const alert = $("#db-alert");
+    alert.textContent = error.message + " Open Configuration to check the database path.";
+    alert.classList.remove("hidden");
+  } finally { refreshing = false; }
 }
 function serverField(name="",url="") {
   const row = make("div","server-field");
@@ -287,6 +530,9 @@ function serverField(name="",url="") {
 }
 function renderConfig(settings) {
   $("#db-path").value=settings.database || "";
+  const intervals=[...$("#refresh-interval").options].map(option=>Number(option.value));
+  const interval=intervals.includes(Number(settings.refresh_interval))?Number(settings.refresh_interval):60;
+  $("#refresh-interval").value=String(interval);
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -295,7 +541,7 @@ async function saveConfig() {
     name:row.children[0].value.trim(),url:row.children[1].value.trim()
   }));
   try {
-    await api("/api/config",{method:"PUT",body:JSON.stringify({database:$("#db-path").value.trim(),servers})});
+    await api("/api/config",{method:"PUT",body:JSON.stringify({database:$("#db-path").value.trim(),servers,refresh_interval:Number($("#refresh-interval").value)})});
     $("#settings-message").textContent="Configuration saved securely.";
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
@@ -421,7 +667,7 @@ function view(name) {
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration"};
   text($("#breadcrumb"),labels[name]||name);
-  $("#sidebar").classList.remove("mobile-open");
+  closeSidebar();
   if(name==="servers") loadServers(true);
   window.scrollTo({top:0,behavior:"smooth"});
 }
@@ -457,9 +703,39 @@ document.addEventListener("DOMContentLoaded",async()=>{
     input.type=input.type==="password"?"text":"password";
   });
   document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>view(button.dataset.view)));
-  $("#mobile-menu").addEventListener("click",()=>$("#sidebar").classList.toggle("mobile-open"));
+  $("#mobile-menu").addEventListener("click",toggleSidebar);
+  $("#sidebar-backdrop").addEventListener("click",closeSidebar);
+  $("#account-menu").addEventListener("click",event=>{event.stopPropagation();toggleAccountPanel();});
+  $("#account-panel").addEventListener("click",event=>event.stopPropagation());
+  document.addEventListener("click",closeAccountPanel);
+  $("#account-signout").addEventListener("click",signOut);
+  document.addEventListener("keydown",event=>{
+    if(event.key!=="Escape") return;
+    closeAccountPanel();
+    closeSidebar();
+  });
+  window.addEventListener("resize",()=>{
+    if(window.innerWidth>760) closeSidebar();
+    const narrow=window.matchMedia("(max-width:760px)").matches;
+    if(narrow && !wasNarrow && stats){
+      const scroller=$(".calendar-scroll");
+      scroller.scrollLeft=scroller.scrollWidth;
+    }
+    wasNarrow=narrow;
+  });
+  document.addEventListener("visibilitychange",async()=>{
+    if(document.visibilityState==="visible" && token){
+      clearTimeout(refreshTimer);
+      await pollFingerprint();
+      refreshCycle();
+    }
+  });
   $("#collapse").addEventListener("click",()=>$("#sidebar").classList.toggle("collapsed"));
-  $("#refresh").addEventListener("click",loadDashboard);
+  $("#refresh").addEventListener("click",async()=>{
+    await loadDashboard();
+    await syncHash();
+    refreshCycle();
+  });
   $("#probe-refresh").addEventListener("click",()=>loadServers(true));
   $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
   $("#day-dialog").addEventListener("click",event=>{
@@ -470,9 +746,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   },60_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
-  $("#logout").addEventListener("click",async()=>{
-    try { await api("/api/logout",{method:"POST",body:"{}"}); } finally { lockTab(); }
-  });
+  $("#logout").addEventListener("click",signOut);
   try {
     const status=await api("/api/status");
     setupMode=!status.setup;

@@ -22,7 +22,8 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHand
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from flask import Flask, jsonify, render_template, request
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
 from recovery import RECOVERY_AAD
@@ -34,14 +35,23 @@ SESSION_TTL = 30 * 60
 PROBE_INTERVAL = 5 * 60
 HISTORY_WINDOW = 24 * 60 * 60 * 1000
 AAD = b"opencode-stats-config-v1"
+REFRESH_INTERVAL = 60
+REFRESH_MIN = 15
+REFRESH_MAX = 120
+# Per-session transport encryption: every login performs a fresh ECDH exchange;
+# the derived AES-256-GCM key lives only in server memory for that session.
+SESSION_KDF_SALT = b"opencode-stats-salt-v1"
+SESSION_KDF_INFO = b"opencode-stats-session-v1:"
+# Endpoints that speak plaintext because no session key exists yet (or is being dropped).
+HANDSHAKE_PATHS = frozenset({"/api/status", "/api/challenge", "/api/login", "/api/setup"})
 
 
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
-def unb64(value: str) -> bytes:
-    if not isinstance(value, str) or len(value) > 2048:
+def unb64(value: str, limit: int = 2048) -> bytes:
+    if not isinstance(value, str) or len(value) > limit:
         raise ValueError("Invalid encoding")
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
@@ -80,6 +90,42 @@ def validate_endpoint(value: str) -> str:
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+# Content fingerprints of the source database for client auto-refresh polling.
+# The stat signature (size + nanosecond mtime of the main file and its WAL) lets
+# unchanged databases cost O(1); any stat change triggers a full streamed SHA-256
+# of the real content, so the hash only changes when bytes actually changed.
+_fingerprints: dict[str, tuple[tuple, str]] = {}
+
+
+def _file_signature(path: Path):
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_size, stat.st_mtime_ns)
+
+
+def db_fingerprint(path: str) -> str:
+    main = Path(path).expanduser()
+    wal = main.with_name(main.name + "-wal")
+    signature = (str(main), _file_signature(main), _file_signature(wal))
+    cached = _fingerprints.get(signature[0])
+    if cached is not None and cached[0] == signature:
+        return cached[1]
+    if signature[1] is None:
+        raise ValueError("Database file not found.")
+    digest = hashlib.sha256()
+    for target in (main, wal):
+        if not target.exists():
+            continue
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    value = digest.hexdigest()
+    _fingerprints[signature[0]] = (signature, value)
+    return value
 
 
 def probe(url: str) -> dict:
@@ -121,7 +167,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         raise RuntimeError("Invalid app encryption secret. Restore the original secret.key.")
     lock = threading.RLock()
     challenges: dict[str, tuple[float, str, str, str]] = {}
-    sessions: dict[str, float] = {}
+    # token -> {"expiry": monotonic seconds, "key": 32-byte AES-256-GCM session key}
+    sessions: dict[str, dict] = {}
     attempts: dict[str, deque] = defaultdict(deque)
 
     @contextmanager
@@ -164,8 +211,13 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         with connect() as conn:
             row = conn.execute("SELECT nonce, ciphertext FROM encrypted_config WHERE id=1").fetchone()
         if row is None:
-            return {"database": default_database(), "servers": []}
-        return json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
+            return {"database": default_database(), "servers": [], "refresh_interval": REFRESH_INTERVAL}
+        value = json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
+        interval = value.get("refresh_interval", REFRESH_INTERVAL)
+        if isinstance(interval, bool) or not isinstance(interval, int) or not REFRESH_MIN <= interval <= REFRESH_MAX:
+            interval = REFRESH_INTERVAL
+        value["refresh_interval"] = interval
+        return value
 
     def save_config(verifier: bytes, value: dict) -> None:
         nonce = secrets.token_bytes(12)
@@ -228,6 +280,21 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 app.logger.exception("Server monitor cycle failed")
             time.sleep(PROBE_INTERVAL)
 
+    def start_session(token: str, client_public: ec.EllipticCurvePublicKey) -> tuple[bytes, dict]:
+        # Fresh server-side ephemeral ECDH key per login; the shared secret and the
+        # derived AES key never cross the network. HKDF binds the token so a session
+        # key can never be reused by another session.
+        server = ec.generate_private_key(ec.SECP256R1())
+        shared = server.exchange(ec.ECDH(), client_public)
+        key = HKDF(algorithm=hashes.SHA256(), length=32, salt=SESSION_KDF_SALT,
+                   info=SESSION_KDF_INFO + token.encode("ascii")).derive(shared)
+        numbers = server.public_key().public_numbers()
+        return key, {"x": b64(numbers.x.to_bytes(32, "big")),
+                     "y": b64(numbers.y.to_bytes(32, "big"))}
+
+    def aad() -> bytes:
+        return f"{g.session_token}:{request.method}:{request.path}".encode("ascii")
+
     def fail(message="Authentication failed.", status=401):
         return jsonify({"error": message}), status
 
@@ -243,24 +310,57 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.after_request
+    def encrypt_api_response(response):
+        # Authenticated /api/* JSON travels as AES-GCM envelopes. Plaintext remains
+        # only for handshake endpoints and unauthenticated failures (no key exists).
+        key = g.get("session_key")
+        if key is not None and response.mimetype == "application/json":
+            iv = secrets.token_bytes(12)
+            body = AESGCM(key).encrypt(iv, response.get_data(), aad())
+            response.set_data(json.dumps({"enc": 1, "iv": b64(iv), "ct": b64(body)}).encode())
+        return response
+
     @app.before_request
     def guard():
-        if request.path.startswith("/api/") and request.method != "GET":
+        if not request.path.startswith("/api/"):
+            return
+        if request.method != "GET":
             origin = request.headers.get("Origin")
             if origin and origin != request.host_url.rstrip("/"):
                 return fail("Origin mismatch.", 403)
-        if request.path.startswith("/api/") and request.content_length and request.content_length > 16_384:
+        if request.content_length and request.content_length > 16_384:
             return fail("Request too large.", 413)
-        if request.path.startswith("/api/") and request.path not in (
-            "/api/status", "/api/challenge", "/api/login", "/api/setup"
-        ):
-            token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-            with lock:
-                expiry = sessions.get(token, 0)
-                if expiry < time.monotonic():
-                    sessions.pop(token, None)
-                    return fail()
-                sessions[token] = time.monotonic() + SESSION_TTL
+        if request.path in HANDSHAKE_PATHS:
+            return
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        now = time.monotonic()
+        with lock:
+            for expired in [key for key, entry in sessions.items() if entry["expiry"] < now]:
+                sessions.pop(expired, None)
+            session = sessions.get(token)
+            if session is None:
+                return fail()
+            session["expiry"] = now + SESSION_TTL
+        g.session_token = token
+        g.session_key = session["key"]
+        if request.method != "GET":
+            # Every non-handshake request body must arrive as a sealed envelope;
+            # anything else is refused before it is parsed (fail closed).
+            body = request.get_json(silent=True)
+            try:
+                if not isinstance(body, dict) or body.get("enc") != 1:
+                    raise ValueError("Envelope required.")
+                iv = unb64(body["iv"], 64)
+                if len(iv) != 12:
+                    raise ValueError("Invalid IV.")
+                plaintext = AESGCM(g.session_key).decrypt(iv, unb64(body["ct"], 16_384), aad())
+                payload = json.loads(plaintext)
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid payload.")
+            except Exception:
+                return fail("Encrypted request body required.", 400)
+            g.payload = payload
 
     @app.get("/")
     def index():
@@ -303,11 +403,14 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         username = body.get("username_hash", "")
         verifier = unb64(body.get("verifier", "")) if stored is None else stored
         public = body.get("public_key", "")
+        enc_key = body.get("enc_key", "")
         signature = unb64(body.get("signature", ""))
         proof = unb64(body.get("proof", ""))
         if len(verifier) != 32 or len(username) != 64 or len(public) > 512:
             raise ValueError("Invalid credentials.")
-        message = f"{nonce}:{username}:{public}".encode("ascii")
+        # The client's ECDH public key is committed into the signed message, so
+        # substituting it in transit breaks both the HMAC proof and the signature.
+        message = f"{nonce}:{username}:{public}:{enc_key}".encode("ascii")
         if not hmac.compare_digest(hmac.digest(verifier, message, "sha256"), proof):
             raise ValueError("Invalid credentials.")
         key = serialization.load_der_public_key(unb64(public))
@@ -318,7 +421,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         r = int.from_bytes(signature[:32], "big")
         s = int.from_bytes(signature[32:], "big")
         key.verify(utils.encode_dss_signature(r, s), message, ec.ECDSA(hashes.SHA256()))
-        return username, verifier, record
+        try:
+            client_public = ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP256R1(), unb64(enc_key, 256))
+        except ValueError as exc:
+            raise ValueError("Invalid encryption key.") from exc
+        return username, verifier, record, client_public
 
     @app.post("/api/setup")
     def setup():
@@ -329,7 +437,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("Already configured.", 409)
             body = request.get_json(silent=True) or {}
             try:
-                username, verifier, issued = verify_payload(body)
+                username, verifier, issued, client_public = verify_payload(body)
                 pending = recovery_row()
                 if pending is not None:
                     code = body.get("recovery_code", "")
@@ -340,7 +448,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     preserved = AESGCM(secret).decrypt(pending[1], pending[2], RECOVERY_AAD)
                     new_config = json.loads(preserved)
                 else:
-                    new_config = {"database": default_database(), "servers": [], "history": {}}
+                    new_config = {"database": default_database(), "servers": [], "history": {},
+                                  "refresh_interval": REFRESH_INTERVAL}
                 nonce = secrets.token_bytes(12)
                 ciphertext = AESGCM(config_key(verifier)).encrypt(
                     nonce, json.dumps(new_config, separators=(",", ":")).encode(), AAD
@@ -356,8 +465,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if pending is not None:
                 (root / "recovery-code.txt").unlink(missing_ok=True)
             token = b64(secrets.token_bytes(32))
-            sessions[token] = time.monotonic() + SESSION_TTL
-        return jsonify({"token": token})
+            key, enc_pub = start_session(token, client_public)
+            sessions[token] = {"expiry": time.monotonic() + SESSION_TTL, "key": key}
+        return jsonify({"token": token, "enc_pub": enc_pub})
 
     @app.post("/api/login")
     def login():
@@ -366,15 +476,16 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return fail("Set up the owner account first.", 409)
         body = request.get_json(silent=True) or {}
         try:
-            username, _, _ = verify_payload(body, acc[3])
+            username, _, _, client_public = verify_payload(body, acc[3])
             if not hmac.compare_digest(username, acc[0]):
                 raise ValueError("Invalid user.")
         except Exception:
             return fail()
         token = b64(secrets.token_bytes(32))
+        key, enc_pub = start_session(token, client_public)
         with lock:
-            sessions[token] = time.monotonic() + SESSION_TTL
-        return jsonify({"token": token})
+            sessions[token] = {"expiry": time.monotonic() + SESSION_TTL, "key": key}
+        return jsonify({"token": token, "enc_pub": enc_pub})
 
     @app.post("/api/logout")
     def logout():
@@ -385,17 +496,24 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.get("/api/config")
     def config_get():
         current = get_config(account()[3])
-        return jsonify({"database": current["database"], "servers": current["servers"]})
+        return jsonify({"database": current["database"], "servers": current["servers"],
+                        "refresh_interval": current["refresh_interval"]})
 
     @app.put("/api/config")
     def config_put():
-        body = request.get_json(silent=True) or {}
+        body = g.payload
         path = body.get("database")
         servers = body.get("servers")
         if not isinstance(path, str) or not 1 <= len(path) <= 1024:
             return fail("Invalid database path.", 400)
         if not isinstance(servers, list) or len(servers) > 20:
             return fail("Use at most 20 servers.", 400)
+        provided = body.get("refresh_interval")
+        if provided is not None and (
+            isinstance(provided, bool) or not isinstance(provided, int)
+            or not REFRESH_MIN <= provided <= REFRESH_MAX
+        ):
+            return fail(f"Refresh interval must be an integer between {REFRESH_MIN} and {REFRESH_MAX} seconds.", 400)
         clean = []
         try:
             for server in servers:
@@ -410,7 +528,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             current = get_config(acc[3])
             keep = {server["url"] for server in clean}
             history = {url: samples for url, samples in current.get("history", {}).items() if url in keep}
-            save_config(acc[3], {"database": path, "servers": clean, "history": history})
+            interval = provided if provided is not None else current["refresh_interval"]
+            save_config(acc[3], {"database": path, "servers": clean, "history": history,
+                                 "refresh_interval": interval})
         return jsonify({"ok": True})
 
     @app.get("/api/stats")
@@ -420,6 +540,14 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return jsonify(read_stats(path))
         except (OSError, sqlite3.Error, ValueError, OverflowError) as exc:
             return jsonify({"error": f"Could not read OpenCode database: {exc}"}), 422
+
+    @app.get("/api/stats/fingerprint")
+    def stats_fingerprint():
+        path = get_config(account()[3])["database"]
+        try:
+            return jsonify({"hash": db_fingerprint(path)})
+        except (OSError, ValueError) as exc:
+            return jsonify({"error": f"Could not fingerprint OpenCode database: {exc}"}), 422
 
     @app.get("/api/day/<date>")
     def day_details(date: str):
