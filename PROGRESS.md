@@ -2,7 +2,7 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active - App and security flow verified locally; private repository publication remains.
+complete - Local-first dashboard delivered and published to the private repository.
 
 ## Goal
 - **Objective:** Local, authenticated OpenCode Stats website with dynamic read-only analytics, encrypted app settings, health probes, theme controls, docs, tests, and a private GitHub repository.
@@ -25,10 +25,10 @@ active - App and security flow verified locally; private repository publication 
 - [x] Synthetic extraction, encrypted configuration, login, replay rejection, token isolation and endpoint validation - Verified by: `python -m unittest discover -s tests -v` (4 tests pass).
 - [x] Real OpenCode source read-only compatibility - Verified by: 125 sessions, 365 calendar days; source main DB size and modification time unchanged.
 - [x] Browser first-run authentication and dashboard render - Verified by: in-app Chromium setup on isolated local smoke instance; live counters and charts rendered with no JS console errors.
+- [x] Source-only commit and private GitHub publication - Verified by: commit `1408ed8`, audited staged file list, `gh repo view` returned `private: true` and `master`.
 
 ## Failed / blocked (do not repeat)
 - None.
 
 ## Next
-1. Audit tracked files and stage/commit only source, docs, tests and static assets.
-2. Create the private GitHub repository and push; verify visibility and remote commit.
+None - complete. The owner creates credentials in the initial setup screen; no credentials were created for the main instance.
