@@ -16,7 +16,15 @@ Visit **http://127.0.0.1:8787**. Create the owner username and a unique password
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
-This service binds only to loopback. For use from another device, put it behind a correctly configured HTTPS reverse proxy with access controls; never expose Waitress directly. The dashboard does **not** encrypt or copy OpenCode's source database. After login, all API traffic is sealed in per-session AES-256-GCM envelopes derived from a fresh ECDH key exchange that is regenerated on every login; this protects against passive eavesdroppers and traffic loggers but is **not** a substitute for TLS and does not stop an active man-in-the-middle (see [security limitations](docs/architecture.md#security-boundary)). Back up both `data/stats.sqlite3` and `data/secret.key` securely: losing the key makes app settings unreadable. Do not commit either. A stolen password verifier can impersonate the owner: see [security limitations](docs/architecture.md#security-boundary).
+This service binds to loopback by default. To open it to your trusted local network, start it with both environment variables set — the second is an explicit acknowledgement that the traffic is plain HTTP:
+
+```powershell
+$env:OPENCODE_STATS_HOST = "0.0.0.0"
+$env:OPENCODE_STATS_EXPOSE_LAN = "1"
+python run.py
+```
+
+Other machines then reach it at `http://<this-machine-ip>:8787` (allow Python through the Windows Firewall if prompted). **Initial owner setup stays local-only**: create the owner on the host machine at `http://127.0.0.1:8787` before or after exposing it. On the network this is plain HTTP — the per-session encryption below protects against passive eavesdroppers and traffic loggers but is not a TLS substitute and does not stop an active man-in-the-middle, so for untrusted networks put it behind a correctly configured HTTPS reverse proxy instead. The dashboard does **not** encrypt or copy OpenCode's source database. After login, all API traffic is sealed in per-session AES-256-GCM envelopes derived from a fresh ECDH key exchange that is regenerated on every login; this protects against passive eavesdroppers and traffic loggers but is **not** a substitute for TLS and does not stop an active man-in-the-middle (see [security limitations](docs/architecture.md#security-boundary)). Back up both `data/stats.sqlite3` and `data/secret.key` securely: losing the key makes app settings unreadable. Do not commit either. A stolen password verifier can impersonate the owner: see [security limitations](docs/architecture.md#security-boundary).
 
 ## Explore
 
