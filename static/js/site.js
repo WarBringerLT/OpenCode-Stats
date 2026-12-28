@@ -2,8 +2,12 @@
 // The bearer token exists only in this tab's JS heap: no cookies or storage.
 let token = null;
 let setupMode = false;
+let recoveryMode = false;
 let stats = null;
 let config = null;
+let selectedServer = null;
+let checkingServers = false;
+const lastCheckTimes = new Map();
 const $ = (selector) => document.querySelector(selector);
 const text = (node, value) => { node.textContent = String(value); return node; };
 const encoder = new TextEncoder();
@@ -59,9 +63,11 @@ async function authenticate(event) {
     const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
     const body = {nonce:challenge.nonce, username_hash:usernameHash, public_key:publicKey, proof, signature};
     if (challenge.setup) body.verifier = b64(verifier);
+    if (challenge.recovery) body.recovery_code = $("#recovery-code").value.trim();
     const result = await api(challenge.setup ? "/api/setup" : "/api/login", {method:"POST", body:JSON.stringify(body)});
     token = result.token;
     $("#password").value = "";
+    $("#recovery-code").value = "";
     $("#auth").classList.add("hidden");
     $("#app").classList.remove("hidden");
     await loadDashboard();
@@ -129,6 +135,55 @@ function make(tag, cls, value) {
   if (value !== undefined) node.textContent = value;
   return node;
 }
+function showDayTooltip(node, day, daily, event) {
+  const tip=$("#calendar-tooltip");
+  const date=new Date(day.date+"T00:00:00Z").toLocaleDateString("en",{
+    timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
+  });
+  tip.replaceChildren(make("strong","",date),
+    make("span","",`${fmt(day.count)} sessions · ${fmt(daily?.messages||0)} messages`),
+    make("small","",`${compact((daily?.input||0)+(daily?.output||0))} reported input + output tokens`));
+  tip.classList.remove("hidden");
+  const box=tip.getBoundingClientRect();
+  const x=event?.clientX ?? node.getBoundingClientRect().left;
+  const y=event?.clientY ?? node.getBoundingClientRect().top;
+  tip.style.left=Math.max(8,Math.min(window.innerWidth-box.width-8,x+14))+"px";
+  tip.style.top=Math.max(8, y-box.height-14)+"px";
+}
+async function previewDay(date) {
+  const dialog=$("#day-dialog");
+  $("#calendar-tooltip").classList.add("hidden");
+  text($("#day-title"),new Date(date+"T00:00:00Z").toLocaleDateString("en",{
+    timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
+  }));
+  $("#day-stats").replaceChildren(make("p","muted","Loading activity…"));
+  $("#day-sessions").replaceChildren();
+  if (!dialog.open) dialog.showModal();
+  try {
+    const data=await api("/api/day/"+date);
+    const totalInput=data.sessions.reduce((sum,s)=>sum+s.input,0);
+    const totalOutput=data.sessions.reduce((sum,s)=>sum+s.output,0);
+    const values=[
+      ["SESSIONS",data.session_count],["MESSAGES",Object.values(data.messages).reduce((a,b)=>a+b,0)],
+      ["FRESH INPUT",compact(totalInput)],["OUTPUT",compact(totalOutput)]
+    ];
+    $("#day-stats").replaceChildren(...values.map(([label,value])=>{
+      const box=make("div","day-stat");
+      box.append(make("strong","",String(value)),make("small","",label));
+      return box;
+    }));
+    const mount=$("#day-sessions");
+    if (!data.sessions.length) mount.append(make("p","muted","No sessions started on this day. Messages may belong to earlier sessions."));
+    if(data.session_count>data.sessions.length) mount.append(make("p","muted",`Showing the latest ${data.sessions.length} of ${data.session_count} sessions.`));
+    data.sessions.forEach(s=>{
+      const row=make("div","day-session");
+      row.append(make("div","day-session-title",s.title),
+        make("div","day-session-meta",`${s.project} · ${new Date(s.started_at).toLocaleTimeString("en",{timeZone:"UTC",hour:"2-digit",minute:"2-digit",hour12:false})} UTC`),
+        make("div","day-session-tokens",`${compact(s.input)} input · ${compact(s.output)} output · ${compact(s.cache_read)} cached`));
+      mount.append(row);
+    });
+  } catch(error){ $("#day-stats").replaceChildren(make("p","muted",error.message)); }
+}
 function renderDashboard(data) {
   $("#db-alert").classList.add("hidden");
   const t = data.tokens;
@@ -149,16 +204,32 @@ function renderDashboard(data) {
     hours.append(bar);
   });
   text($("#peak-label"),"Peak: " + String(peak).padStart(2,"0") + ":00–" + String((peak+1)%24).padStart(2,"0") + ":00 UTC · " + fmt(max) + " sessions");
+  const insights=$("#rhythm-insights"); insights.replaceChildren();
+  [
+    ["BUSIEST DAY",data.insights.busiest_weekday],
+    ["LAST 30 DAYS",fmt(data.insights.recent_sessions)+" sessions"],
+    ["BEST STREAK",fmt(data.insights.longest_streak)+" days"]
+  ].forEach(([label,value])=>{
+    const card=make("div","rhythm-insight");
+    card.append(make("small","",label),make("strong","",value));insights.append(card);
+  });
   const cal = $("#calendar"); cal.replaceChildren();
+  const byDay=new Map(data.daily.map(item=>[item.day,item]));
   // Align first column to a Monday, then append exactly 365 real days.
   const start = new Date(data.calendar[0].date+"T00:00:00Z");
   const pad = (start.getUTCDay()+6)%7;
   for (let i=0;i<pad;i++) cal.append(make("span","day-cell"));
   const highest = Math.max(1,...data.calendar.map(d=>d.count));
   data.calendar.forEach(day => {
-    const node = make("span","day-cell");
+    const node = make("button","day-cell");
+    node.type="button";
     node.dataset.level = day.count ? Math.max(1,Math.ceil(day.count/highest*4)) : 0;
-    node.title = `${day.date} · ${day.count} sessions`;
+    node.setAttribute("aria-label",`${day.date}: ${day.count} sessions; open day preview`);
+    node.addEventListener("pointermove",event=>showDayTooltip(node,day,byDay.get(day.date),event));
+    node.addEventListener("pointerleave",()=>$("#calendar-tooltip").classList.add("hidden"));
+    node.addEventListener("focus",()=>showDayTooltip(node,day,byDay.get(day.date)));
+    node.addEventListener("blur",()=>$("#calendar-tooltip").classList.add("hidden"));
+    node.addEventListener("click",()=>previewDay(day.date));
     cal.append(node);
   });
   text($("#calendar-total"),fmt(data.calendar.reduce((sum,d)=>sum+d.count,0))+" SESSIONS");
@@ -229,22 +300,121 @@ async function saveConfig() {
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
 }
-async function loadServers() {
-  const mount=$("#server-grid"); mount.replaceChildren(make("p","muted","Checking configured endpoints…"));
-  try {
-    const entries=await api("/api/servers");
-    mount.replaceChildren();
-    if (!entries.length) mount.append(make("p","muted","No servers configured yet. Add one in Configuration."));
-    entries.forEach(s=>{
-      const card=make("article","server-card");
-      const top=make("div","server-card-top");
-      top.append(make("span","server-name",s.name),make("span","server-icon","◉"));
-      card.append(top,make("p","",s.url));
-      card.append(make("span","health-status "+(s.healthy?"good":"bad"),s.healthy?"● Healthy":"○ Unavailable"));
-      card.append(make("span","health-latency",`${s.latency_ms} ms`));
-      mount.append(card);
-    });
-  } catch (error) { mount.replaceChildren(make("p","muted",error.message)); }
+function healthState(sample) {
+  return !sample ? "unknown" : sample.healthy ? "good" : sample.status === null ? "bad" : "warn";
+}
+function healthLabel(sample) {
+  return !sample ? "Awaiting first check" : sample.healthy ? "Healthy" :
+    sample.status === null ? "No response" : `HTTP ${sample.status}`;
+}
+function svgElement(name, attributes={}) {
+  const node=document.createElementNS("http://www.w3.org/2000/svg",name);
+  Object.entries(attributes).forEach(([key,value])=>node.setAttribute(key,String(value)));
+  return node;
+}
+function renderLatency(server) {
+  text($("#server-detail-name"),server?.name||"Choose a server");
+  const samples=server?.history||[];
+  const latest=server?.latest;
+  const meta=$("#server-detail-meta"); meta.replaceChildren();
+  const cards=[
+    ["LAST RESPONSE",latest ? `${fmt(latest.latency_ms)} ms` : "—"],
+    ["UPTIME / 24H",samples.length ? `${Math.round(samples.filter(s=>s.healthy).length/samples.length*100)}%` : "—"],
+    ["CHECKS",fmt(samples.length)],
+    ["LAST CHECK",latest ? new Date(latest.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "—"]
+  ];
+  cards.forEach(([label,value])=>{
+    const item=make("div","detail-metric");
+    item.append(make("small","",label),make("strong","",value));meta.append(item);
+  });
+  const mount=$("#latency-chart");mount.replaceChildren();
+  if (!samples.length) {
+    mount.append(make("div","latency-empty","No samples yet · ping the server to start its 24-hour history."));
+    return;
+  }
+  const width=800,height=220,left=48,right=18,top=16,bottom=25;
+  const max=Math.max(100,...samples.map(s=>s.latency_ms||0))*1.18;
+  const now=Date.now(), start=now-24*60*60*1000;
+  const x=(at)=>left+Math.max(0,Math.min(1,(at-start)/(now-start)))*(width-left-right);
+  const y=(ms)=>height-bottom-(ms/max)*(height-top-bottom);
+  const svg=svgElement("svg",{viewBox:`0 0 ${width} ${height}`,preserveAspectRatio:"none",role:"img",
+    "aria-label":`${server.name}: ${samples.length} health checks and latency in milliseconds in the last 24 hours`});
+  for(let i=0;i<4;i++){
+    const value=Math.round(max*i/3);
+    const yy=y(value);
+    svg.append(svgElement("line",{x1:left,x2:width-right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 6"}));
+    const label=svgElement("text",{x:3,y:yy+3,fill:"var(--faint)","font-size":10});
+    label.textContent=compact(value);svg.append(label);
+  }
+  for(const fraction of [0,.5,1]){
+    const xx=left+(width-left-right)*fraction;
+    svg.append(svgElement("line",{x1:xx,x2:xx,y1:top,y2:height-bottom,stroke:"var(--line)","stroke-dasharray":"2 8"}));
+  }
+  samples.forEach((sample,index)=>{
+    const state=healthState(sample);
+    const color=state==="good"?"var(--accent)":state==="warn"?"#eab95d":"#f06b70";
+    const xx=x(sample.at), yy=y(sample.latency_ms||0);
+    if(index>0){
+      const before=samples[index-1];
+      svg.append(svgElement("line",{x1:x(before.at),y1:y(before.latency_ms||0),x2:xx,y2:yy,
+        stroke:color,"stroke-width":2.2,"vector-effect":"non-scaling-stroke",opacity:.75}));
+    }
+    const point=svgElement("circle",{cx:xx,cy:yy,r:state==="good"?4:5,fill:color,
+      stroke:"var(--surface)","stroke-width":1.5,"vector-effect":"non-scaling-stroke"});
+    const tip=svgElement("title");
+    tip.textContent=`${new Date(sample.at).toLocaleString()} · ${fmt(sample.latency_ms)} ms · ${healthLabel(sample)}`;
+    point.append(tip);svg.append(point);
+  });
+  mount.append(svg);
+}
+function renderServers(entries, pingFinished=false) {
+  const mount=$("#server-list");mount.replaceChildren();
+  text($("#server-total"),fmt(entries.length));
+  text($("#server-healthy"),fmt(entries.filter(s=>s.latest?.healthy).length));
+  if(!entries.length){
+    mount.append(make("p","monitor-empty","Nothing is being monitored yet. Add a private endpoint in Configuration."));
+    renderLatency(null);return;
+  }
+  if(!entries.some(s=>s.url===selectedServer)) selectedServer=entries[0].url;
+  entries.forEach(server=>{
+    const current=server.latest;
+    const state=healthState(current);
+    const row=make("button","server-row"+(server.url===selectedServer?" selected":""));
+    row.type="button";row.dataset.url=server.url;
+    const led=make("span",`heartbeat ${state}`);
+    const copy=make("span","server-row-copy");
+    copy.append(make("strong","",server.name),make("small","",server.url));
+    const right=make("span","server-row-right");
+    right.append(make("strong","",state==="unknown"?"—":`${fmt(current.latency_ms)} ms`),
+      make("small",state,healthLabel(current)));
+    row.append(led,copy,right);
+    row.addEventListener("click",()=>{selectedServer=server.url;renderServers(entries);});
+    if(current && current.at!==lastCheckTimes.get(server.url) &&
+       (pingFinished || lastCheckTimes.has(server.url))){
+      row.classList.add("just-pinged");
+      row.addEventListener("animationend",()=>row.classList.remove("just-pinged"),{once:true});
+    }
+    if(current) lastCheckTimes.set(server.url,current.at);
+    mount.append(row);
+  });
+  renderLatency(entries.find(s=>s.url===selectedServer));
+}
+async function loadServers(check=false) {
+  if(check && checkingServers) return;
+  const button=$("#probe-refresh");
+  if(check){
+    checkingServers=true;button.disabled=true;
+    $("#server-list").querySelectorAll(".server-row").forEach(row=>row.classList.add("pinging"));
+  }
+  try{
+    const entries=await api(check?"/api/servers/check":"/api/servers",
+      check?{method:"POST",body:"{}"}:{});
+    renderServers(entries,check);
+  }catch(error){
+    $("#server-list").replaceChildren(make("p","monitor-empty",error.message));
+  }finally{
+    if(check){checkingServers=false;button.disabled=false;}
+  }
 }
 function view(name) {
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
@@ -252,7 +422,7 @@ function view(name) {
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration"};
   text($("#breadcrumb"),labels[name]||name);
   $("#sidebar").classList.remove("mobile-open");
-  if(name==="servers") loadServers();
+  if(name==="servers") loadServers(true);
   window.scrollTo({top:0,behavior:"smooth"});
 }
 function appearance() {
@@ -290,7 +460,14 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#mobile-menu").addEventListener("click",()=>$("#sidebar").classList.toggle("mobile-open"));
   $("#collapse").addEventListener("click",()=>$("#sidebar").classList.toggle("collapsed"));
   $("#refresh").addEventListener("click",loadDashboard);
-  $("#probe-refresh").addEventListener("click",loadServers);
+  $("#probe-refresh").addEventListener("click",()=>loadServers(true));
+  $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
+  $("#day-dialog").addEventListener("click",event=>{
+    if(event.target===event.currentTarget) event.currentTarget.close();
+  });
+  window.setInterval(()=>{
+    if(token && !$("#view-servers").classList.contains("hidden") && !checkingServers) loadServers();
+  },60_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
   $("#logout").addEventListener("click",async()=>{
@@ -299,10 +476,14 @@ document.addEventListener("DOMContentLoaded",async()=>{
   try {
     const status=await api("/api/status");
     setupMode=!status.setup;
-    $("#auth-title").textContent=setupMode?"Make it yours.":"Welcome back.";
-    $("#auth-subtitle").textContent=setupMode?
-      "Create the owner account for this private workspace. Use a long, unique password.":
+    recoveryMode=Boolean(status.recovery);
+    $("#recovery-group").classList.toggle("hidden",!recoveryMode);
+    $("#recovery-code").required=recoveryMode;
+    $("#auth-title").textContent=recoveryMode?"Restore access.":setupMode?"Make it yours.":"Welcome back.";
+    $("#auth-subtitle").textContent=recoveryMode?
+      "Choose a new username and password. Enter the one-time code from the local recovery file to preserve your settings.":
+      setupMode?"Create the owner account for this private workspace. Use a long, unique password.":
       "Sign in to your private dashboard. This tab is a fresh session.";
-    $("#auth-submit").firstElementChild.textContent=setupMode?"Create workspace":"Unlock dashboard";
+    $("#auth-submit").firstElementChild.textContent=recoveryMode?"Restore workspace":setupMode?"Create workspace":"Unlock dashboard";
   } catch (error) { $("#auth-error").textContent=error.message; }
 });

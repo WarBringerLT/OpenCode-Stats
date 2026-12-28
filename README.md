@@ -21,9 +21,14 @@ This service binds only to loopback. For use from another device, put it behind 
 ## Explore
 
 - **Overview**: daily token trend, last 365 days of sessions, busiest hours (UTC), leading projects.
+- **Activity calendar**: hover for messages and token totals; select a day for its session preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping, estimated user text volume.
-- **LLM servers**: on-demand `GET /health` checks for configured local/private endpoints.
+- **LLM servers**: compact status view with a heartbeat on each ping, automatic checks every five minutes, manual checks and encrypted 24-hour response-time history.
 - **Configuration**: source database path, monitored servers, appearance.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.
+
+## Forgot the owner password?
+
+Stop the server first. Run `.\.venv\Scripts\python scripts\reset_owner.py` locally, then restart `run.py` and open the login page. Read the one-use code from **`data/recovery-code.txt`** on this computer and enter it in the recovery form alongside a new username and password. The code file is removed when setup succeeds. The old account is revoked; encrypted settings and monitoring history are preserved. **Never commit, paste, or share the recovery code.** See [the recovery notes](docs/architecture.md#local-owner-recovery).

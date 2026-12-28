@@ -7,6 +7,7 @@
   <title>OpenCode Stats — Your work, in focus</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/site.css">
+  <link rel="stylesheet" href="/static/css/monitor.css">
   <script defer src="/static/js/site.js"></script>
 </head>
 <body>
@@ -34,6 +35,7 @@
           <input id="username" type="text" required minlength="2" maxlength="128" autocomplete="off" spellcheck="false" placeholder="Your username">
           <label for="password">PASSWORD</label>
           <div class="password-row"><input id="password" type="password" required minlength="12" autocomplete="new-password" placeholder="At least 12 characters"><button id="reveal" type="button" aria-label="Show password">◉</button></div>
+          <div id="recovery-group" class="hidden"><label for="recovery-code">ONE-TIME RECOVERY CODE</label><input id="recovery-code" type="text" autocomplete="off" spellcheck="false" placeholder="Read from data/recovery-code.txt"></div>
           <p id="auth-error" class="form-error" role="alert"></p>
           <button id="auth-submit" class="primary full" type="submit"><span>Unlock dashboard</span><span>↗</span></button>
         </form>
@@ -78,17 +80,24 @@
           </div>
           <div class="grid-two">
             <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">ACTIVITY OVER TIME</div><h2>Momentum <span class="subtle">/ 90 days</span></h2></div><span class="panel-symbol">↗</span></div><div class="chart-legend"><span class="legend-accent"></span> Input tokens <span class="legend-muted"></span> Output tokens</div><div id="trend-chart" class="trend-chart" role="img" aria-label="Daily token activity over the last 90 days"></div><div class="chart-axis"><span>90 DAYS AGO</span><span>NOW</span></div></article>
-            <article class="panel"><div class="panel-head"><div><div class="eyebrow">THE RHYTHM</div><h2>Your peak hours</h2></div><span class="panel-symbol">◷</span></div><p class="panel-description">When new sessions tend to begin · UTC</p><div id="hours-chart" class="hours-chart" role="img" aria-label="Sessions started by hour of day"></div><div id="peak-label" class="peak-label">—</div></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">THE RHYTHM</div><h2>Your peak hours</h2></div><span class="panel-symbol">◷</span></div><p class="panel-description">When new sessions tend to begin · UTC</p><div id="hours-chart" class="hours-chart" role="img" aria-label="Sessions started by hour of day"></div><div class="hours-axis" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span></div><div id="peak-label" class="peak-label">—</div><div id="rhythm-insights" class="rhythm-insights"></div></article>
           </div>
           <div class="grid-two lower-grid">
-            <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">CONSISTENCY IS A SUPERPOWER</div><h2>365 days of making</h2></div><span id="calendar-total" class="micro-label">— SESSIONS</span></div><div class="calendar-scroll"><div id="calendar" class="calendar" role="img" aria-label="Session activity for the last 365 days"></div></div><div class="calendar-footer"><span>LESS</span><div class="swatches"><i></i><i></i><i></i><i></i><i></i></div><span>MORE</span><span id="active-days" class="active-days">— ACTIVE DAYS</span></div></article>
+            <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">CONSISTENCY IS A SUPERPOWER</div><h2>365 days of making</h2></div><span id="calendar-total" class="micro-label">— SESSIONS</span></div><p class="calendar-help">Hover for a quick look · select a day to explore its sessions</p><div class="calendar-scroll"><div id="calendar" class="calendar" role="group" aria-label="Session activity for the last 365 days"></div></div><div class="calendar-footer"><span>LESS</span><div class="swatches"><i></i><i></i><i></i><i></i><i></i></div><span>MORE</span><span id="active-days" class="active-days">— ACTIVE DAYS</span></div></article>
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">WHERE YOUR ENERGY GOES</div><h2>Active projects</h2></div><button class="text-link" data-view="projects">VIEW ALL ↗</button></div><p class="panel-description">Ranked by sessions in the last 30 days</p><div id="project-preview" class="project-list"></div></article>
           </div>
           <div class="bottom-caption">BUILT FOR THE LONG RUN <span>✳</span> LAST REFRESHED <time id="updated-at">—</time></div>
         </section>
         <section id="view-projects" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / PROJECTS</div><h1>What you're <em>building.</em></h1><p>Activity grouped by the folder each session belongs to.</p></div></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">PROJECT DIRECTORY</div><h2>All active areas</h2></div></div><div id="project-table" class="table-wrap"></div></article><article class="panel section-gap"><div class="panel-head"><div><div class="eyebrow">DEEP WORK</div><h2>Largest sessions</h2></div></div><div id="session-table" class="table-wrap"></div></article></section>
         <section id="view-models" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / MODELS</div><h1>Every token <em>counts.</em></h1><p>Understand the models and context behind the output.</p></div></div><div id="token-details" class="stat-grid"></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">MODEL BREAKDOWN</div><h2>Usage by model</h2></div></div><div id="model-table" class="table-wrap"></div></article><p class="footnote">Your token estimate is based on message characters ÷ 4. Provider counters are reported by OpenCode; cached context is counted on repeated reads, not unique text.</p></section>
-        <section id="view-servers" class="view hidden"><div class="page-heading"><div><div class="eyebrow">SYSTEM / CONNECTIVITY</div><h1>Keep a <em>pulse.</em></h1><p>On-demand health checks for the private servers you configure.</p></div><button id="probe-refresh" class="secondary">↻ &nbsp; Check now</button></div><div id="server-grid" class="server-grid"></div><p class="footnote">Checks request <code>/health</code>, time out after 2.5 seconds, and never follow redirects. Configure endpoints in Configuration.</p></section>
+        <section id="view-servers" class="view hidden">
+          <div class="page-heading"><div><div class="eyebrow">SYSTEM / CONNECTIVITY <span class="tiny-line"></span> LIVE MONITOR</div><h1>Keep a <em>pulse.</em></h1><p>A closer look at the health of your private inference stack.</p></div><button id="probe-refresh" class="secondary">◉ &nbsp; Ping all servers</button></div>
+          <div class="server-summary"><div><span class="live-dot"></span><strong id="server-healthy">—</strong><span>HEALTHY</span></div><div><strong id="server-total">—</strong><span>MONITORED</span></div><div class="server-summary-note">AUTOMATIC CHECKS EVERY 5 MINUTES <span>·</span> 24H ENCRYPTED HISTORY</div></div>
+          <div class="monitor-layout">
+            <article class="panel monitor-list"><div class="panel-head"><div><div class="eyebrow">YOUR ENDPOINTS</div><h2>Servers</h2></div><button class="text-link" data-view="config">EDIT ↗</button></div><div id="server-list" class="server-list"></div></article>
+            <article class="panel monitor-detail"><div class="panel-head"><div><div class="eyebrow">RESPONSE TIME (MS) / LAST 24 HOURS</div><h2 id="server-detail-name">Choose a server</h2></div><span class="panel-symbol">⌁</span></div><div id="server-detail-meta" class="detail-meta"></div><div class="latency-chart-wrap"><div id="latency-chart" role="img" aria-label="Server response time in milliseconds over the last 24 hours"></div></div><div class="latency-axis"><span>24H AGO</span><span>12H AGO</span><span>NOW</span></div><div class="latency-legend"><span><i class="swatch-good"></i> HEALTHY</span><span><i class="swatch-warn"></i> UNHEALTHY RESPONSE</span><span><i class="swatch-bad"></i> NO RESPONSE</span></div></article>
+          </div><p class="footnote">The monitor requests <code>/health</code>, times out after 2.5 seconds, and never follows redirects. A non-2xx response is yellow; no response is red. History is stored encrypted in this installation.</p>
+        </section>
         <section id="view-config" class="view hidden"><div class="page-heading"><div><div class="eyebrow">SYSTEM / SETTINGS</div><h1>Make it <em>yours.</em></h1><p>Only the configuration is stored here. OpenCode stays the source of truth.</p></div></div>
           <div class="settings-grid">
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">01 / DATA SOURCE</div><h2>OpenCode database</h2></div><span class="panel-symbol">▤</span></div><p class="panel-description">An existing OpenCode V2 SQLite file. It is opened read-only, including its live WAL.</p><label class="field-label" for="db-path">ABSOLUTE DATABASE PATH</label><input id="db-path" type="text" spellcheck="false" placeholder="Path to opencode.db"></article>
@@ -99,5 +108,10 @@
       </main>
     </div>
   </div>
+  <div id="calendar-tooltip" class="calendar-tooltip hidden" role="tooltip"></div>
+  <dialog id="day-dialog" class="day-dialog" aria-labelledby="day-title">
+    <div class="day-dialog-head"><div><div class="eyebrow">DAY IN REVIEW / UTC</div><h2 id="day-title">Activity</h2></div><button id="day-close" type="button" aria-label="Close day preview">×</button></div>
+    <div id="day-stats" class="day-stats"></div><div class="eyebrow day-section-label">SESSIONS STARTED</div><div id="day-sessions" class="day-sessions"></div>
+  </dialog>
 </body>
 </html>

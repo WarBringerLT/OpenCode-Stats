@@ -8,12 +8,14 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
 
-from analytics import read_stats
+from analytics import read_day, read_stats
 from app import create_app, validate_endpoint
+from recovery import stage_recovery
 
 
 def b64(data):
@@ -43,7 +45,7 @@ class DashboardTests(unittest.TestCase):
             db.execute("INSERT INTO session_message VALUES (?,?,?)",
                        ("assistant", '{"model":{"providerID":"test","modelID":"small"},'
                         '"tokens":{"input":123,"output":45}}', now))
-        self.app = create_app(self.folder / "app")
+        self.app = create_app(self.folder / "app", enable_monitor=False)
         self.app.testing = True
         self.client = self.app.test_client()
 
@@ -83,6 +85,11 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result["models"][0]["name"], "test/small")
         self.assertEqual(result["projects"][0]["name"], "Example")
         self.assertEqual(len(result["calendar"]), 365)
+        self.assertEqual(result["insights"]["recent_sessions"], 1)
+        day = read_day(str(self.source), datetime.now(timezone.utc).date().isoformat())
+        self.assertEqual(day["sessions"][0]["title"], "A test")
+        self.assertEqual(day["session_count"], 1)
+        self.assertEqual(day["messages"], {"assistant": 1, "user": 1})
         with closing(sqlite3.connect(self.source)) as db:
             self.assertEqual(db.execute("SELECT tokens_input FROM session_v2").fetchone()[0], 123)
 
@@ -127,6 +134,55 @@ class DashboardTests(unittest.TestCase):
                 validate_endpoint(value)
         self.assertEqual(validate_endpoint("http://192.168.1.7:8080/health"),
                          "http://192.168.1.7:8080/health")
+
+    def test_probe_history_and_config_preservation(self):
+        token, _ = self.setup()
+        headers = {"Authorization": "Bearer " + token}
+        url = "http://127.0.0.1:11434"
+        payload = {"database": str(self.source), "servers": [{"name": "LLM", "url": url}]}
+        self.assertEqual(self.client.put("/api/config", json=payload, headers=headers).status_code, 200)
+        with patch("app.probe", side_effect=[
+            {"healthy": True, "status": 200, "latency_ms": 18},
+            {"healthy": False, "status": 503, "latency_ms": 63},
+            {"healthy": False, "status": None, "latency_ms": 2500, "error": "URLError"},
+        ]) as mocked:
+            for expected in ("healthy", "http", "offline"):
+                result = self.client.post("/api/servers/check", json={}, headers=headers)
+                self.assertEqual(result.status_code, 200, result.json)
+                self.assertEqual(len(result.json[0]["history"]), mocked.call_count)
+                self.assertEqual(result.json[0]["history"][-1]["status"],
+                                 200 if expected == "healthy" else 503 if expected == "http" else None)
+            self.assertEqual(self.client.get("/api/servers", headers=headers).json[0]["history"][0]["latency_ms"], 18)
+            self.assertEqual(mocked.call_count, 3)  # history read does not re-probe
+        self.assertEqual(self.client.put("/api/config", json=payload, headers=headers).status_code, 200)
+        self.assertEqual(len(self.client.get("/api/servers", headers=headers).json[0]["history"]), 3)
+        raw = (self.folder / "app" / "stats.sqlite3").read_bytes()
+        self.assertNotIn(b"11434", raw)
+
+    def test_local_recovery_rekeys_and_preserves_settings(self):
+        original, _ = self.setup()
+        headers = {"Authorization": "Bearer " + original}
+        payload = {"database": str(self.source), "servers": [{"name": "kept", "url": "http://127.0.0.1:8080"}]}
+        self.client.put("/api/config", json=payload, headers=headers)
+        code_file = stage_recovery(self.folder / "app")
+        code = code_file.read_text().strip()
+        # A restart revokes prior in-memory tokens.
+        app = create_app(self.folder / "app", enable_monitor=False)
+        app.testing = True
+        client = app.test_client()
+        self.assertTrue(client.get("/api/status").json["recovery"])
+        self.assertEqual(client.get("/api/config", headers=headers).status_code, 401)
+        attempt = self.credentials(client.post("/api/challenge", json={}).json, "new-owner", "new long password here")
+        attempt["recovery_code"] = "incorrect"
+        self.assertEqual(client.post("/api/setup", json=attempt).status_code, 400)
+        attempt = self.credentials(client.post("/api/challenge", json={}).json, "new-owner", "new long password here")
+        attempt["recovery_code"] = code
+        response = client.post("/api/setup", json=attempt)
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertFalse(code_file.exists())
+        self.assertEqual(client.get("/api/config", headers={
+            "Authorization": "Bearer " + response.json["token"]}).json, payload)
+        self.assertFalse(client.get("/api/status").json["recovery"])
 
 
 if __name__ == "__main__":

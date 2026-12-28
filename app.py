@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -15,19 +17,22 @@ import threading
 import time
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from flask import Flask, jsonify, render_template, request
 
-from analytics import read_stats
+from analytics import read_day, read_stats
+from recovery import RECOVERY_AAD
 
 
 ITERATIONS = 310_000
 CHALLENGE_TTL = 90
 SESSION_TTL = 30 * 60
+PROBE_INTERVAL = 5 * 60
+HISTORY_WINDOW = 24 * 60 * 60 * 1000
 AAD = b"opencode-stats-config-v1"
 
 
@@ -83,19 +88,23 @@ def probe(url: str) -> dict:
     if not target.endswith("/health"):
         target += "/health"
     try:
-        with build_opener(NoRedirect()).open(
+        # Never let ambient HTTP(S)_PROXY settings receive private health requests.
+        with build_opener(ProxyHandler({}), NoRedirect()).open(
             Request(target, headers={"User-Agent": "OpenCode-Stats/1"}), timeout=2.5
         ) as response:
             status = response.status
         return {"healthy": 200 <= status < 300, "status": status,
                 "latency_ms": round((time.monotonic() - started) * 1000)}
-    except (URLError, HTTPError, OSError, ValueError) as exc:
+    except HTTPError as exc:
+        return {"healthy": False, "status": exc.code,
+                "latency_ms": round((time.monotonic() - started) * 1000)}
+    except (URLError, OSError, ValueError) as exc:
         return {"healthy": False, "status": None,
                 "latency_ms": round((time.monotonic() - started) * 1000),
                 "error": type(exc).__name__}
 
 
-def create_app(data_dir: str | Path | None = None) -> Flask:
+def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
     root.mkdir(parents=True, exist_ok=True)
@@ -132,11 +141,20 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
                      "verifier BLOB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS encrypted_config ("
                      "id INTEGER PRIMARY KEY CHECK(id=1), nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS recovery ("
+                     "id INTEGER PRIMARY KEY CHECK(id=1), code_hash BLOB NOT NULL, "
+                     "nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
 
     def account():
         with connect() as conn:
             return conn.execute(
                 "SELECT username_hash, username_salt, password_salt, verifier FROM account WHERE id=1"
+            ).fetchone()
+
+    def recovery_row():
+        with connect() as conn:
+            return conn.execute(
+                "SELECT code_hash, nonce, ciphertext FROM recovery WHERE id=1"
             ).fetchone()
 
     def config_key(verifier: bytes) -> bytes:
@@ -160,6 +178,55 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
                 "ON CONFLICT(id) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext",
                 (nonce, ciphertext),
             )
+
+    def server_snapshot(config: dict) -> list[dict]:
+        history = config.get("history", {})
+        cutoff = int(time.time() * 1000) - HISTORY_WINDOW
+        results = []
+        for item in config["servers"]:
+            samples = [sample for sample in history.get(item["url"], [])
+                       if sample["at"] >= cutoff]
+            latest = samples[-1] if samples else None
+            results.append({**item, "history": samples, "latest": latest})
+        return results
+
+    def check_servers() -> list[dict]:
+        with lock:
+            acc = account()
+            if acc is None:
+                return []
+            configured = list(get_config(acc[3])["servers"])
+        if not configured:
+            return []
+        with ThreadPoolExecutor(max_workers=5) as executor:
+            checks = list(executor.map(lambda item: probe(item["url"]), configured))
+        now = int(time.time() * 1000)
+        with lock:
+            acc = account()
+            if acc is None:
+                return []
+            config = get_config(acc[3])
+            active = {item["url"] for item in config["servers"]}
+            history = config.setdefault("history", {})
+            for item, result in zip(configured, checks):
+                url = item["url"]
+                if url in active:
+                    samples = history.setdefault(url, [])
+                    samples.append({"at": now, **result})
+                    history[url] = [sample for sample in samples
+                                    if sample["at"] >= now - HISTORY_WINDOW][-320:]
+            config["history"] = {url: samples for url, samples in history.items() if url in active}
+            save_config(acc[3], config)
+            return server_snapshot(config)
+
+    def monitor_loop():
+        # Runs once at launch, then at five-minute intervals while Waitress runs.
+        while True:
+            try:
+                check_servers()
+            except Exception:
+                app.logger.exception("Server monitor cycle failed")
+            time.sleep(PROBE_INTERVAL)
 
     def fail(message="Authentication failed.", status=401):
         return jsonify({"error": message}), status
@@ -201,7 +268,8 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
 
     @app.get("/api/status")
     def status():
-        return jsonify({"setup": account() is not None, "iterations": ITERATIONS})
+        return jsonify({"setup": account() is not None,
+                        "recovery": recovery_row() is not None, "iterations": ITERATIONS})
 
     @app.post("/api/challenge")
     def challenge():
@@ -224,7 +292,7 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
             challenges[nonce] = (now + CHALLENGE_TTL, ip, username_salt, password_salt)
         return jsonify({"nonce": nonce, "username_salt": username_salt,
                         "password_salt": password_salt, "iterations": ITERATIONS,
-                        "setup": acc is None})
+                        "setup": acc is None, "recovery": acc is None and recovery_row() is not None})
 
     def verify_payload(body, stored=None):
         nonce = body.get("nonce", "")
@@ -262,12 +330,31 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
             body = request.get_json(silent=True) or {}
             try:
                 username, verifier, issued = verify_payload(body)
+                pending = recovery_row()
+                if pending is not None:
+                    code = body.get("recovery_code", "")
+                    if not isinstance(code, str) or not hmac.compare_digest(
+                        hashlib.sha256(code.encode()).digest(), pending[0]
+                    ):
+                        raise ValueError("Invalid recovery code.")
+                    preserved = AESGCM(secret).decrypt(pending[1], pending[2], RECOVERY_AAD)
+                    new_config = json.loads(preserved)
+                else:
+                    new_config = {"database": default_database(), "servers": [], "history": {}}
+                nonce = secrets.token_bytes(12)
+                ciphertext = AESGCM(config_key(verifier)).encrypt(
+                    nonce, json.dumps(new_config, separators=(",", ":")).encode(), AAD
+                )
                 with connect() as conn:
                     conn.execute("INSERT INTO account VALUES (1,?,?,?,?)",
                                  (username, issued[2], issued[3], verifier))
-                save_config(verifier, {"database": default_database(), "servers": []})
+                    conn.execute("INSERT INTO encrypted_config VALUES (1,?,?)", (nonce, ciphertext))
+                    if pending is not None:
+                        conn.execute("DELETE FROM recovery WHERE id=1")
             except Exception:
                 return fail("Setup failed. Request a new challenge.", 400)
+            if pending is not None:
+                (root / "recovery-code.txt").unlink(missing_ok=True)
             token = b64(secrets.token_bytes(32))
             sessions[token] = time.monotonic() + SESSION_TTL
         return jsonify({"token": token})
@@ -297,7 +384,8 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
 
     @app.get("/api/config")
     def config_get():
-        return jsonify(get_config(account()[3]))
+        current = get_config(account()[3])
+        return jsonify({"database": current["database"], "servers": current["servers"]})
 
     @app.put("/api/config")
     def config_put():
@@ -317,7 +405,12 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
                 clean.append({"name": name, "url": validate_endpoint(server["url"])})
         except (ValueError, TypeError, KeyError) as exc:
             return fail(str(exc), 400)
-        save_config(account()[3], {"database": path, "servers": clean})
+        with lock:
+            acc = account()
+            current = get_config(acc[3])
+            keep = {server["url"] for server in clean}
+            history = {url: samples for url, samples in current.get("history", {}).items() if url in keep}
+            save_config(acc[3], {"database": path, "servers": clean, "history": history})
         return jsonify({"ok": True})
 
     @app.get("/api/stats")
@@ -328,10 +421,22 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
         except (OSError, sqlite3.Error, ValueError, OverflowError) as exc:
             return jsonify({"error": f"Could not read OpenCode database: {exc}"}), 422
 
+    @app.get("/api/day/<date>")
+    def day_details(date: str):
+        try:
+            return jsonify(read_day(get_config(account()[3])["database"], date))
+        except (OSError, sqlite3.Error, ValueError, OverflowError) as exc:
+            return jsonify({"error": str(exc)}), 422
+
     @app.get("/api/servers")
     def servers_get():
-        configured = get_config(account()[3])["servers"]
-        return jsonify([{"name": item["name"], "url": item["url"], **probe(item["url"])}
-                        for item in configured])
+        return jsonify(server_snapshot(get_config(account()[3])))
+
+    @app.post("/api/servers/check")
+    def servers_check():
+        return jsonify(check_servers())
+
+    if enable_monitor:
+        threading.Thread(target=monitor_loop, daemon=True, name="opencode-stats-monitor").start()
 
     return app

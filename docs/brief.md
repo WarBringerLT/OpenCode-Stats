@@ -16,4 +16,4 @@ Build an `OpenCode Stats` project under `E:\HomeVault AI\Projects\` as a Python/
 ## Roadmap, not yet implemented
 
 - Per-model costs when real price data exists, richer monthly comparisons, additional schema adapters, an optional read-only session explorer, dedicated TLS deployment guidance and a standard PAKE/WebAuthn upgrade.
-- Historical health-check storage and alerting require explicit opt-in, retention settings and threat-model review.
+- Alerting and longer-term health retention would require explicit opt-in, retention settings and threat-model review. Current 24-hour history is local and encrypted in app configuration.
