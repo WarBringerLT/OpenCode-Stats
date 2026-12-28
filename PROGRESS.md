@@ -2,7 +2,7 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active - Features and local owner recovery verified; final repo publication remains.
+complete - Dashboard refinements and local owner recovery delivered; owner enrollment pending.
 
 ## Goal
 - **Objective:** Label hours, add interactive day previews, compact live server monitoring with encrypted 24-hour health history and pulse animation, and locally reset the forgotten owner password without losing settings.
@@ -31,10 +31,10 @@ active - Features and local owner recovery verified; final repo publication rema
 - [x] Six focused tests cover analytics/day details, encrypted 24-hour history, endpoint policy, challenge replay, and owner rekey - Verified by: `python -m unittest discover -s tests -v`.
 - [x] Isolated browser exercise covered calendar day preview, monitored offline endpoint, latency chart, recovery form, one-use re-enrolment and preserved settings - Verified by: in-app browser and console check.
 - [x] Main account recovery staged after stopping the old service; new process reports `recovery: true`, `setup: false` and the local one-use file is ignored by Git - Verified by: `GET /api/status` and `git check-ignore`.
+- [x] Source-only update pushed to private GitHub repository - Verified by: commit `3c85cff` pushed to `master`; no `data/` or credentials staged.
 
 ## Failed / blocked (do not repeat)
 - None.
 
 ## Next
-1. Run final checks, audit staged files and push the private repository.
-2. Owner action after publication: read `data/recovery-code.txt` locally and enter a new username/password plus the code in the recovery screen.
+None - agent work complete. Owner action: read `data/recovery-code.txt` locally and enter a new username/password plus the code in the open recovery screen. The code file is deleted on success.
