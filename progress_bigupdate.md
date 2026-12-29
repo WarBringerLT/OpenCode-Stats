@@ -66,10 +66,10 @@ One status block per requested item; update this file at milestones. Keep each i
 - **Verify:** Recheck each accepted fix in the affected viewport and run frontend/full test suite.
 
 ## Final integration gates
-- `[ ]` Python suite: `python -m unittest discover -s tests -v`
-- `[ ]` Python compile: `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`
-- `[ ]` JS syntax and charts: `node --check static/js/site.js`; `node tests/test_charts.js`
-- `[ ]` `git diff --check`; review full diff/status and sensitive-file boundary
-- `[ ]` Desktop and mobile UI review reports and accepted fixes
-- `[ ]` Explicit-source staging audit; commit and push feature branch; PR hosted checks
+- `[x]` Python suite: `python -m unittest discover -s tests -v` — 59 passed.
+- `[x]` Python compile: `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`
+- `[x]` JS syntax and charts: `node --check static/js/site.js`; `node tests/test_charts.js`
+- `[x]` `git diff --check`; reviewed changed/staged paths; only intended source, docs, tests and progress files included.
+- `[x]` Desktop/mobile UX review reports received and actionable recommendations applied. Limitation: no direct ≥1440px or narrow-device viewport emulation in the browser tool.
+- `[x]` Explicit-source staging audit; commit `9e4ebac` pushed; PR #16 opened.
 - `[ ]` Track automated merge and release outcome; report exact evidence or blocker

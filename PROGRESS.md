@@ -25,13 +25,14 @@ active — items 1–9 implemented and local checks pass; desktop/mobile UX revi
 ## Done (verified)
 - [x] Created an isolated feature worktree from fetched `origin/master` (`7037c69`) — Verified by: `git worktree add` and clean branch status.
 - [x] Preserved the original dirty checkout and its existing `PROGRESS.md` — Verified by: separate worktree path.
-- [x] Implemented auto-start, managed-server limits/sleep/metrics, password change, label/token precision, Configuration, sidebar, and docs — Verified by: 58 Python tests, compileall, JS syntax/charts, and `git diff --check`.
+- [x] Implemented auto-start, managed-server limits/sleep/metrics, password change, label/token precision, Configuration, sidebar, and docs — Verified by: 59 Python tests, compileall, JS syntax/charts, and `git diff --check`.
 - [x] Ran synthetic browser smoke check: setup, dashboard billion-scale counters, Configuration auto-start controls — Verified by: browser snapshots and rendered preview.
+- [x] Completed desktop/mobile UX reviews and applied scoped findings — Verified by: both review reports and repeat frontend/full test checks; wide desktop/narrow mobile viewport emulation was unavailable.
+- [x] Committed and pushed `9e4ebac`; opened PR #16 — Verified by: GitHub PR URL and matching head SHA.
 
 ## Failed / blocked (do not repeat)
 - Codebase-memory project lookup using the display name failed; use indexed project `E-HomeVault-AI-Projects-OpenCode-Stats` and verify source directly.
 
 ## Next
-1. Collect desktop/mobile UX review reports, incorporate justified fixes, and re-run focused/full checks.
-2. Audit the complete diff and sensitive-file boundary; stage only intended source files.
-3. Commit/push the feature branch, open/update the PR, and track hosted CI/automated merge/release.
+1. Track PR #16 required CI, automatic merge, and release status; fix branch-caused CI failures if any.
+2. Close the task checkpoint after hosted outcome is verified.
