@@ -359,7 +359,7 @@ class DashboardTests(unittest.TestCase):
     def test_release_check_returns_previous_release_commit_range(self):
         class Response:
             def __init__(self, value):
-                self.data = json.dumps(value).encode()
+                self.data = value if isinstance(value, bytes) else json.dumps(value).encode()
             def __enter__(self):
                 return self
             def __exit__(self, *_):
@@ -394,6 +394,56 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual([item["message"] for item in result["commits"]],
                          ["Add setting", "Fix release workflow"])
         self.assertEqual(result["asset_url"], releases[0]["assets"][0]["browser_download_url"])
+
+    def test_update_apply_stages_release_from_successful_check_response(self):
+        class Response:
+            def __init__(self, value):
+                self.data = value if isinstance(value, bytes) else json.dumps(value).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return False
+            def read(self, _limit):
+                return self.data
+
+        releases = [
+            {"tag_name": "v1.2.5", "draft": False, "prerelease": False,
+             "assets": [{
+                 "name": "OpenCode-Stats_1.2.5.zip",
+                 "browser_download_url": (
+                     "https://github.com/WarBringerLT/OpenCode-Stats/releases/download/"
+                     "v1.2.5/OpenCode-Stats_1.2.5.zip"
+                 ),
+             }]},
+            {"tag_name": "v1.2.3", "draft": False, "prerelease": False, "assets": []},
+        ]
+        comparison = {"commits": []}
+        package = b"PK synthetic zip payload"
+
+        class FakeOpener:
+            def open(self, request, timeout):
+                url = request.full_url
+                if "/releases?" in url:
+                    value = releases
+                elif "/compare/" in url:
+                    value = comparison
+                else:
+                    value = package
+                return Response(value)
+
+        session = self.setup()[0]
+        with patch("app.build_opener", return_value=FakeOpener()), \
+                patch("app.subprocess.Popen") as popen, \
+                patch("app.threading.Timer") as timer:
+            status, result = session.post("/api/updates/apply")
+
+        self.assertEqual(status, 202, result)
+        self.assertEqual(result["ok"], True)
+        popen.assert_called_once()
+        archive_path = Path(popen.call_args.args[0][2])
+        self.addCleanup(archive_path.unlink, missing_ok=True)
+        self.assertTrue(archive_path.is_file())
+        timer.return_value.start.assert_called_once_with()
 
     def test_endpoint_restrictions(self):
         for value in ("http://example.com", "http://8.8.8.8", "http://127.0.0.1/private",

@@ -59,14 +59,20 @@ git diff --check
 Inspect the full diff and status. Stage explicit source/doc/test paths only;
 confirm the staged diff contains no `data/`, `.tls/`, database, key, log or
 `.env` files. Commit on the feature branch, push it, and open/update the PR.
-Watch hosted CI through completion. Never merge or release it yourself; the
-user performs the merge.
+Watch hosted CI through completion. PRs authored by `WarBringerLT` from a
+branch in this repository, targeting `master`, are automatically merged only
+after `Tests and compile` passes. The workflow matches the exact tested head
+SHA when merging. Other authors' PRs are never auto-merged and remain for the
+user to merge manually.
 
 ## 4. Release lifecycle
 
 The `.github/workflows/ci-release.yml` workflow runs tests, compile and chart
-checks on PRs. A push to `master` (the result of a merged PR) runs the same
-checks; the release job depends on them. On success it:
+checks on PRs. A passing owner-authored PR is merged by the workflow, which
+then dispatches the release workflow explicitly because pushes made with
+`GITHUB_TOKEN` do not start another workflow. A normal user merge to `master`
+runs the workflow from the push event. In both cases the release job depends on
+successful checks. On success it:
 
 1. Reads the latest published GitHub release tag, or `VERSION` (`1.2.0`) when
    no release exists.
