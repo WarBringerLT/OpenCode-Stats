@@ -68,6 +68,12 @@ assert.equal(run("latencySamples([{at:1},{at:90000000},{at:80000000}],90000000).
 assert.equal(run("latencySamples([{at:90000000},{at:80000000}],90000000)[0].at"),80000000);
 assert.equal(run("latencyTime(new Date(2026,0,1,9,5).getTime())"),"09:05");
 assert.equal(run("latencyTime(new Date(2026,0,1,23,59).getTime())"),"23:59");
+assert.equal(run("latencyMobileTicks(0,0).length"),0);
+assert.equal(JSON.stringify(run("latencyMobileTicks(0,8000).map(t=>t.fraction)")),
+  "[0.125,0.25,0.375,0.625,0.75,0.875]");
+assert.equal(run("latencyFollowLatest({dataset:{server:'a'},scrollLeft:700,scrollWidth:1000,clientWidth:300},'a')"),true);
+assert.equal(run("latencyFollowLatest({dataset:{server:'a'},scrollLeft:450,scrollWidth:1000,clientWidth:300},'a')"),false);
+assert.equal(run("latencyFollowLatest({dataset:{server:'a'},scrollLeft:450,scrollWidth:1000,clientWidth:300},'b')"),true);
 // Missing responses hold the prior measured value; the next actual response resumes normally.
 const latencyHistory=[
   {at:1,status:200,latency_ms:95},{at:2,status:null,latency_ms:2000},

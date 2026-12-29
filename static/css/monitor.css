@@ -40,6 +40,21 @@
 .latency-axis span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .latency-axis span:nth-child(2){text-align:center}
 .latency-axis span:last-child{text-align:right}
+.latency-mobile-tick,.latency-scroll-hint{display:none}
+.latency-scroll-hint[hidden]{display:none}
+@media(max-width:650px){
+  .latency-chart-wrap{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:thin}
+  .latency-chart-wrap #latency-chart{width:1276px}
+  .latency-chart-body .latency-y-axis{position:sticky;left:0;z-index:2;background:var(--surface2);box-shadow:-12px 0 0 var(--surface2)}
+  .latency-chart-body svg{touch-action:auto}
+  .latency-chart-wrap .latency-axis{position:relative;display:block;width:1200px;height:16px;margin-left:76px}
+  .latency-axis span{position:absolute;top:0}
+  .latency-axis #latency-start{left:0}
+  .latency-axis #latency-middle{left:50%;transform:translateX(-50%)}
+  .latency-axis #latency-end{right:0}
+  .latency-axis .latency-mobile-tick{display:block;transform:translateX(-50%)}
+  .latency-scroll-hint{display:block;margin-top:9px;color:var(--faint);font-size:8px;font-weight:800;letter-spacing:.8px;text-align:right}
+}
 .calendar-tooltip .tip-good{background:var(--accent)}
 .calendar-tooltip .tip-warn{background:#eab95d}
 .calendar-tooltip .tip-bad{background:#f06b70}
