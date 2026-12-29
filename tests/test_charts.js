@@ -84,7 +84,7 @@ assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{sta
 assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{status:null,latency_ms:2000}]).map(s=>s.plot_ms)")),"[0,0]");
 assert.equal(run(`latencyScale(${JSON.stringify(latencyHistory)}).position(102.5)`),.5);
 assert.equal(JSON.stringify(run(`latencyScale(${JSON.stringify(latencyHistory)}).ticks.map(t=>t.label)`)),
-  '["90ms","AVG 103ms","115ms"]');
+  '["90ms","103ms","115ms"]');
 // Typical response times sit around the middle, while a rare spike still remains visible.
 const centeredHistory=Array.from({length:40},(_,i)=>({status:200,latency_ms:95+i%11}));
 centeredHistory.push({status:200,latency_ms:1500},{status:null,latency_ms:2000});
