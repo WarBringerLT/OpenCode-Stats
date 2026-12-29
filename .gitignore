@@ -22,3 +22,5 @@ data/
 .vscode/
 dist/
 build/
+.opencode-update-stage-*/
+.opencode-update-backup-*/

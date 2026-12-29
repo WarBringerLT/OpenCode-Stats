@@ -56,4 +56,38 @@ Health probes ignore ambient `HTTP_PROXY`/`HTTPS_PROXY` settings so private URLs
 - For new OpenCode schema versions: inspect a **synthetic or securely local** database first; update `analytics.py` adapters and tests, then review confidentiality effects.
 - To add more data: aggregate in SQL or Python and return only necessary summaries; never expose raw `data` blobs or filenames outside intended project labels.
 
+## Version checks and releases
+
+The checked-in `VERSION` (`1.2.0`) is the release-sequence baseline. Published
+release tags are authoritative after the first release; `scripts/next_version.py`
+increments the current version as a three-digit base-10 odometer (`1.2.9` →
+`1.3.0`, `1.9.9` → `2.0.0`). `scripts/release.py` writes the generated version
+into the ZIP’s root `VERSION`. Authenticated `GET /api/updates`
+queries the public GitHub Releases API for `WarBringerLT/OpenCode-Stats`; it
+returns release notes, the commit subjects from the GitHub compare API (between
+the latest and previous non-draft, non-prerelease release), and the exact named
+ZIP asset URL. No GitHub token or user data is sent. Release checks fail
+non-blockingly when GitHub is unavailable.
+
+Settings persist the automatic update frequency (`never`, `12h`, or `24h`) in
+the encrypted config. `Check Now` bypasses the schedule. The merged-PR workflow
+runs the test and compile checks, calculates the next version, builds the
+archive, and publishes a tagged GitHub release. `Build-Release.bat` is the
+manual fallback and requires a clean, up-to-date `master` checkout plus the
+authenticated GitHub CLI. Both package paths use `scripts/release.py`: it
+packages Git-tracked files, includes only the root README, and filters local
+state, databases, keys and build directories.
+
+An authenticated update request downloads only the matching release asset over
+HTTPS and starts `scripts/apply_update.py` as a separate process. After allowing
+the encrypted response to flush, the current server process exits so the helper
+can continue. The helper waits for that exit, rejects unsafe archive paths,
+oversized archives and protected local directories, stages the contents,
+preserves `data/` and `.tls/`, records a one-time update notice in the configured
+data directory, and restarts `run.py`. A failed file copy restores files already
+replaced. This is a convenience updater, not a cryptographic signature scheme:
+it trusts GitHub’s HTTPS delivery and the public repository’s release
+maintainers. Back up local app state before updates and run the service with
+normal least-privilege OS permissions.
+
 Sources: [OpenCode V2 docs](https://opencode.ai/docs/), [Flask documentation](https://flask.palletsprojects.com/), [Waitress documentation](https://docs.pylonsproject.org/projects/waitress/), [cryptography AES-GCM reference](https://cryptography.io/en/latest/hazmat/primitives/aead/).

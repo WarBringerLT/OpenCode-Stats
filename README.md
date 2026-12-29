@@ -1,6 +1,15 @@
 # OpenCode Stats
 
-A private, local-first dashboard for OpenCode V2. Live summaries of sessions, projects, models, token usage and activity; optional private-server health checks. Dark, AMOLED and light themes with eight accents.
+**A private, local-first dashboard for understanding your OpenCode V2 activity.**
+OpenCode Stats reads the live OpenCode SQLite database in read-only mode and turns
+its aggregate session, project, model, token and activity data into a polished
+personal dashboard. Optional health checks cover only the local/private inference
+servers you configure.
+
+The application is self-hosted: your database and dashboard settings stay on your
+machine. It does not upload prompts, message text, API keys or usage data. The
+project is public so that release metadata and signed-in update checks can work
+without a GitHub token; your dashboard and its data are not hosted by GitHub.
 
 ## Start
 
@@ -15,6 +24,67 @@ python -m venv .venv
 Visit **http://127.0.0.1:8787**. Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
+
+## What you get
+
+- **Live usage overview** — sessions, token totals and activity refreshed from
+  the source database, with a content fingerprint to avoid unnecessary rereads.
+- **Projects and sessions** — activity grouped by project directory, plus
+  useful summaries of the largest sessions.
+- **Models and tokens** — recorded model usage and clear distinctions between
+  fresh input, cached context, output and estimated user-written text.
+- **Activity calendar and trends** — a year of session starts, daily token
+  momentum and UTC peak-hour patterns.
+- **Private server monitoring** — response history for explicitly configured
+  localhost/private endpoints; public endpoints and credentials are rejected.
+- **Personal appearance** — dark, AMOLED and light themes, eight accent choices,
+  plus a responsive layout for smaller screens.
+
+## First launch
+
+1. Install Python and create the virtual environment using the commands above.
+2. Start `run.py`, then open `http://127.0.0.1:8787`.
+3. Create the local owner account with a unique password of at least 12
+   characters. Initial account setup is restricted to loopback.
+4. Check **Configuration** if your `opencode.db` is in a non-default location.
+5. Back up `data/stats.sqlite3` and its matching `data/secret.key` securely.
+
+The dashboard uses no third-party scripts, fonts or analytics. Login credentials
+are not stored in browser storage; the authenticated session exists only in the
+current tab and ends when the tab is closed, the owner signs out, or the session
+expires.
+
+## Releases and in-app updates
+
+Changes are developed on a feature branch and reviewed in a pull request.
+GitHub Actions runs the Python suite, Python compilation, and JavaScript checks
+on the PR. After the PR is merged to `master`, the release workflow calculates
+the next decimal-odometer version, packages the merged source, and publishes a
+GitHub release with generated notes and its ZIP asset. Starting baseline is
+`1.2.0`: releases advance `1.2.1`, `1.2.2` … `1.2.9`, `1.3.0`; after `1.9.9`
+the next version is `2.0.0`. The release ZIP contains the generated version
+even though the source baseline in `VERSION` remains unchanged.
+
+If GitHub Actions cannot publish, run `Build-Release.bat` from a **clean,
+up-to-date `master` checkout** with the project virtual environment and
+authenticated GitHub CLI available. It determines the next version from the
+latest release, asks before publishing, builds `dist\OpenCode-Stats_<version>.zip`
+from Git-tracked files, includes only the root `README.md`, and creates the
+matching GitHub release. Local databases, keys, virtual environments and build
+output are excluded.
+
+In **Settings → Automatic update check**, select **Never**, **12H** or **24H**;
+the default is 12 hours. **Check Now** performs an immediate check regardless of
+the automatic schedule. A newer release shows the top update banner and enables
+**Download & Install Update**. If already current, Check Now shows a small
+theme-aware toast. Release notes and the commits since the previous published
+release are shown in the animated changelog. The updater preserves local data
+and TLS files, restarts `run.py`, then refreshes the browser after the new
+version responds.
+
+Never include `data/`, `.tls/`, `.env` files, credentials, copied OpenCode data
+or private keys in a release. The release archive includes source code and is
+intended for this project’s standard checkout layout.
 
 ### Private HTTPS on your network
 
