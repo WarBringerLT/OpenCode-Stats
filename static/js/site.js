@@ -1444,12 +1444,13 @@ function dbHealth(elapsedMs, intervalSec) {
 }
 function markDbCheck() { dbLastCheckAt = Date.now(); }
 function renderDbAge() {
-  const dot = $("#db-health"), age = $("#db-check-age");
-  if (!dot || !age) return; // a cached template may predate the indicator
+  const dot = $("#db-health"), age = $("#db-check-age"), next = $("#db-next-check");
+  if (!dot || !age || !next) return; // a cached template may predate the indicator
   if (!dbLastCheckAt) {
     text(age, "Awaiting first .db check…");
     dot.className = "live-dot";
     age.className = "";
+    next.classList.add("hidden");
     return;
   }
   const interval = Number(config?.refresh_interval) || 60;
@@ -1462,6 +1463,14 @@ function renderDbAge() {
   const state = dbHealth(elapsed, interval);
   dot.className = "live-dot db-" + state;
   age.className = "db-" + state;
+  // Countdown to the next scheduled poll; the number uses the accent colour.
+  const remaining = Math.max(0, interval - seconds);
+  next.classList.remove("hidden");
+  next.replaceChildren(
+    "Next check in: ",
+    make("span", "accent-text", String(remaining)),
+    remaining === 1 ? " second" : " seconds"
+  );
 }
 function startDbAgeTimer() {
   clearInterval(dbAgeTimer);
