@@ -105,7 +105,19 @@
             <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">CONSISTENCY IS A SUPERPOWER</div><h2>365 days of making</h2></div><span id="calendar-total" class="cal-total">— SESSIONS</span></div><p class="calendar-help">Hover for a quick look · select a day to explore its sessions</p><div class="calendar-scroll"><div id="calendar" class="calendar" role="group" aria-label="Session activity for the last 365 days"></div></div><div class="calendar-footer"><span>LESS</span><div class="swatches"><i></i><i></i><i></i><i></i><i></i></div><span>MORE</span><span id="active-days" class="active-days">— ACTIVE DAYS</span></div><div id="calendar-facts" class="calendar-facts"></div></article>
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">WHERE YOUR ENERGY GOES</div><h2>Active projects</h2></div><button class="text-link" data-view="projects">VIEW ALL ↗</button></div><p class="panel-description">Ranked by sessions in the last 30 days</p><div id="project-preview" class="project-list"></div></article>
           </div>
-          <div class="bottom-caption">BUILT FOR THE LONG RUN <span>✳</span> LAST REFRESHED <time id="updated-at">—</time></div>
+          <footer class="bottom-caption">
+            <div class="footer-topline">
+              <span class="footer-motto">BUILT FOR THE LONG RUN <b aria-hidden="true">✳</b></span>
+              <span class="footer-refresh">LAST REFRESHED <time id="updated-at">—</time></span>
+            </div>
+            <div class="footer-links">
+              <a href="https://github.com/WarBringerLT/OpenCode-Stats" target="_blank" rel="noopener noreferrer">Source Code <span aria-hidden="true">↗</span></a>
+              <span class="footer-link-divider" aria-hidden="true"></span>
+              <span>Built by: <a href="https://github.com/WarBringerLT" target="_blank" rel="noopener noreferrer">@WarBringerLT <span aria-hidden="true">↗</span></a></span>
+            </div>
+            <p class="footer-security">All communications between this client and the OpenCode server are <strong>encrypted</strong>.</p>
+            <p class="footer-notice">This project is in active development. Expect regular updates, and we recommend staying up to date—releases may include important security fixes and feature improvements.</p>
+          </footer>
         </section>
         <section id="view-projects" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / PROJECTS</div><h1>What you're <em>building.</em></h1><p>Activity grouped by the folder each session belongs to.</p></div></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">PROJECT DIRECTORY</div><h2>All active areas</h2></div></div><div id="project-table" class="table-wrap"></div></article><article class="panel section-gap"><div class="panel-head"><div><div class="eyebrow">DEEP WORK</div><h2>Largest sessions</h2></div></div><div id="session-table" class="table-wrap"></div></article></section>
         <section id="view-models" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / MODELS</div><h1>Every token <em>counts.</em></h1><p>Understand the models and context behind the output.</p></div></div><div id="token-details" class="stat-grid"></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">MODEL BREAKDOWN</div><h2>Usage by model</h2></div></div><div id="model-table" class="table-wrap"></div></article><article class="panel section-gap"><div class="panel-head"><div><div class="eyebrow">IMPORTED &amp; RETAINED</div><h2>Saved models</h2></div></div><div id="catalog-table" class="table-wrap"></div></article><p class="footnote">Model names are imported from your local OpenCode config and retained after removal. Usage still comes from OpenCode messages; messages without model IDs are unattributed. Your token estimate is based on message characters ÷ 4; cached context is counted on repeated reads.</p></section>
