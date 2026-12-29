@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -477,6 +478,33 @@ class DashboardTests(unittest.TestCase):
         self.addCleanup(archive_path.unlink, missing_ok=True)
         self.assertTrue(archive_path.is_file())
         timer.return_value.start.assert_called_once_with()
+
+    def test_service_restart_and_shutdown_endpoints(self):
+        session = self.setup()[0]
+        with patch("app.subprocess.Popen") as popen, patch("app.threading.Timer") as timer:
+            status, result = session.post("/api/service/restart")
+        self.assertEqual(status, 202, result)
+        self.assertEqual(result["ok"], True)
+        popen.assert_called_once()
+        argv = popen.call_args.args[0]
+        self.assertEqual(Path(argv[1]).name, "service_control.py")
+        self.assertEqual(argv[2], "restart")
+        self.assertEqual(Path(argv[3]), Path(__file__).resolve().parent.parent)
+        self.assertEqual(int(argv[4]), os.getpid())
+        timer.return_value.start.assert_called_once_with()
+
+        with patch("app.subprocess.Popen") as shutdown_popen, patch("app.threading.Timer") as shutdown_timer:
+            status, result = session.post("/api/service/shutdown")
+        self.assertEqual(status, 202, result)
+        self.assertEqual(result["ok"], True)
+        shutdown_popen.assert_not_called()
+        shutdown_timer.return_value.start.assert_called_once_with()
+
+        # Fail closed: no bearer token, and no sealed body with a valid token.
+        self.assertEqual(self.client.post("/api/service/restart", json={}).status_code, 401)
+        self.assertEqual(self.client.post(
+            "/api/service/restart", json={},
+            headers={"Authorization": "Bearer " + session.token}).status_code, 400)
 
     def test_endpoint_restrictions(self):
         for value in ("http://example.com", "http://8.8.8.8", "http://127.0.0.1/private",

@@ -234,6 +234,23 @@ function toggleTrend(key) {
   trendVisible[key]=!trendVisible[key];
   return true;
 }
+// Momentum window: the last 90 days, but when the source holds fewer days the
+// window starts at the earliest available day, so the full chart width shows
+// real data instead of empty floor space. Days without data inside the window
+// still plot on the baseline.
+function trendDates(daily, today) {
+  const end = new Date(today);
+  end.setUTCHours(0,0,0,0);
+  let start = end.getTime() - 89*86_400_000;
+  const earliest = (daily || []).map(d => d && d.day).filter(day => typeof day === "string").sort()[0];
+  if (earliest) {
+    const parsed = Date.parse(earliest + "T00:00:00Z");
+    if (Number.isFinite(parsed) && parsed > start && parsed <= end.getTime()) start = parsed;
+  }
+  const dates = [];
+  for (let ms = start; ms <= end.getTime(); ms += 86_400_000) dates.push(new Date(ms).toISOString().slice(0,10));
+  return dates;
+}
 function chart(daily) {
   const mount = $("#trend-chart");
   trendPinned=false;
@@ -241,13 +258,15 @@ function chart(daily) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox","0 0 720 190"); svg.setAttribute("preserveAspectRatio","none");
   const indexed = new Map(daily.map(d=>[d.day,d]));
-  const dates = Array.from({length:90},(_,i)=>{
-    const date = new Date();
-    date.setUTCHours(0,0,0,0);
-    date.setUTCDate(date.getUTCDate() - 89 + i);
-    return date.toISOString().slice(0,10);
-  });
+  const dates = trendDates(daily, new Date());
   const source = dates.map(day => indexed.get(day) || {input:0,output:0,cache:0});
+  // Axis labels follow the actual window instead of always claiming 90 days.
+  const daysAgo = dates.length - 1;
+  const windowLabel = $("#trend-window"), startLabel = $("#trend-start");
+  if (windowLabel) windowLabel.textContent = dates.length >= 90 ? "/ 90 days" : `/ ${dates.length} day${dates.length===1?"":"s"}`;
+  if (startLabel) startLabel.textContent = dates.length === 1 ? "TODAY" : daysAgo === 89 ? "90 DAYS AGO" : `${daysAgo} DAY${daysAgo===1?"":"S"} AGO`;
+  mount.setAttribute("aria-label", dates.length >= 90 ? "Daily token activity over the last 90 days"
+    : `Daily token activity over the last ${dates.length} ${dates.length===1?"day":"days"}`);
   const {floor,decades}=trendScale(source,trendVisible);
   const left=0, right=710, top=15, bottom=173;
   const axis=make("div","trend-y-axis");
@@ -261,7 +280,8 @@ function chart(daily) {
     label.style.top=(yy/190*100)+"%";
     axis.append(label);
   }
-  const xAt = i => left + i*(right-left)/(source.length-1);
+  // A single-day window centers its one point instead of dividing by zero.
+  const xAt = i => source.length > 1 ? left + i*(right-left)/(source.length-1) : (left+right)/2;
   // Log10 mapping; values below the floor clamp to the baseline.
   const logFloor = Math.log10(floor);
   const yAt = v => bottom - (bottom-top)*(Math.log10(Math.max(v||0,floor))-logFloor)/decades;
@@ -303,7 +323,7 @@ function chart(daily) {
     const rect = svg.getBoundingClientRect();
     if (!rect.width) return;
     const svgX=(event.clientX-rect.left)/rect.width*720;
-    const idx = Math.max(0, Math.min(89, Math.round((svgX-left)/(right-left)*89)));
+    const idx = Math.max(0, Math.min(source.length-1, Math.round((svgX-left)/(right-left)*(source.length-1))));
     const xx = xAt(idx);
     guide.setAttribute("x1",xx); guide.setAttribute("x2",xx); guide.setAttribute("opacity",1);
     series.forEach((values,bandIndex) => {
@@ -845,6 +865,36 @@ async function installUpdate() {
     showToast(error.message,"error");
   }
 }
+async function serviceControl(action) {
+  const restart=action==="restart";
+  if(!window.confirm(restart
+    ?"Restart the dashboard now? Every open tab will need to sign in again."
+    :"Shut the dashboard down? It stays offline until you start it again.")) return;
+  const buttons=[$("#service-restart"),$("#service-shutdown")];
+  buttons.forEach(button=>{button.disabled=true;});
+  $("#service-message").textContent=restart?"Restarting the dashboard…":"Shutting the dashboard down…";
+  try { await api(`/api/service/${action}`,{method:"POST",body:"{}"}); }
+  catch(error) {
+    buttons.forEach(button=>{button.disabled=false;});
+    $("#service-message").textContent=error.message;
+    showToast(error.message,"error");
+    return;
+  }
+  if(!restart) {
+    $("#service-message").textContent="The dashboard is offline. Start it again to bring the dashboard back.";
+    return;
+  }
+  // The service relaunches itself; wait for it to answer again, then reload.
+  for(let attempt=0;attempt<120;attempt++) {
+    try {
+      const response=await fetch("/api/status",{cache:"no-store",credentials:"omit"});
+      if(response.ok) { location.reload(); return; }
+    } catch (_) { /* Still restarting. */ }
+    await new Promise(resolve=>setTimeout(resolve,500));
+  }
+  buttons.forEach(button=>{button.disabled=false;});
+  $("#service-message").textContent="The dashboard has not come back online. Start it manually.";
+}
 async function syncHash() {
   try { lastHash = (await api("/api/stats/fingerprint")).hash; markDbCheck(); } catch (_) { /* The next cycle will retry */ }
 }
@@ -1308,6 +1358,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#update-now").addEventListener("click",installUpdate);
   $("#install-update").addEventListener("click",installUpdate);
   $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
+  $("#service-restart").addEventListener("click",()=>serviceControl("restart"));
+  $("#service-shutdown").addEventListener("click",()=>serviceControl("shutdown"));
   document.querySelectorAll("[data-update-frequency]").forEach(button=>{
     button.addEventListener("click",()=>{
       setUpdateFrequency(button.dataset.updateFrequency);
