@@ -11,6 +11,28 @@ machine. It does not upload prompts, message text, API keys or usage data. The
 project is public so that release metadata and signed-in update checks can work
 without a GitHub token; your dashboard and its data are not hosted by GitHub.
 
+## Install
+
+**With an AI assistant (recommended):** Copy one of these prompts into your AI
+harness or LLM. The link opens the installation instructions directly.
+
+**Set it up for me:**
+
+```text
+Have a look at this repository's guide at https://github.com/WarBringerLT/OpenCode-Stats/blob/master/INSTALL.md and follow its instructions to set up OpenCode Stats for me.
+```
+
+**Guide me while I do it myself:**
+
+```text
+Have a look at this repository's guide at https://github.com/WarBringerLT/OpenCode-Stats/blob/master/INSTALL.md and follow its instructions to guide me through setting up OpenCode Stats manually, one step at a time.
+```
+
+Prefer to work without an AI assistant? Follow **[INSTALL.md](INSTALL.md)**
+yourself. It covers the latest release ZIP, prerequisites, safe local setup
+and everyday operation. The quick-start commands below assume you are already
+inside the extracted app folder.
+
 ## Start
 
 From this folder:
