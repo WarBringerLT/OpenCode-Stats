@@ -82,8 +82,13 @@ The dashboard uses no third-party scripts, fonts or analytics. Login credentials
 are never stored in browser storage. The authenticated session is kept in the
 current tab only, so a reload — or a server restart or update — continues without
 signing in again; it ends when the tab is closed, the owner signs out, or the
-session expires after 30 minutes of inactivity. See the architecture guide for
-how sessions are encrypted at rest and the security tradeoff this involves.
+session expires after 30 minutes of inactivity. On a personal device you can
+tick **Trust this device** at sign-in: the browser then keeps a separate
+auto-login credential (in IndexedDB, never localStorage) that signs you in
+automatically for at most 72 hours. Pressing **Log Out** revokes it immediately,
+and changing the owner password or restoring the account revokes every trusted
+device. See the architecture guide for how sessions are encrypted at rest and
+the security tradeoff this involves.
 
 ## Releases and in-app updates
 

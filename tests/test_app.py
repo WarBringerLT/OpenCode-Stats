@@ -503,6 +503,89 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn(session.token.encode(), raw)
         self.assertNotIn(session.key, raw)
 
+    def trusted_login_body(self, trust=True):
+        body, enc_private = self.credentials(self.challenge())
+        body["trust_device"] = trust
+        response = self.client.post("/api/login", json=body)
+        self.assertEqual(response.status_code, 200, response.json)
+        session = SessionClient(self.client, response.json["token"], enc_private, response.json["enc_pub"])
+        return response.json, session
+
+    def trusted_client(self, trusted_token):
+        """Mirrors the browser's trusted-device auto sign-in.
+
+        Returns (response, SessionClient|None)."""
+        enc_private = ec.generate_private_key(ec.SECP256R1())
+        enc_key = b64(enc_private.public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint))
+        response = self.client.post("/api/trust/login",
+                                    json={"trusted_token": trusted_token, "enc_key": enc_key})
+        session = None
+        if response.status_code == 200:
+            session = SessionClient(self.client, response.json["token"],
+                                    enc_private, response.json["enc_pub"])
+        return response, session
+
+    def test_trusted_device_token_logs_in_and_logout_revokes_it(self):
+        self.setup()
+        login, session = self.trusted_login_body()
+        trusted = login["trusted_token"]
+        # The raw credential is never stored; only an HMAC digest keyed with the app secret.
+        raw = (self.folder / "app" / "stats.sqlite3").read_bytes()
+        self.assertNotIn(trusted.encode(), raw)
+        # A fresh browser signs in with the trusted token alone and gets a working session.
+        response, revived = self.trusted_client(trusted)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(revived.get("/api/config")[0], 200)
+        # Logging out with the credential invalidates it for good.
+        self.assertEqual(session.post("/api/logout", {"trusted_token": trusted})[0], 200)
+        rejected, _ = self.trusted_client(trusted)
+        self.assertEqual(rejected.status_code, 401)
+        self.assertEqual(rejected.json["code"], "trusted_expired")
+        # Without the credential in the logout payload the token would survive;
+        # a plain logout only ends that one session.
+        login, session = self.trusted_login_body()
+        self.assertEqual(session.post("/api/logout")[0], 200)
+        self.assertEqual(self.trusted_client(login["trusted_token"])[0].status_code, 200)
+
+    def test_trusted_device_default_off_and_absolute_expiry(self):
+        self.setup()
+        login, _ = self.trusted_login_body(trust=False)
+        self.assertNotIn("trusted_token", login)
+        login, _ = self.trusted_login_body()
+        trusted = login["trusted_token"]
+        db_path = self.folder / "app" / "stats.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db:
+            expiry = db.execute("SELECT expiry FROM trusted_devices").fetchone()[0]
+        self.assertAlmostEqual(expiry - time.time(), 72 * 60 * 60, delta=120)
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE trusted_devices SET expiry=?", (time.time() - 1,))
+        rejected, _ = self.trusted_client(trusted)
+        self.assertEqual(rejected.status_code, 401)
+        self.assertEqual(rejected.json["code"], "trusted_expired")
+
+    def test_trust_device_flag_validation_and_password_change_revokes(self):
+        self.setup()
+        body, _ = self.credentials(self.challenge())
+        body["trust_device"] = "yes"
+        self.assertEqual(self.client.post("/api/login", json=body).status_code, 400)
+        login, session = self.trusted_login_body()
+        trusted = login["trusted_token"]
+        proof, _ = self.credentials(self.challenge())
+        salt = secrets.token_bytes(16)
+        verifier = hashlib.pbkdf2_hmac("sha256", b"brand new long password", salt, 310_000)
+        status, _ = session.post("/api/password/change", {
+            **proof, "new_password_salt": b64(salt), "new_verifier": b64(verifier)})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.trusted_client(trusted)[0].status_code, 401)
+
+    def test_recovery_reset_revokes_trusted_devices(self):
+        self.setup()
+        login, _ = self.trusted_login_body()
+        trusted = login["trusted_token"]
+        stage_recovery(self.folder / "app")
+        self.assertEqual(self.trusted_client(trusted)[0].status_code, 401)
+
     def test_unknown_token_returns_session_expired_code(self):
         response = self.client.get("/api/config",
                                    headers={"Authorization": "Bearer " + "x" * 43})
