@@ -56,6 +56,8 @@ def stage_recovery(data_dir: Path) -> Path:
         # revoke them (the table is absent only on pre-session-storage builds).
         if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
             db.execute("DELETE FROM sessions")
+        if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='trusted_devices'").fetchone():
+            db.execute("DELETE FROM trusted_devices")
         db.commit()
         return code_path
     except Exception:

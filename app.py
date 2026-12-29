@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -38,6 +39,7 @@ from scripts import windows_autostart
 ITERATIONS = 310_000
 CHALLENGE_TTL = 90
 SESSION_TTL = 30 * 60
+TRUST_TTL = 72 * 60 * 60
 PROBE_INTERVAL = 5 * 60
 HISTORY_WINDOW = 24 * 60 * 60 * 1000
 AAD = b"opencode-stats-config-v1"
@@ -50,7 +52,7 @@ GITHUB_REPO = "WarBringerLT/OpenCode-Stats"
 SESSION_KDF_SALT = b"opencode-stats-salt-v1"
 SESSION_KDF_INFO = b"opencode-stats-session-v1:"
 # Endpoints that speak plaintext because no session key exists yet (or is being dropped).
-HANDSHAKE_PATHS = frozenset({"/api/status", "/api/challenge", "/api/login", "/api/setup"})
+HANDSHAKE_PATHS = frozenset({"/api/status", "/api/challenge", "/api/login", "/api/setup", "/api/trust/login"})
 # Session persistence: each derived session key is stored encrypted at rest (AES-256-GCM,
 # key derived from secret.key + the account verifier, like the config vault) so a service
 # restart or update does not sign open tabs out. Idle expiry is wall-clock so it survives
@@ -287,6 +289,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         conn.execute("CREATE TABLE IF NOT EXISTS sessions ("
                      "token_hash BLOB PRIMARY KEY, expiry REAL NOT NULL, "
                      "nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS trusted_devices ("
+                     "token_hash BLOB PRIMARY KEY, expiry REAL NOT NULL)")
 
     def account():
         with connect() as conn:
@@ -451,7 +455,26 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                    info=SESSION_KDF_INFO + token.encode("ascii")).derive(shared)
         numbers = server.public_key().public_numbers()
         return key, {"x": b64(numbers.x.to_bytes(32, "big")),
-                     "y": b64(numbers.y.to_bytes(32, "big"))}
+                      "y": b64(numbers.y.to_bytes(32, "big"))}
+
+    def issue_session(client_public: ec.EllipticCurvePublicKey) -> dict:
+        token = b64(secrets.token_bytes(32))
+        key, enc_pub = start_session(token, client_public)
+        token_hash = token_digest(token)
+        expiry = time.time() + SESSION_TTL
+        sessions[token_hash] = {"expiry": expiry, "key": key, "saved": expiry}
+        save_session(token_hash, expiry, key)
+        return {"token": token, "enc_pub": enc_pub}
+
+    def trust_digest(value: str) -> bytes:
+        return hmac.digest(secret, b"trusted-device:" + value.encode("ascii"), "sha256")
+
+    def valid_trust(value) -> bool:
+        try:
+            return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", value) is not None \
+                and len(unb64(value, 64)) == 32
+        except ValueError:
+            return False
 
     def token_digest(token: str) -> bytes:
         # Bearer tokens are never stored verbatim; only an HMAC keyed with the
@@ -710,18 +733,14 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                         conn.execute("DELETE FROM recovery WHERE id=1")
                     # A fresh account invalidates every previous session.
                     conn.execute("DELETE FROM sessions")
+                    conn.execute("DELETE FROM trusted_devices")
                     sessions.clear()
             except Exception:
                 return fail("Setup failed. Request a new challenge.", 400)
             if pending is not None:
                 (root / "recovery-code.txt").unlink(missing_ok=True)
-            token = b64(secrets.token_bytes(32))
-            key, enc_pub = start_session(token, client_public)
-            token_hash = token_digest(token)
-            expiry = time.time() + SESSION_TTL
-            sessions[token_hash] = {"expiry": expiry, "key": key, "saved": expiry}
-            save_session(token_hash, expiry, key)
-        return jsonify({"token": token, "enc_pub": enc_pub})
+            result = issue_session(client_public)
+        return jsonify(result)
 
     @app.post("/api/login")
     def login():
@@ -735,19 +754,58 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 raise ValueError("Invalid user.")
         except Exception:
             return fail()
-        token = b64(secrets.token_bytes(32))
-        key, enc_pub = start_session(token, client_public)
-        token_hash = token_digest(token)
-        expiry = time.time() + SESSION_TTL
+        if not isinstance(body.get("trust_device", False), bool):
+            return fail("Invalid trusted-device selection.", 400)
         with lock:
-            sessions[token_hash] = {"expiry": expiry, "key": key, "saved": expiry}
-            save_session(token_hash, expiry, key)
-        return jsonify({"token": token, "enc_pub": enc_pub})
+            result = issue_session(client_public)
+            if body.get("trust_device"):
+                trusted = b64(secrets.token_bytes(32))
+                with connect() as conn:
+                    conn.execute("DELETE FROM trusted_devices WHERE expiry<=?", (time.time(),))
+                    conn.execute("INSERT INTO trusted_devices VALUES (?,?)",
+                                 (trust_digest(trusted), time.time() + TRUST_TTL))
+                result["trusted_token"] = trusted
+        return jsonify(result)
+
+    @app.post("/api/trust/login")
+    def trusted_login():
+        body = request.get_json(silent=True) or {}
+        try:
+            trusted = body["trusted_token"]
+            if not valid_trust(trusted):
+                raise ValueError("Invalid trusted token.")
+            client_public = ec.EllipticCurvePublicKey.from_encoded_point(
+                ec.SECP256R1(), unb64(body["enc_key"], 256))
+            with lock:
+                with connect() as conn:
+                    row = conn.execute("SELECT expiry FROM trusted_devices WHERE token_hash=?",
+                                       (trust_digest(trusted),)).fetchone()
+                    if row is None or row[0] <= time.time() or account() is None:
+                        raise ValueError("Trusted device expired.")
+                result = issue_session(client_public)
+        except (KeyError, TypeError, ValueError):
+            return fail("Trusted device expired. Please sign in again.", 401, code="trusted_expired")
+        return jsonify(result)
+
+    @app.post("/api/trust/revoke")
+    def revoke_trust():
+        trusted = g.payload.get("trusted_token")
+        if valid_trust(trusted):
+            with lock:
+                with connect() as conn:
+                    conn.execute("DELETE FROM trusted_devices WHERE token_hash=?",
+                                 (trust_digest(trusted),))
+        return jsonify({"ok": True})
 
     @app.post("/api/logout")
     def logout():
         token_hash = token_digest(request.headers["Authorization"].removeprefix("Bearer "))
         with lock:
+            trusted = g.payload.get("trusted_token")
+            if valid_trust(trusted):
+                with connect() as conn:
+                    conn.execute("DELETE FROM trusted_devices WHERE token_hash=?",
+                                 (trust_digest(trusted),))
             sessions.pop(token_hash, None)
             delete_session(token_hash)
         return jsonify({"ok": True})
@@ -792,6 +850,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     conn.execute("UPDATE encrypted_config SET nonce=?, ciphertext=? WHERE id=1",
                                  (nonce, ciphertext))
                     conn.execute("DELETE FROM sessions")
+                    conn.execute("DELETE FROM trusted_devices")
                     conn.executemany(
                         "INSERT INTO sessions(token_hash,expiry,nonce,ciphertext) VALUES(?,?,?,?)",
                         encrypted_sessions,

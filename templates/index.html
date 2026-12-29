@@ -43,10 +43,11 @@
           <label for="password">PASSWORD</label>
           <div class="password-row"><input id="password" type="password" required minlength="12" autocomplete="new-password" placeholder="At least 12 characters"><button id="reveal" type="button" aria-label="Show password">◉</button></div>
           <div id="recovery-group" class="hidden"><label for="recovery-code">ONE-TIME RECOVERY CODE</label><input id="recovery-code" type="text" autocomplete="off" spellcheck="false" placeholder="Read from data/recovery-code.txt"></div>
+          <div id="trust-option" class="trust-option"><label for="trust-device"><input id="trust-device" type="checkbox"> Trust this device</label><div class="trust-help-wrap"><button id="trust-help" type="button" aria-label="About trusting this device" aria-describedby="trust-tooltip" aria-expanded="false" aria-controls="trust-tooltip">(?)</button><div id="trust-tooltip" role="tooltip">If ticked, this browser will be issued a token to automatically log you in, valid for max <strong>72</strong> hours for security measures. Pressing “Log Out” will also invalidate this token.</div></div></div>
           <p id="auth-error" class="form-error" role="alert"></p>
           <button id="auth-submit" class="primary full" type="submit"><span>Unlock dashboard</span><span>↗</span></button>
         </form>
-        <div class="auth-hint"><span>◈</span> Protected by a one-time challenge. Nothing is stored in your browser after this tab closes.</div>
+        <div class="auth-hint"><span>◈</span> Protected by a one-time challenge. Sessions end when the tab closes unless you trust this device.</div>
       </div>
       <div class="auth-bottom">OPEN SOURCE, PERSONAL BY DESIGN <span>✴</span> 2026</div>
     </section>

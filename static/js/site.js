@@ -220,6 +220,71 @@ async function restoreStoredSession() {
     return false;
   }
 }
+// A trusted-device credential is distinct from the per-tab bearer/session key.
+// Keep it in IndexedDB, never in localStorage; the server enforces absolute expiry.
+const TRUST_DB = "opencode-stats-trust";
+async function trustStore(action, value) {
+  if (!window.indexedDB) throw Error("This browser cannot save a trusted device.");
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open(TRUST_DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("credentials");
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("credentials", action === "get" ? "readonly" : "readwrite");
+      const store = transaction.objectStore("credentials");
+      const request = action === "get" ? store.get("device") :
+        action === "put" ? store.put(value, "device") : store.delete("device");
+      let result;
+      request.onsuccess = () => { result = request.result; };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { db.close(); }
+}
+async function acceptSession(result, privateKey) {
+  encPrivate = privateKey;
+  token = result.token;
+  const serverPoint = new Uint8Array(65);
+  serverPoint[0] = 4;
+  serverPoint.set(unbytes(result.enc_pub.x), 1);
+  serverPoint.set(unbytes(result.enc_pub.y), 33);
+  const derived = await sessionKeyFrom(serverPoint);
+  sessionKey = derived.key;
+  sessionKeyRaw = derived.raw;
+  storeSession();
+}
+async function unlockDashboard() {
+  $("#auth").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  await loadDashboard();
+  await startRefreshLoop();
+  startDbAgeTimer();
+}
+async function restoreTrustedDevice() {
+  let trusted;
+  try { trusted = await trustStore("get"); } catch (_) { return false; }
+  if (typeof trusted !== "string") return false;
+  try {
+    const pair = await generateEcdhPair();
+    const encKey = b64url(await crypto.subtle.exportKey("raw", pair.publicKey));
+    const result = await api("/api/trust/login", {method:"POST",
+      body:JSON.stringify({trusted_token:trusted, enc_key:encKey})});
+    await acceptSession(result, pair.privateKey);
+    await unlockDashboard();
+    return true;
+  } catch (error) {
+    // Only drop the credential when the server explicitly rejects it (expired
+    // or revoked); transient network errors keep it for the next page load.
+    if (/trusted device expired/i.test(error.message || "")) {
+      await trustStore("delete").catch(() => {});
+    } else if (token) lockTab();
+    return false;
+  }
+}
 async function authenticate(event) {
   event.preventDefault();
   const submit = $("#auth-submit");
@@ -235,25 +300,26 @@ async function authenticate(event) {
     const body = credentials.body;
     if (challenge.setup) body.verifier = b64(credentials.verifier);
     if (challenge.recovery) body.recovery_code = $("#recovery-code").value.trim();
+    if (!challenge.setup) body.trust_device = $("#trust-device").checked;
     const result = await api(challenge.setup ? "/api/setup" : "/api/login", {method:"POST", body:JSON.stringify(body)});
-    token = result.token;
-    // Rebuild the server's uncompressed P-256 point (0x04 || x || y) and derive
-    // the session key; it never leaves this tab and is destroyed on lock/logout.
-    const serverPoint = new Uint8Array(65);
-    serverPoint[0] = 4;
-    serverPoint.set(unbytes(result.enc_pub.x), 1);
-    serverPoint.set(unbytes(result.enc_pub.y), 33);
-    const derived = await sessionKeyFrom(serverPoint);
-    sessionKey = derived.key;
-    sessionKeyRaw = derived.raw;
-    storeSession();
+    await acceptSession(result, credentials.encPrivate);
+    if (result.trusted_token) {
+      try {
+        const previous = await trustStore("get");
+        if (previous && previous !== result.trusted_token)
+          await api("/api/trust/revoke", {method:"POST", body:JSON.stringify({trusted_token:previous})});
+        await trustStore("put", result.trusted_token);
+      }
+      catch (_) {
+        await api("/api/trust/revoke", {method:"POST",
+          body:JSON.stringify({trusted_token:result.trusted_token})}).catch(() => {});
+        throw Error("This browser cannot save a trusted device. Untick the option to sign in normally.");
+      }
+    }
+    $("#trust-device").checked = false;
     $("#password").value = "";
     $("#recovery-code").value = "";
-    $("#auth").classList.add("hidden");
-    $("#app").classList.remove("hidden");
-    await loadDashboard();
-    await startRefreshLoop();
-    startDbAgeTimer();
+    await unlockDashboard();
   } catch (error) {
     encPrivate = null; sessionKey = null; sessionKeyRaw = null;
     clearStoredSession();
@@ -544,7 +610,14 @@ function toggleAccountPanel() {
   $("#account-menu").setAttribute("aria-expanded", String(!nowHidden));
 }
 async function signOut() {
-  try { await api("/api/logout",{method:"POST",body:"{}"}); } finally { lockTab(); }
+  let trusted;
+  try {
+    trusted = await trustStore("get").catch(() => null);
+    await api("/api/logout",{method:"POST",body:JSON.stringify({trusted_token:trusted})});
+  } finally {
+    await trustStore("delete").catch(() => {});
+    lockTab();
+  }
 }
 async function previewDay(date) {
   const dialog=$("#day-dialog");
@@ -2298,6 +2371,16 @@ document.addEventListener("DOMContentLoaded",async()=>{
     localStorage.setItem("stats.theme",event.target.value);
   });
   $("#auth-form").addEventListener("submit",authenticate);
+  const trustHelp = $("#trust-help");
+  const setTrustHelp = open => trustHelp.setAttribute("aria-expanded",String(open));
+  trustHelp.addEventListener("click",event=>{
+    event.stopPropagation();
+    setTrustHelp(trustHelp.getAttribute("aria-expanded") !== "true");
+  });
+  trustHelp.addEventListener("pointerenter",event=>{if(event.pointerType==="mouse") setTrustHelp(true);});
+  $("#trust-option").addEventListener("pointerleave",event=>{if(event.pointerType==="mouse") setTrustHelp(false);});
+  document.addEventListener("click",event=>{if(!$("#trust-option").contains(event.target)) setTrustHelp(false);});
+  document.addEventListener("keydown",event=>{if(event.key==="Escape") setTrustHelp(false);});
   $("#reveal").addEventListener("click",()=>{
     const input=$("#password");
     input.type=input.type==="password"?"text":"password";
@@ -2498,12 +2581,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
   // reset, unknown) is reported by expireSession(); network errors fall back
   // to the sign-in page.
   if (await restoreStoredSession()) {
-    $("#auth").classList.add("hidden");
-    $("#app").classList.remove("hidden");
     try {
-      await loadDashboard();
-      await startRefreshLoop();
-      startDbAgeTimer();
+      await unlockDashboard();
     } catch (_) {
       if (token) {
         lockTab();
@@ -2517,6 +2596,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
     serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
+    $("#trust-option").classList.toggle("hidden",setupMode || recoveryMode);
     $("#recovery-group").classList.toggle("hidden",!recoveryMode);
     $("#recovery-code").required=recoveryMode;
     $("#auth-title").textContent=recoveryMode?"Restore access.":setupMode?"Make it yours.":"Welcome back.";
@@ -2525,5 +2605,6 @@ document.addEventListener("DOMContentLoaded",async()=>{
       setupMode?"Create the owner account for this private workspace. Use a long, unique password.":
       "Sign in to your private dashboard. This tab is a fresh session.";
     $("#auth-submit").firstElementChild.textContent=recoveryMode?"Restore workspace":setupMode?"Create workspace":"Unlock dashboard";
+    if (!token && !setupMode && !recoveryMode) await restoreTrustedDevice();
   } catch (error) { $("#auth-error").textContent=error.message; }
 });

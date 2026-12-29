@@ -2,37 +2,35 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — items 1–9 implemented and local checks pass; desktop/mobile UX review passes are underway.
+active — implementation, synthetic tests and docs complete; pending commit, push and PR.
 
 ## Goal
-- **Objective:** Deliver a safer, clearer Configuration and managed llama-server experience, Windows auto-start, password change, readable token counters, and live inference speed telemetry.
-- **Verify:** Focused synthetic tests; full repository Python/JS checks; desktop and mobile UI review; scoped diff/security audit; hosted PR CI and merge/release status.
-- **Scope:** Work on `feat/config-llm-dashboard-bigupdate` from latest `origin/master`; preserve the separate dirty checkout; no external service impact, user data, model files, credentials or secrets in tracked changes.
+- **Objective:** Add an opt-in "Trust this device" checkbox to the OpenCode Stats login with a themed tooltip (hover on desktop, tap on mobile); ticking it issues a persistent auto-login credential valid for at most 72 hours, and "Log Out" invalidates it.
+- **Verify:** Synthetic Python tests for the trusted-device lifecycle; compileall; JS syntax/charts checks; `git diff --check`; scoped diff/security audit; hosted PR CI and merge/release status.
+- **Scope:** Work on `feat/trusted-device-login` from `origin/master` (`fffa990`) in a separate worktree; preserve the dirty main checkout; no cookies, no secrets, raw bearer/session keys never in localStorage.
 
 ## Decisions
-- Use a separate worktree because the original checkout contains unrelated uncommitted work and an existing task checkpoint.
-- Track the requested 1–10 workstreams in `progress_bigupdate.md`; this file remains the canonical concise checkpoint.
-- Concurrency/sleep semantics follow documented llama-server behavior; automatic switching requires an enabled metrics sample proving no in-flight requests.
+- Trusted credential is a distinct 32-byte random token; the server stores only an HMAC digest keyed with `data/secret.key` (domain `trusted-device:`) plus an absolute 72h expiry (`TRUST_TTL`) in `trusted_devices` — never the token itself.
+- Browser stores the credential in IndexedDB (not localStorage/sessionStorage); each auto sign-in performs a fresh ECDH handshake and receives a new 30-minute session, so trusted login never reuses or extends session keys.
+- Revocation: logout (credential carried in the encrypted payload), owner password change, and recovery/owner reset delete rows; inactivity expiry does not. Rejection is 401 `code:"trusted_expired"`; the client drops the stored credential only on that explicit rejection, never on network errors.
+- Tooltip is themed via `--accent`, shown on hover/focus (desktop) and click/tap (mobile), and hidden in setup/recovery modes.
 
 ## Key files / sources
-- `progress_bigupdate.md` — user-requested detailed task/status list.
-- `app.py`, `llama_server_controller.py` — encrypted settings, auth routes, lifecycle and telemetry.
-- `templates/index.html`, `static/js/site.js`, `static/css/` — Configuration, server controls, navigation and responsive design.
-- `tests/` — synthetic API, controller and browser behavior checks.
-- `docs/architecture.md`, `README.md` — durable behavior/security contracts and user documentation.
-- Synthetic browser preview: `http://127.0.0.1:18787` (temporary data only; stop before final).
+- `app.py` — `trusted_devices` table, `TRUST_TTL`, `issue_session`, `/api/trust/login`, `/api/trust/revoke`, login/logout/password-change/setup changes.
+- `recovery.py` — owner reset deletes `trusted_devices` rows.
+- `static/js/site.js` — `trustStore` (IndexedDB), `restoreTrustedDevice`, tooltip handlers; `templates/index.html` + `static/css/site.css` — form option and themed tooltip.
+- `tests/test_app.py` — trusted-device lifecycle tests.
+- `docs/architecture.md` — "Trusted devices" security contract; `README.md` — user-facing summary.
 
 ## Done (verified)
-- [x] Created an isolated feature worktree from fetched `origin/master` (`7037c69`) — Verified by: `git worktree add` and clean branch status.
-- [x] Preserved the original dirty checkout and its existing `PROGRESS.md` — Verified by: separate worktree path.
-- [x] Implemented auto-start, managed-server limits/sleep/metrics, password change, label/token precision, Configuration, sidebar, and docs — Verified by: 59 Python tests, compileall, JS syntax/charts, and `git diff --check`.
-- [x] Ran synthetic browser smoke check: setup, dashboard billion-scale counters, Configuration auto-start controls — Verified by: browser snapshots and rendered preview.
-- [x] Completed desktop/mobile UX reviews and applied scoped findings — Verified by: both review reports and repeat frontend/full test checks; wide desktop/narrow mobile viewport emulation was unavailable.
-- [x] Committed and pushed `9e4ebac`; opened PR #16 — Verified by: GitHub PR URL and matching head SHA.
+- [x] Implemented server and client trusted-device flow with themed tooltip — Verified by: full diff review; consistent wiring across app.py, site.js, index.html and site.css.
+- [x] Added synthetic tests (login issues credential; trust login yields a working fresh session; absolute 72h expiry; flag validation; logout/password-change/reset revocation; raw credential never stored) — Verified by: `python -m unittest discover -s tests -v` (66 tests, OK).
+- [x] Ran repository checks — Verified by: `compileall`, `node --check static/js/site.js`, `node tests/test_charts.js`, and `git diff --check` all clean.
+- [x] Updated `README.md` and `docs/architecture.md` — Verified by: diff review.
 
 ## Failed / blocked (do not repeat)
-- Codebase-memory project lookup using the display name failed; use indexed project `E-HomeVault-AI-Projects-OpenCode-Stats` and verify source directly.
+- `python -m unittest tests.test_app` fails (tests directory is not a package); use `python -m unittest discover -s tests -p test_app.py -k <name>` instead.
 
 ## Next
-1. Track PR #16 required CI, automatic merge, and release status; fix branch-caused CI failures if any.
-2. Close the task checkpoint after hosted outcome is verified.
+1. Audit the staged diff for secrets and scope, commit on `feat/trusted-device-login`, push, and open the PR against `master`; track CI, auto-merge and release status.
+2. Close this checkpoint after the hosted outcome is verified.
