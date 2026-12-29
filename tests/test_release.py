@@ -41,7 +41,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_filter_rejects_credentials_and_database_sidecars(self):
         for name in (".env", ".env.production", "secret.key", "owner.pem",
-                     "opencode.db-wal", "recovery-code.txt"):
+                     "opencode.db-wal", "recovery-code.txt", "AI_MODELS/private.gguf"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(Path(name)))
         self.assertTrue(allowed_path(Path(".env.example")))
@@ -65,6 +65,19 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsafe path"):
                 apply(archive_path, root, 99999999, root / "data")
             self.assertFalse((root.parent / "outside.txt").exists())
+
+    def test_installer_never_overwrites_project_model_library(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive_path = root / "release.zip"
+            (root / "AI_MODELS").mkdir()
+            model = root / "AI_MODELS" / "model.gguf"
+            model.write_bytes(b"original")
+            with zipfile.ZipFile(archive_path, "w") as package:
+                package.writestr("AI_MODELS/model.gguf", b"replacement")
+            with self.assertRaisesRegex(ValueError, "protected local directory"):
+                apply(archive_path, root, 99999999, root / "data")
+            self.assertEqual(model.read_bytes(), b"original")
 
 
 if __name__ == "__main__":

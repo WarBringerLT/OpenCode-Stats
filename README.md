@@ -147,6 +147,18 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
   arguments and environment variables remain available. The executable field
   reuses a saved path or checks PATH and a few common local install folders
   without a full-disk search. Hugging Face model IDs launch with `-hf`.
+  **Downloaded models:** Choose a model library folder on the computer running
+  the dashboard (type an absolute path or use **Browse…**), select **Find models**
+  and pick a GGUF. Hugging Face snapshot folders and complete multi-file GGUFs
+  appear as single model choices; select an optional mmproj projector for
+  multimodal models. A local GGUF starts from disk without a download. For a new
+  model, switch the source to **Hugging Face ID**, enter `org/repo:quant`, select
+  the destination folder and explicitly check **Allow this server to download**.
+  Its `LLAMA_CACHE` is set only for that child process; if no folder is chosen,
+  the form suggests a nearby existing `AI_MODELS` folder or this installation's
+  `AI_MODELS` subfolder. Older HF definitions require a one-time edit to opt in;
+  they will not silently download on restart. Choosing a new folder does not
+  move previous downloads or remove anything from your old cache.
   The watchdog retries a desired-running server after launch failure and the
   page shows its bounded console output. Existing local/private provider
   `baseURL` endpoints (root or `/v1`) remain monitored; public/credential-

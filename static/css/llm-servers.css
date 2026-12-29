@@ -118,6 +118,18 @@
 .llm-pair-row input{font-size:12px;padding:9px 11px}
 .llm-pair-remove{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--muted);width:34px;font-size:15px;line-height:1}
 .llm-pair-remove:hover{border-color:#f06b70;color:#f06b70}
+.llm-folder-controls{display:flex;gap:8px;align-items:stretch}
+.llm-folder-controls input{min-width:0;flex:1}
+.llm-folder-controls .secondary{white-space:nowrap;padding:9px 11px;font-size:10px}
+#llm-model-status{margin-top:7px}
+#llm-model-status.llm-model-warning,#llm-folder-status.llm-model-warning{color:#f06b70}
+.llm-folder-dialog{width:min(600px,calc(100vw - 32px))}
+.llm-folder-body{padding:10px 26px 20px;min-height:210px;max-height:55vh;overflow:auto}
+.llm-folder-body label{display:block;color:var(--muted);font-size:10px;font-weight:750;letter-spacing:1.4px;margin:15px 0 8px}
+.llm-folder-body input{border:1px solid var(--line);background:var(--surface2);color:var(--text);border-radius:10px;padding:11px 13px;outline:0;font-size:12px}
+.llm-folder-list{display:flex;flex-direction:column;gap:5px;max-height:35vh;overflow:auto;margin:15px 0}
+.llm-folder-list button{border:1px solid var(--line);background:var(--surface2);color:var(--text);text-align:left;border-radius:8px;padding:9px 12px;font-size:11px;overflow-wrap:anywhere}
+.llm-folder-list button:hover,.llm-folder-list button:focus-visible{border-color:var(--accent);color:var(--accent)}
 #llm-form-error{white-space:pre-line;color:#f58d8d;font-size:12px;line-height:1.6;margin:14px 0 0;overflow-wrap:anywhere}
 [data-theme=light] #llm-form-error{color:#c93a44}
 .llm-dialog-foot{display:flex;justify-content:flex-end;align-items:center;gap:10px;padding:15px 26px;border-top:1px solid var(--line);background:var(--surface2)}
@@ -131,10 +143,12 @@
   .llm-import-status{text-align:left}
   .llm-grid{grid-template-columns:1fr}
   .llm-field-split{grid-template-columns:1fr}
+  .llm-folder-controls{flex-wrap:wrap}
+  .llm-folder-controls input{flex-basis:100%}
   .llm-pair-row{grid-template-columns:minmax(0,1fr) auto}
   .llm-pair-row input:nth-child(2){grid-column:1;grid-row:2}
   .llm-pair-remove{grid-column:2;grid-row:1}
-  .llm-dialog-head,.llm-dialog-body,.llm-dialog-foot{padding-left:18px;padding-right:18px}
+  .llm-dialog-head,.llm-dialog-body,.llm-folder-body,.llm-dialog-foot{padding-left:18px;padding-right:18px}
   .llm-dialog-foot{flex-direction:column-reverse;align-items:stretch}
   .llm-dialog-foot .primary,.llm-dialog-foot .secondary{width:100%}
 }

@@ -11,6 +11,8 @@ import subprocess
 import threading
 import time
 
+from model_library import default_model_directory, model_directory
+
 
 DEFAULT_ARGS = {
     "ctx-size": 65536,
@@ -34,6 +36,11 @@ ERROR_HINTS = (
     "failed to allocate", "error loading model", "error: ",
 )
 READY_HINTS = ("listening on", "server is listening", "main: server is listening")
+HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?$")
+
+
+def is_hf_repo(value: str) -> bool:
+    return bool(HF_REPO.fullmatch(value))
 
 
 def validate_server(value: object) -> dict:
@@ -96,6 +103,22 @@ def validate_server(value: object) -> dict:
         if not isinstance(item, str) or len(item) > 4096 or "\x00" in item:
             raise ValueError(f"Environment variable {key} must be text of at most 4096 characters.")
         clean_env[key] = item
+    source = value.get("model_source")
+    if source is None:
+        source = "huggingface" if is_hf_repo(model_path.strip()) else "local"
+    if source not in {"local", "huggingface"}:
+        raise ValueError("Choose a local GGUF or a Hugging Face repository.")
+    if source == "huggingface" and not is_hf_repo(model_path.strip()):
+        raise ValueError("Hugging Face models use org/repo or org/repo:quant.")
+    download = value.get("download_model", False)
+    if not isinstance(download, bool):
+        raise ValueError("Download permission must be a checkbox value.")
+    directory = model_directory(value.get("model_directory") or clean_env.get("LLAMA_CACHE"))
+    mmproj = value.get("mmproj_path", "")
+    if not isinstance(mmproj, str) or len(mmproj) > 2048 or "\x00" in mmproj:
+        raise ValueError("Projector path must be local text.")
+    if mmproj and (source != "local" or "mmproj" in clean_args):
+        raise ValueError("Choose a local model and only one projector option.")
     if "port" not in clean_args or isinstance(clean_args["port"], bool) or not isinstance(clean_args["port"], int) or not 1 <= clean_args["port"] <= 65535:
         raise ValueError("Port must be an integer from 1 to 65535.")
     if (isinstance(clean_args["ctx-size"], bool) or not isinstance(clean_args["ctx-size"], int)
@@ -130,6 +153,10 @@ def validate_server(value: object) -> dict:
         "name": name.strip(),
         "executable": executable.strip(),
         "model_path": model_path.strip(),
+        "model_source": source,
+        "model_directory": str(directory),
+        "download_model": download if source == "huggingface" else False,
+        "mmproj_path": mmproj.strip(),
         "host": host.strip(),
         "args": clean_args,
         "env": clean_env,
@@ -145,10 +172,17 @@ def build_command(server: dict) -> list[str]:
     model = str(Path(raw_model).expanduser())
     args = server["args"]
     command = [executable]
-    if Path(model).is_file():
+    source = server["model_source"]
+    if source == "local" and Path(model).is_file():
         command.extend(["--model", model])
-    elif ("/" in raw_model and "\\" not in raw_model and ":" not in raw_model.split("/", 1)[0]
-          and not raw_model.startswith((".", "/")) and not raw_model.lower().endswith((".gguf", ".bin"))):
+        if server.get("mmproj_path"):
+            projector = Path(server["mmproj_path"]).expanduser()
+            if not projector.is_file():
+                raise ValueError(f"Projector file was not found: {projector}")
+            command.extend(["--mmproj", str(projector)])
+    elif source == "huggingface":
+        if not server["download_model"]:
+            raise ValueError("Hugging Face downloads are off. Edit this server to choose a model folder and allow downloading, or select a local GGUF.")
         command.extend(["-hf", raw_model])
     else:
         raise ValueError(f"Model file was not found: {model}")
@@ -258,11 +292,18 @@ class LlamaServerController:
             runtime["status"] = "starting"
         try:
             command = build_command(server)
+            env = {**os.environ, **server.get("env", {})}
+            if server["model_source"] == "huggingface":
+                destination = model_directory(server["model_directory"])
+                destination.mkdir(parents=True, exist_ok=True)
+                if not destination.is_dir():
+                    raise ValueError(f"Model download folder is not a directory: {destination}")
+                env["LLAMA_CACHE"] = str(destination)
             kwargs = {
                 "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT, "text": True, "encoding": "utf-8",
                 "errors": "replace", "bufsize": 1, "close_fds": True,
-                "env": {**os.environ, **server.get("env", {})},
+                "env": env,
             }
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)

@@ -186,8 +186,27 @@
         <input id="llm-name" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="e.g. Qwen4 local" required>
         <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-label="Executable: Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-expanded="false">(?)</button></div>
         <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
-        <div class="llm-label-line"><label for="llm-model">MODEL FILE PATH OR HUGGING FACE ID</label><button type="button" class="llm-help" data-tip="Local GGUF path or Hugging Face org/repo:quant; the latter launches with -hf." aria-label="Model: Local GGUF path or Hugging Face org/repo:quant; the latter launches with -hf." aria-expanded="false">(?)</button></div>
-        <input id="llm-model" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Path to a .gguf file, or org/model for Hugging Face" required>
+        <div class="llm-label-line"><label for="llm-model-directory">MODEL LIBRARY FOLDER</label><button type="button" class="llm-help" data-tip="Folder on the computer running this dashboard. Browse downloaded GGUF files here, or use it as the cache for an explicitly authorized download." aria-label="Model library folder: Folder on the computer running this dashboard; browse GGUF files or use as the download cache." aria-expanded="false">(?)</button></div>
+        <div class="llm-folder-controls"><input id="llm-model-directory" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Absolute path on the server"><button id="llm-browse-model-folder" class="secondary" type="button">Browse…</button><button id="llm-scan-models" class="secondary" type="button">Find models</button></div>
+        <small class="llm-hint">Have a downloaded model? Choose its folder, then select a GGUF below. No download is needed.</small>
+        <div class="llm-label-line"><label for="llm-model-source">MODEL SOURCE</label><button type="button" class="llm-help" data-tip="Local GGUF runs from disk without a download. Hugging Face ID downloads only after you explicitly allow it." aria-label="Model source: Local GGUF runs from disk; Hugging Face downloads require permission." aria-expanded="false">(?)</button></div>
+        <select id="llm-model-source"><option value="local">Downloaded GGUF (no download)</option><option value="huggingface">Hugging Face ID (download)</option></select>
+        <div id="llm-local-choice">
+          <label for="llm-model-select">AVAILABLE MODELS</label>
+          <select id="llm-model-select"><option value="">Select a model after scanning…</option></select>
+          <small id="llm-model-status" class="llm-hint" role="status" aria-live="polite"></small>
+        </div>
+        <div class="llm-label-line"><label for="llm-model">MODEL GGUF PATH OR HUGGING FACE ID</label><button type="button" class="llm-help" data-tip="Selecting a local model fills its absolute path. For a new model, enter org/repo:quant and allow downloading to the folder above." aria-label="Model: Select a local GGUF path or enter a Hugging Face org/repo:quant to download." aria-expanded="false">(?)</button></div>
+        <input id="llm-model" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Select a GGUF above or enter its absolute path" required>
+        <div id="llm-projector-choice">
+          <label for="llm-mmproj">MULTIMODAL PROJECTOR · OPTIONAL</label>
+          <select id="llm-mmproj"><option value="">None</option></select>
+          <small class="llm-hint">If the selected model has an mmproj GGUF, choose it to enable image input.</small>
+        </div>
+        <div id="llm-download-choice" class="hidden">
+          <label class="llm-check" for="llm-download-model"><input id="llm-download-model" type="checkbox"> Allow this server to download the model into the folder above</label>
+          <small class="llm-hint">Models can use many GB. Unchecked means this server will not start a Hugging Face download (including old saved definitions).</small>
+        </div>
         <div class="llm-label-line"><label for="llm-host">HOST</label><button type="button" class="llm-help" data-tip="Network address to bind. Keep 127.0.0.1 for local-only access." aria-label="Host: Network address to bind. Keep 127.0.0.1 for local-only access." aria-expanded="false">(?)</button></div>
         <input id="llm-host" type="text" maxlength="253" spellcheck="false" autocomplete="off" placeholder="127.0.0.1" value="127.0.0.1" required>
         <div class="llm-field-split">
@@ -252,6 +271,16 @@
         <button id="llm-save" class="primary" type="submit">Save server ↗</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="llm-folder-dialog" class="llm-dialog llm-folder-dialog" aria-labelledby="llm-folder-title">
+    <div class="llm-dialog-head"><div><div class="eyebrow">LOCAL MODEL LIBRARY</div><h2 id="llm-folder-title">Choose a folder on this computer</h2><p>Only folders on the dashboard's computer appear here; no files are uploaded.</p></div><button id="llm-folder-close" type="button" aria-label="Close folder browser">×</button></div>
+    <div class="llm-folder-body">
+      <label for="llm-folder-path">FOLDER PATH</label>
+      <div class="llm-folder-controls"><input id="llm-folder-path" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="e.g. E:\Models"><button id="llm-folder-open" class="secondary" type="button">Open</button></div>
+      <div id="llm-folder-list" class="llm-folder-list" role="group" aria-label="Subfolders"></div>
+      <small id="llm-folder-status" class="llm-hint" role="status"></small>
+    </div>
+    <div class="llm-dialog-foot"><button id="llm-folder-cancel" class="secondary" type="button">Cancel</button><button id="llm-folder-use" class="primary" type="button">Use this folder</button></div>
   </dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
