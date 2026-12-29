@@ -212,14 +212,21 @@ def probe(url: str) -> dict:
             Request(target, headers={"User-Agent": "OpenCode-Stats/1"}), timeout=2.5
         ) as response:
             status = response.status
+        latency = round((time.monotonic() - started) * 1000)
+        # Cap at 2000ms for display - anything over is "Timed Out"
+        display_latency = min(latency, 2000)
         return {"healthy": 200 <= status < 300, "status": status,
-                "latency_ms": round((time.monotonic() - started) * 1000)}
+                "latency_ms": display_latency, "_timed_out": latency > 2000}
     except HTTPError as exc:
+        latency = round((time.monotonic() - started) * 1000)
+        display_latency = min(latency, 2000)
         return {"healthy": False, "status": exc.code,
-                "latency_ms": round((time.monotonic() - started) * 1000)}
+                "latency_ms": display_latency, "_timed_out": latency > 2000}
     except (URLError, OSError, ValueError) as exc:
+        latency = round((time.monotonic() - started) * 1000)
+        display_latency = min(latency, 2000)
         return {"healthy": False, "status": None,
-                "latency_ms": round((time.monotonic() - started) * 1000),
+                "latency_ms": display_latency, "_timed_out": latency > 2000,
                 "error": type(exc).__name__}
 
 

@@ -476,9 +476,14 @@ function chart(daily) {
   svg.addEventListener("pointerdown",()=>{trendPinned=false;});
   mount.append(axis,svg);
 }
-function tipRow(label, cls, value, unit="") {
+function tipRow(label, cls, value, unit="", overrideMessage="") {
   const row = make("span","tip-row");
-  row.append(make("i","tip-dot " + cls), document.createTextNode(label), make("b","",fmt(value)+(unit?" "+unit:"")));
+  row.append(make("i","tip-dot " + cls), document.createTextNode(label));
+  if (overrideMessage) {
+    row.append(make("span","tip-val","",overrideMessage));
+  } else {
+    row.append(make("b","",fmt(value)+(unit?" "+unit:"")));
+  }
   return row;
 }
 function make(tag, cls, value) {
@@ -1427,7 +1432,7 @@ function renderLatency(server) {
   const latest=server?.latest;
   const meta=$("#server-detail-meta"); meta.replaceChildren();
   const cards=[
-    ["LAST RESPONSE",latest ? `${fmt(latest.latency_ms)} ms` : "—"],
+    ["LAST RESPONSE",latest ? (latest._timed_out ? "Timed Out" : `${fmt(latest.latency_ms)} ms`) : "—"],
     ["UPTIME / 24H",samples.length ? `${Math.round(samples.filter(s=>s.healthy).length/samples.length*100)}%` : "—"],
     ["CHECKS",fmt(samples.length)],
     ["LAST CHECK",latest ? new Date(latest.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "—"]
@@ -1444,13 +1449,15 @@ function renderLatency(server) {
   }
   const width=720,height=220,left=3,right=717,top=12,bottom=20;
   const max=Math.max(100,...samples.map(s=>s.latency_ms||0))*1.18;
+  // Cap max at 2000 for chart to avoid extreme scaling
+  const cappedMax = Math.min(max, 2000);
   const start=samples[0].at, end=samples[samples.length-1].at;
   const x=(at)=>latencyX(at,start,end,left,right);
   const axisTime=at=>new Date(at).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
   text($("#latency-start"),axisTime(start));
   text($("#latency-middle"),end===start?"":axisTime((start+end)/2));
   text($("#latency-end"),end===start?"":axisTime(end));
-  const y=(ms)=>height-bottom-(ms/max)*(height-top-bottom);
+  const y=(ms)=>height-bottom-(Math.min(ms, cappedMax)/cappedMax)*(height-top-bottom);
   // The y-axis lives in HTML, not inside the stretched SVG: preserveAspectRatio="none"
   // would squeeze SVG text on narrow screens.
   const body=make("div","latency-chart-body");
@@ -1503,7 +1510,7 @@ function renderLatency(server) {
     dot.setAttribute("opacity",1);
     showTip([
       make("strong","",new Date(sample.at).toLocaleString()),
-      tipRow("Ping","tip-"+state,sample.latency_ms,"ms"),
+      tipRow("Ping","tip-"+state,sample.latency_ms,"ms", sample._timed_out ? "Timed Out (2s)" : undefined),
       make("small","",healthLabel(sample))
     ],event);
   };
