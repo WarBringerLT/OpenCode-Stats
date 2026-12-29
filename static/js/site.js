@@ -13,6 +13,16 @@ let refreshing = false;
 let dbLastCheckAt = null; // client epoch ms of the last successful server DB read
 let dbAgeTimer = null;    // 1s interval rendering the DB check count-up
 let wasNarrow = false;
+let calendarAtRight = true;        // user follows the newest days; drives re-pinning after refresh
+let calendarScrollWatched = false; // the scroll listener is attached only once
+// In-app changelog feed: lazy-loaded pages of the public GitHub release history.
+const CHANGELOG_PAGE_SIZE = 5;
+let changelogStarted = false;
+let changelogPage = 0;
+let changelogLoading = false;
+let changelogDone = false;
+let changelogErrored = false;
+let changelogScrollQueued = false;
 const trendVisible = {input:true, output:true, cache:true};
 let mobileDay = null;
 let trendPinned = false;
@@ -74,17 +84,23 @@ async function sessionKeyFrom(serverPubRaw) {
   const okm = new Uint8Array(await crypto.subtle.sign("HMAC", prkKey, block));
   return crypto.subtle.importKey("raw", okm.subarray(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
 }
+// The server binds the envelope AAD to request.path, which excludes any query
+// string; the client mirrors that by hashing the path without "?…".
+function envelopePath(path) {
+  const cut = path.indexOf("?");
+  return cut < 0 ? path : path.slice(0, cut);
+}
 async function sealEnvelope(method, path, payload) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(token + ":" + method + ":" + path) },
+    { name: "AES-GCM", iv, additionalData: encoder.encode(token + ":" + method + ":" + envelopePath(path)) },
     sessionKey, encoder.encode(JSON.stringify(payload ?? {}))));
   return { enc: 1, iv: b64url(iv), ct: b64url(ct) };
 }
 async function openEnvelope(method, path, envelope) {
   const plaintext = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: unbytes(envelope.iv),
-      additionalData: encoder.encode(token + ":" + method + ":" + path) },
+      additionalData: encoder.encode(token + ":" + method + ":" + envelopePath(path)) },
     sessionKey, unbytes(envelope.ct));
   return JSON.parse(new TextDecoder().decode(plaintext));
 }
@@ -449,6 +465,104 @@ async function previewDay(date) {
     });
   } catch(error){ $("#day-stats").replaceChildren(make("p","muted",error.message)); }
 }
+// The 365-day grid is always wider than its scroller. On first load — and
+// whenever the user is already sitting at the right edge — the view re-pins to
+// the newest days; once the user scrolls left to browse history, refreshes
+// leave their position alone. Narrow screens always pin to the right.
+function watchCalendarScroll() {
+  const scroller = $(".calendar-scroll");
+  if (!scroller || calendarScrollWatched) return;
+  calendarScrollWatched = true;
+  scroller.addEventListener("scroll", () => {
+    calendarAtRight = scroller.scrollWidth - scroller.scrollLeft - scroller.clientWidth <= 60;
+  }, {passive:true});
+}
+function syncCalendarScroll() {
+  const scroller = $(".calendar-scroll");
+  if (!scroller) return;
+  watchCalendarScroll();
+  if ($("#view-dashboard").classList.contains("hidden")) return; // scroll metrics are meaningless while hidden
+  const narrow = window.matchMedia("(max-width:760px)").matches;
+  if (narrow || calendarAtRight) scroller.scrollLeft = scroller.scrollWidth;
+}
+// Pure summary of the trailing 31-day window for the "365 days of making" panel;
+// `today` is injected so the window can be tested deterministically.
+function calendarFacts(daily, calendar, today) {
+  const end = new Date(today);
+  if (Number.isNaN(end.getTime())) end.setTime(Date.now());
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - 30);
+  const from = start.toISOString().slice(0, 10);
+  const to = end.toISOString().slice(0, 10);
+  const inWindow = (value) => {
+    const day = String(value || "");
+    return day >= from && day <= to;
+  };
+  const rows = (daily || []).filter(item => item && inWindow(item.day));
+  const sum = (key) => rows.reduce((acc, row) => acc + (Number(row[key]) || 0), 0);
+  let sessions = 0;
+  let activeDays = 0;
+  let busiest = null;
+  (calendar || []).forEach(item => {
+    if (!item || !inWindow(item.date)) return;
+    const count = Number(item.count) || 0;
+    sessions += count;
+    if (count > 0) {
+      activeDays += 1;
+      if (!busiest || count > busiest.count) busiest = {date:String(item.date), count};
+    }
+  });
+  return {
+    input: sum("input"), output: sum("output"), cache: sum("cache"),
+    messages: sum("messages"), sessions, activeDays, busiest,
+    days: Math.min(31, (calendar || []).filter(item => item && inWindow(item.date)).length),
+  };
+}
+function renderCalendarFacts(data) {
+  const mount = $("#calendar-facts");
+  if (!mount) return;
+  mount.replaceChildren();
+  const facts = calendarFacts(data.daily, data.calendar, new Date(data.updated_at || Date.now()));
+  if (!facts.sessions && !facts.input && !facts.output) {
+    mount.append(make("p", "calendar-facts-lead",
+      "No activity in the last 31 days yet — start a session and these numbers come alive."));
+    return;
+  }
+  const span = facts.days < 31 ? `last ${facts.days} days` : "last 31 days";
+  const books = facts.output / 200000; // a 300-page book ≈ 200k tokens
+  const lead = make("p", "calendar-facts-lead");
+  lead.append(document.createTextNode(`In the ${span} you told it around `));
+  lead.append(make("b", "", fmt(facts.input)), document.createTextNode(" words!"));
+  if (facts.output > 0) {
+    lead.append(document.createTextNode(" It generated "));
+    lead.append(make("b", "", fmt(facts.output)), document.createTextNode(" tokens — "));
+    if (books >= 0.05) {
+      lead.append(document.createTextNode("about "));
+      lead.append(make("b", "", (Math.round(books * 10) / 10).toFixed(1)));
+      lead.append(document.createTextNode(" 300-page books worth of writing."));
+    } else {
+      lead.append(document.createTextNode("not quite one 300-page book yet — keep going."));
+    }
+  } else {
+    lead.append(document.createTextNode(" No output yet — tell it more and watch the words stack up."));
+  }
+  mount.append(lead);
+  const busiestDay = facts.busiest
+    ? new Date(facts.busiest.date + "T00:00:00Z").toLocaleDateString("en", {month:"short", day:"numeric"})
+    : "—";
+  const grid = make("div", "calendar-fact-grid");
+  [
+    ["SESSIONS STARTED", fmt(facts.sessions), `across ${facts.activeDays} active day${facts.activeDays === 1 ? "" : "s"}`],
+    ["BUSIEST DAY", fmt(facts.busiest ? facts.busiest.count : 0), facts.busiest ? `${busiestDay} · sessions in a single day` : "no sessions recorded yet"],
+    ["MESSAGES EXCHANGED", fmt(facts.messages), "your prompts and its replies"],
+    ["CACHED CONTEXT", compact(facts.cache), "tokens re-read from memory"],
+  ].forEach(([label, value, note]) => {
+    const card = make("div", "calendar-fact");
+    card.append(make("small", "", label), make("strong", "", value), make("span", "", note));
+    grid.append(card);
+  });
+  mount.append(grid);
+}
 function renderDashboard(data) {
   $("#db-alert").classList.add("hidden");
   const t = data.tokens;
@@ -525,6 +639,7 @@ function renderDashboard(data) {
   $("#calendar-total").replaceChildren(totalSessions,document.createTextNode(" SESSIONS"));
   const activeCount = make("b","stat-num",fmt(data.calendar.filter(d=>d.count).length));
   $("#active-days").replaceChildren(activeCount,document.createTextNode(" ACTIVE DAYS"));
+  renderCalendarFacts(data);
   const preview = $("#project-preview"); preview.replaceChildren();
   (data.projects.slice(0,4)).forEach(p => {
     const row = make("div","project-entry");
@@ -553,8 +668,7 @@ function renderDashboard(data) {
     data.models.map(m => [m.label||m.name,m.name,fmt(m.messages),fmt(m.input),fmt(m.output)]));
   table($("#catalog-table"),["SAVED MODEL","PROVIDER / ID"],
     (data.catalog||[]).map(m => [m.name,m.key]));
-  const scroller = $(".calendar-scroll");
-  if (window.matchMedia("(max-width:760px)").matches) scroller.scrollLeft = scroller.scrollWidth;
+  syncCalendarScroll();
   wasNarrow = window.matchMedia("(max-width:760px)").matches;
 }
 function renderServerCard(entries) {
@@ -584,16 +698,32 @@ function changelogKind(value) {
   if (/^(?:fix(?:ed|es|ing)?|bug(?:fix)?|repair(?:ed|s)?|security)\b/i.test(line)) return "fixed";
   return "changed";
 }
+// Bare http(s) URLs (e.g. the "**Full Changelog**:" line GitHub appends to
+// release notes) become real links too; trailing sentence punctuation is trimmed.
+function releaseInlineUrl(part) {
+  if (!/^https?:\/\//i.test(part)) return null;
+  const url = part.replace(/[.,;:!?]+$/, "");
+  return /^https?:\/\//i.test(url) ? url : null;
+}
 function appendReleaseInline(parent, value) {
-  const parts = String(value).split(/(\[[^\]]+\]\(https:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = String(value).split(/(\[[^\]]+\]\(https:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s<>()\[\]]+)/g);
   for (const part of parts) {
     const link = part.match(/^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/);
+    const url = releaseInlineUrl(part);
     if (link) {
       const anchor = document.createElement("a");
       anchor.href = link[2];
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
       anchor.textContent = link[1];
+      parent.append(anchor);
+    } else if (url) {
+      const anchor = document.createElement("a");
+      anchor.className = "release-link";
+      anchor.href = url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = url;
       parent.append(anchor);
     } else if (part.startsWith("**") && part.endsWith("**")) {
       const strong = document.createElement("strong");
@@ -710,6 +840,103 @@ async function openVersionChangelog() {
   } catch (_) {
     showToast("Couldn’t load release notes. Please try again.", "error");
   }
+}
+
+// ---- In-app changelog feed ----------------------------------------------------
+// The browser never calls GitHub directly (the site CSP keeps connect-src on
+// 'self'), so pages of the public release history arrive through /api/changelog
+// and are rendered with the same release-notes renderer the update dialog uses.
+// Pages load lazily: the first on view entry, then as the sentinel scrolls in.
+function changelogDate(value) {
+  const stamp = String(value || "");
+  if (!stamp) return "Unknown date";
+  const date = new Date(stamp);
+  if (Number.isNaN(date.getTime())) return stamp;
+  return date.toLocaleDateString("en", {year:"numeric", month:"short", day:"numeric"});
+}
+function changelogReleaseCard(release) {
+  const card = make("article", "changelog-release");
+  const head = make("div", "changelog-release-head");
+  const tag = make("a", "changelog-release-tag", release.tag || "Release");
+  const url = String(release.url || "");
+  if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\//i.test(url)) {
+    tag.href = url;
+    tag.target = "_blank";
+    tag.rel = "noopener noreferrer";
+    tag.setAttribute("aria-label", `Open ${release.tag || "release"} on GitHub`);
+  } else {
+    tag.removeAttribute("href");
+    tag.setAttribute("aria-disabled", "true");
+  }
+  head.append(tag, make("time", "changelog-release-date", changelogDate(release.date)));
+  const body = make("div", "changelog-release-body");
+  const notes = String(release.body || "").trim();
+  if (notes) body.append(renderReleaseNotes(notes));
+  else body.append(make("p", "release-description", "No release notes were published for this version."));
+  card.append(head, body);
+  return card;
+}
+function changelogRetryButton() {
+  const retry = make("button", "text-link", "TRY AGAIN ↗");
+  retry.type = "button";
+  retry.addEventListener("click", () => {
+    changelogErrored = false;
+    loadChangelogPage();
+  });
+  return retry;
+}
+function maybeLoadMoreChangelog() {
+  if (!changelogStarted || changelogLoading || changelogDone || changelogErrored) return;
+  if ($("#view-changelog").classList.contains("hidden")) return;
+  const sentinel = $("#changelog-sentinel");
+  if (!sentinel) return;
+  if (sentinel.getBoundingClientRect().top < window.innerHeight + 500) loadChangelogPage();
+}
+async function loadChangelogPage() {
+  if (changelogLoading || changelogDone || changelogErrored) return;
+  changelogLoading = true;
+  const status = $("#changelog-status");
+  status.classList.remove("hidden");
+  text(status, changelogPage ? "Loading more releases…" : "Loading the release history…");
+  try {
+    const data = await api(`/api/changelog?page=${changelogPage + 1}&per_page=${CHANGELOG_PAGE_SIZE}`);
+    changelogPage += 1;
+    const feed = $("#changelog-feed");
+    (data.releases || []).forEach(release => feed.append(changelogReleaseCard(release)));
+    changelogDone = !data.has_more;
+    if (changelogDone) {
+      text(status, !(data.releases || []).length && changelogPage === 1
+        ? "No releases have been published yet."
+        : "You’re all caught up — that’s the complete public history.");
+    } else {
+      status.classList.add("hidden");
+    }
+    maybeLoadMoreChangelog(); // a short first page should keep filling the viewport
+  } catch (error) {
+    changelogErrored = true;
+    status.replaceChildren(document.createTextNode(error.message + " "), changelogRetryButton());
+  } finally {
+    changelogLoading = false;
+  }
+}
+function ensureChangelogFeed() {
+  if (changelogStarted) { maybeLoadMoreChangelog(); return; }
+  changelogStarted = true;
+  const sentinel = $("#changelog-sentinel");
+  if (sentinel && "IntersectionObserver" in window) {
+    new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) maybeLoadMoreChangelog();
+    }, {rootMargin:"500px 0px"}).observe(sentinel);
+  }
+  window.addEventListener("scroll", () => {
+    if (changelogScrollQueued) return;
+    changelogScrollQueued = true;
+    requestAnimationFrame(() => {
+      changelogScrollQueued = false;
+      maybeLoadMoreChangelog();
+    });
+  }, {passive:true});
+  loadChangelogPage();
 }
 function showToast(message, kind="") {
   const toast=$("#toast");
@@ -1214,10 +1441,12 @@ async function loadServers(check=false) {
 function view(name) {
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
-  const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration"};
+  const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
   if(name==="servers") loadServers(true);
+  if(name==="changelog") ensureChangelogFeed();
+  if(name==="dashboard") syncCalendarScroll();
   window.scrollTo({top:0,behavior:"smooth"});
 }
 function appearance() {

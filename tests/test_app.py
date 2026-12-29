@@ -50,7 +50,8 @@ class SessionClient:
         return {"Authorization": "Bearer " + self.token}
 
     def _aad(self, method, path):
-        return f"{self.token}:{method}:{path}".encode()
+        # The server binds the AAD to request.path, which excludes the query.
+        return f"{self.token}:{method}:{path.split('?', 1)[0]}".encode()
 
     def seal(self, method, path, payload):
         iv = secrets.token_bytes(12)
@@ -421,6 +422,77 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(result["updated_to"], "1.2.4")
             self.assertEqual(session.post("/api/updates/acknowledge")[0], 200)
         self.assertFalse(legacy_notice.exists())
+
+    def test_changelog_feed_paginates_filters_and_fails_closed(self):
+        seen_urls = []
+
+        class Response:
+            def __init__(self, value):
+                self.data = json.dumps(value).encode()
+                self.offset = 0
+                self.headers = {"Content-Length": str(len(self.data))}
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return False
+            def read(self, limit):
+                chunk = self.data[self.offset:self.offset + limit]
+                self.offset += len(chunk)
+                return chunk
+
+        body = ("## What's Changed\n* Add changelog page by @WarBringerLT in "
+                "https://github.com/WarBringerLT/OpenCode-Stats/pull/8\n\n"
+                "**Full Changelog**: https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.6...v1.2.7")
+        batch = [
+            {"tag_name": "v1.2.7", "draft": False, "prerelease": False,
+             "html_url": "https://github.com/WarBringerLT/OpenCode-Stats/releases/tag/v1.2.7",
+             "published_at": "2026-12-20T10:00:00Z", "body": body},
+            {"tag_name": "v1.2.6", "draft": False, "prerelease": False,
+             "html_url": "https://github.com/WarBringerLT/OpenCode-Stats/releases/tag/v1.2.6",
+             "published_at": "2026-12-12T09:00:00Z", "body": "Older notes"},
+            {"tag_name": "v9.9.9", "draft": True, "html_url": "https://x/9"},
+            {"tag_name": "v9.9.8", "prerelease": True, "html_url": "https://x/8"},
+        ]
+
+        def opener_for(value):
+            def open(_self, request, timeout):
+                seen_urls.append(request.full_url)
+                if isinstance(value, Exception):
+                    raise value
+                return Response(value)
+            return type("FakeOpener", (), {"open": open})()
+
+        session = self.setup()[0]
+        # Fail closed: the endpoint demands a session like every other /api route.
+        self.assertEqual(self.client.get("/api/changelog").status_code, 401)
+        with patch("app.build_opener", return_value=opener_for(batch)):
+            status, result = session.get("/api/changelog?page=1&per_page=4")
+        self.assertEqual(status, 200, result)
+        # Drafts and prereleases are filtered, but pagination keeps following the
+        # raw batch size so a filtered page never ends the feed early.
+        self.assertEqual([item["tag"] for item in result["releases"]], ["v1.2.7", "v1.2.6"])
+        self.assertTrue(result["has_more"])
+        latest = result["releases"][0]
+        self.assertEqual(latest["url"].rsplit("/", 1)[-1], "v1.2.7")
+        self.assertEqual(latest["date"], "2026-12-20T10:00:00Z")
+        self.assertIn("compare/v1.2.6...v1.2.7", latest["body"])
+        self.assertIn("per_page=4&page=1", seen_urls[-1])
+        # A short batch ends the feed.
+        with patch("app.build_opener", return_value=opener_for(batch[:1])):
+            status, result = session.get("/api/changelog?page=2&per_page=5")
+        self.assertEqual((status, result["has_more"]), (200, False))
+        self.assertIn("per_page=5&page=2", seen_urls[-1])
+        # Pagination bounds and clamping keep the proxied request safe.
+        with patch("app.build_opener", return_value=opener_for([])):
+            self.assertEqual(session.get("/api/changelog?page=0&per_page=5000")[0], 200)
+        self.assertIn("per_page=20&page=1", seen_urls[-1])
+        self.assertEqual(session.get("/api/changelog?page=nope")[0], 400)
+        # GitHub trouble or an unexpected shape degrades to 503, never a crash.
+        with patch("app.build_opener", return_value=opener_for(OSError("down"))):
+            status, result = session.get("/api/changelog")
+        self.assertEqual((status, result["error"]), (503, "Changelog unavailable."))
+        with patch("app.build_opener", return_value=opener_for({"not": "a list"})):
+            self.assertEqual(session.get("/api/changelog")[0], 503)
 
     def test_update_apply_stages_release_from_successful_check_response(self):
         class Response:

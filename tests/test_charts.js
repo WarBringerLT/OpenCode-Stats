@@ -85,4 +85,44 @@ assert.equal(run("dbHealth(183001,60)"),"bad");
 assert.equal(run("dbHealth(18000,15)"),"good");
 assert.equal(run("dbHealth(18001,15)"),"warn");
 assert.equal(run("dbHealth(48001,15)"),"bad");
+
+// Bare URLs in release notes (GitHub's "**Full Changelog**:" line) become
+// clickable links; trailing sentence punctuation is trimmed, anything else is null.
+assert.equal(run("releaseInlineUrl('https://github.com/a/b/compare/v1.2.6...v1.2.7')"),
+  "https://github.com/a/b/compare/v1.2.6...v1.2.7");
+assert.equal(run("releaseInlineUrl('https://example.com/page.')"),"https://example.com/page");
+assert.equal(run("releaseInlineUrl('http://example.com/a,')"),"http://example.com/a");
+assert.equal(run("releaseInlineUrl('**Full Changelog**:')"),null);
+assert.equal(run("releaseInlineUrl('ftp://example.com')"),null);
+assert.equal(run("releaseInlineUrl('see https://example.com for more')"),null);
+assert.equal(run("releaseInlineUrl('')"),null);
+
+// Personalised 31-day recap: UTC window [today-30, today], inclusive.
+const factsToday = 'new Date("2026-12-29T00:00:00Z")';
+const factsOf = (daily, calendar) => run(`calendarFacts(${JSON.stringify(daily)}, ${JSON.stringify(calendar)}, ${factsToday})`);
+const emptyFacts = factsOf([], []);
+assert.equal(emptyFacts.input, 0);
+assert.equal(emptyFacts.sessions, 0);
+assert.equal(emptyFacts.days, 0);
+assert.equal(emptyFacts.busiest, null);
+const windowDaily = [
+  {day:"2026-12-29",input:100,output:50,cache:7,messages:4},   // today
+  {day:"2026-11-29",input:200,output:100,cache:3,messages:6},  // exactly 30 days back: inside
+  {day:"2026-11-28",input:999,output:999,cache:999,messages:99}, // 31 days back: outside
+];
+const windowCalendar = [
+  {date:"2026-12-29",count:2},
+  {date:"2026-12-20",count:5},
+  {date:"2026-11-29",count:1},
+  {date:"2026-11-28",count:42},
+];
+const facts = factsOf(windowDaily, windowCalendar);
+assert.equal(facts.input, 300);
+assert.equal(facts.output, 150);
+assert.equal(facts.cache, 10);
+assert.equal(facts.messages, 10);
+assert.equal(facts.sessions, 8);
+assert.equal(facts.activeDays, 3);
+assert.equal(facts.days, 3);
+assert.equal(JSON.stringify(facts.busiest), JSON.stringify({date:"2026-12-20", count:5}));
 console.log("Chart logic tests passed");
