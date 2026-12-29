@@ -2365,10 +2365,12 @@ function appearance() {
   const root=document.documentElement;
   const savedTheme=localStorage.getItem("stats.theme");
   const savedAccent=localStorage.getItem("stats.accent");
+  const snowEnabled=localStorage.getItem("stats.snow")!=="false";
   const theme=["dark","light","amoled"].includes(savedTheme)?savedTheme:"dark";
   const accent=Object.hasOwn(accents,savedAccent)?savedAccent:"orange";
   root.dataset.theme=theme; root.dataset.accent=accent;
   $("#theme-choice").value=theme;
+  $("#snow-effects-enabled").checked=snowEnabled;
   const picker=$("#accent-picker"); picker.replaceChildren();
   Object.entries(accents).forEach(([name,color])=>{
     const button=make("button",accent===name?"selected":"");
@@ -2406,6 +2408,11 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#theme-choice").addEventListener("change",event=>{
     document.documentElement.dataset.theme=event.target.value;
     localStorage.setItem("stats.theme",event.target.value);
+  });
+  $("#snow-effects-enabled").addEventListener("change",event=>{
+    const enabled=event.target.checked;
+    localStorage.setItem("stats.snow",String(enabled));
+    window.dispatchEvent(new CustomEvent("stats:snow-setting",{detail:{enabled}}));
   });
   $("#auth-form").addEventListener("submit",authenticate);
   const trustHelp = $("#trust-help");

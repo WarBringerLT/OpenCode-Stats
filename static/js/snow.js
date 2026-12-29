@@ -21,6 +21,7 @@
     let width = 0;
     let height = 0;
     let frame = 0;
+    let enabled = localStorage.getItem("stats.snow") !== "false";
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     function resize() {
@@ -45,6 +46,7 @@
     }
 
     function draw() {
+      if (!enabled) return;
       context.clearRect(0, 0, width, height);
       for (const flake of flakes) {
         context.beginPath();
@@ -65,16 +67,35 @@
       if (!reducedMotion.matches) frame = window.requestAnimationFrame(draw);
     }
 
+    function setEnabled(next) {
+      enabled = Boolean(next);
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+      canvas.style.display = enabled ? "" : "none";
+      if (enabled) {
+        resize();
+        draw();
+      } else {
+        context.clearRect(0, 0, width, height);
+      }
+    }
+
     resize();
-    draw();
+    canvas.style.display = enabled ? "" : "none";
+    if (enabled) draw();
     window.addEventListener("resize", () => {
+      if (!enabled) return;
       window.cancelAnimationFrame(frame);
       resize();
       draw();
     }, { passive: true });
     reducedMotion.addEventListener?.("change", () => {
       window.cancelAnimationFrame(frame);
-      draw();
+      if (enabled) draw();
+    });
+    window.addEventListener("stats:snow-setting", event => setEnabled(event.detail?.enabled));
+    window.addEventListener("storage", event => {
+      if (event.key === "stats.snow") setEnabled(event.newValue !== "false");
     });
   }, { once: true });
 })();
