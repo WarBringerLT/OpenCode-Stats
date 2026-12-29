@@ -1425,6 +1425,15 @@ function latencyTime(at) {
   const date=new Date(at);
   return `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`;
 }
+function latencyMobileTicks(start,end) {
+  return end===start ? [] : [1,2,3,5,6,7].map(step=>({
+    fraction:step/8,label:latencyTime(start+(end-start)*step/8)
+  }));
+}
+function latencyFollowLatest(scroller,url) {
+  return scroller.dataset.server!==url ||
+    scroller.scrollLeft>=scroller.scrollWidth-scroller.clientWidth-12;
+}
 function latencyPlot(samples) {
   // A failed probe has no measured response time. Keep its red segment level
   // with the last actual response (or the first following one for leading failures).
@@ -1471,6 +1480,7 @@ function renderLatency(server) {
   text($("#server-detail-name"),server?.name||"Choose a server");
   const now=Date.now();
   const samples=latencySamples(server?.history||[],now);
+  $(".latency-scroll-hint").hidden=!samples.length;
   const latest=server?.latest;
   const meta=$("#server-detail-meta"); meta.replaceChildren();
   const cards=[
@@ -1483,10 +1493,16 @@ function renderLatency(server) {
     const item=make("div","detail-metric");
     item.append(make("small","",label),make("strong","",value));meta.append(item);
   });
+  const scroller=$(".latency-chart-wrap");
+  const scrollLeft=scroller.scrollLeft;
+  const followLatest=latencyFollowLatest(scroller,server?.url);
+  const axis=$("#latency-time-axis");
+  axis.querySelectorAll(".latency-mobile-tick").forEach(tick=>tick.remove());
   const mount=$("#latency-chart");mount.replaceChildren();
   if (!samples.length) {
     ["#latency-start","#latency-middle","#latency-end"].forEach(selector=>text($(selector),"—"));
     mount.append(make("div","latency-empty","No samples yet · ping the server to start its 24-hour history."));
+    scroller.dataset.server=server?.url||"";
     return;
   }
   const width=720,height=220,left=3,right=717,top=12,bottom=20;
@@ -1497,6 +1513,11 @@ function renderLatency(server) {
   text($("#latency-start"),latencyTime(start));
   text($("#latency-middle"),end===start?"":latencyTime((start+end)/2));
   text($("#latency-end"),end===start?"":latencyTime(end));
+  latencyMobileTicks(start,end).forEach(tick=>{
+    const label=make("span","latency-mobile-tick",tick.label);
+    label.style.left=`${tick.fraction*100}%`;
+    axis.append(label);
+  });
   const y=(ms)=>height-bottom-scale.position(ms)*(height-top-bottom);
   // The y-axis lives in HTML, not inside the stretched SVG: preserveAspectRatio="none"
   // would squeeze SVG text on narrow screens.
@@ -1561,6 +1582,8 @@ function renderLatency(server) {
   svg.addEventListener("pointerdown",()=>{latencyPinned=false;});
   body.append(yAxis,svg);
   mount.append(body);
+  scroller.dataset.server=server.url;
+  scroller.scrollLeft=followLatest ? scroller.scrollWidth-scroller.clientWidth : scrollLeft;
 }
 function renderServers(entries, pingFinished=false) {
   const mount=$("#server-list");mount.replaceChildren();
