@@ -2,37 +2,30 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — implementation, tests and docs complete; committed `6003dca`, merged latest master (loading screen, `e22c74b`), PR #30 opened; tracking required CI and auto-merge/release.
+active — CSS-only fix implemented and locally verified; ready to push and open PR. Previous effort (trusted-device login, PR #30) is complete and merged into `origin/master` (`36016bc`).
 
 ## Goal
-- **Objective:** Add an opt-in "Trust this device" checkbox to the OpenCode Stats login with a themed tooltip (hover on desktop, tap on mobile); ticking it issues a persistent auto-login credential valid for at most 72 hours, and "Log Out" invalidates it.
-- **Verify:** Synthetic Python tests for the trusted-device lifecycle; compileall; JS syntax/charts checks; `git diff --check`; scoped diff/security audit; hosted PR CI and merge/release status.
-- **Scope:** Work on `feat/trusted-device-login` from `origin/master` (`fffa990`) in a separate worktree; preserve the dirty main checkout; no cookies, no secrets, raw bearer/session keys never in localStorage.
+- **Objective:** Mobile sidebar keeps the Log out button fully on-screen (more bottom padding, dynamic-viewport height) and its nav list scrolls internally with no visible scrollbar when categories outgrow the panel.
+- **Verify:** `git diff --check`, `node --check static/js/site.js`, `node tests/test_charts.js`, Python suite (66 tests), CSS brace-balance check, scoped diff audit, hosted PR CI/merge status.
+- **Scope:** `static/css/site.css` only; no template/JS/Python changes; desktop behaviour must stay visually identical when content fits.
 
 ## Decisions
-- Trusted credential is a distinct 32-byte random token; the server stores only an HMAC digest keyed with `data/secret.key` (domain `trusted-device:`) plus an absolute 72h expiry (`TRUST_TTL`) in `trusted_devices` — never the token itself.
-- Browser stores the credential in IndexedDB (not localStorage/sessionStorage); each auto sign-in performs a fresh ECDH handshake and receives a new 30-minute session, so trusted login never reuses or extends session keys.
-- Revocation: logout (credential carried in the encrypted payload), owner password change, and recovery/owner reset delete rows; inactivity expiry does not. Rejection is 401 `code:"trusted_expired"`; the client drops the stored credential only on that explicit rejection, never on network errors.
-- Tooltip is themed via `--accent`, shown on hover/focus (desktop) and click/tap (mobile), and hidden in setup/recovery modes.
+- The sidebar `<nav>` is the single scrollable flex region (`flex:1 1 auto;min-height:0;overflow-y:auto`): pinned bottom section (version + Log out) can never be pushed off-screen, and future nav categories simply extend the scrollable list -> rationale: minimal CSS-only change, no DOM/JS risk.
+- Scrollbar hidden via `scrollbar-width:none` (Firefox) + `::-webkit-scrollbar{display:none}` (WebKit/Blink); touch/wheel/keyboard scrolling still work -> owner requested no visible vertical scrollbar.
+- Mobile height uses the `100vh` -> `100dvh` fallback pattern (same as `.loading-screen`) plus `padding-bottom:calc(38px + env(safe-area-inset-bottom))`: root cause of the clipped button was `100vh` exceeding the visible viewport on mobile browsers -> fixes the real cause, not just extra padding.
+- `overscroll-behavior:contain` on the nav so the page behind the drawer does not scroll when the list reaches its end.
 
 ## Key files / sources
-- `app.py` — `trusted_devices` table, `TRUST_TTL`, `issue_session`, `/api/trust/login`, `/api/trust/revoke`, login/logout/password-change/setup changes.
-- `recovery.py` — owner reset deletes `trusted_devices` rows.
-- `static/js/site.js` — `trustStore` (IndexedDB), `restoreTrustedDevice`, tooltip handlers; `templates/index.html` + `static/css/site.css` — form option and themed tooltip.
-- `tests/test_app.py` — trusted-device lifecycle tests.
-- `docs/architecture.md` — "Trusted devices" security contract; `README.md` — user-facing summary.
+- `static/css/site.css` — `.sidebar nav` scroll rules (base) and mobile `.sidebar` height/padding rules in the `max-width:760px` block.
+- `templates/index.html:67-84` — sidebar DOM (unchanged; `nav` + `.sidebar-bottom` structure the CSS targets).
 
 ## Done (verified)
-- [x] Implemented server and client trusted-device flow with themed tooltip — Verified by: full diff review; consistent wiring across app.py, site.js, index.html and site.css.
-- [x] Added synthetic tests (login issues credential; trust login yields a working fresh session; absolute 72h expiry; flag validation; logout/password-change/reset revocation; raw credential never stored) — Verified by: `python -m unittest discover -s tests -v` (66 tests, OK).
-- [x] Ran repository checks — Verified by: `compileall`, `node --check static/js/site.js`, `node tests/test_charts.js`, and `git diff --check` all clean.
-- [x] Updated `README.md` and `docs/architecture.md` — Verified by: diff review.
-- [x] Audited the staged diff (9 in-scope files, no secrets/data), committed `6003dca`, pushed, and opened PR #30 — Verified by: `gh pr create` output and clean pre-commit audit.
-- [x] Merged `origin/master` (`9f785c4`, PR #29 loading screen) and resolved the `site.js` login/restore-flow conflicts by combining `acceptSession`/`unlockDashboard` with master's `loadingStage`/`authenticated` handling — Verified by: re-run of 66 Python tests, compileall, `node --check`, chart and loading-screen JS tests, `git diff --check`.
+- [x] Added internal hidden-scrollbar nav scrolling and mobile bottom padding/`dvh` height — Verified by: diff review (2 hunks, `static/css/site.css` only).
+- [x] Ran repository checks — Verified by: `node --check static/js/site.js`, `node tests/test_charts.js` (passed), `python -m unittest discover -s tests` (66 tests, OK), CSS brace balance OK, `git diff --check` clean.
 
 ## Failed / blocked (do not repeat)
-- `python -m unittest tests.test_app` fails (tests directory is not a package); use `python -m unittest discover -s tests -p test_app.py -k <name>` instead.
+- None.
 
 ## Next
-1. Track PR #30 required CI, automatic merge, and release status; fix branch-caused CI failures if any.
-2. Close this task checkpoint after the hosted outcome is verified.
+1. Push `fix/mobile-sidebar-scroll`, open the PR, and track required CI/auto-merge.
+2. Close this checkpoint after the hosted outcome is verified.
