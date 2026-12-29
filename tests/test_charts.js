@@ -136,6 +136,39 @@ assert.equal(run("releaseInlineUrl('ftp://example.com')"),null);
 assert.equal(run("releaseInlineUrl('see https://example.com for more')"),null);
 assert.equal(run("releaseInlineUrl('')"),null);
 
+// Feed cards hide GitHub's generated compare line and link from the selected
+// older release to the newest published release, including across feed pages.
+const oldNotes = "## What's Changed\n\n- Fix display\n\n**Full Changelog**: https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.6...v1.2.7";
+assert.equal(run(`changelogCardNotes(${JSON.stringify(oldNotes)}).notes`), "## What's Changed\n\n- Fix display");
+assert.equal(run(`changelogCardCompare('v1.2.6', 'v1.3.0', changelogCardNotes(${JSON.stringify(oldNotes)}).originalCompare)`),
+  "https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.6...v1.3.0");
+assert.equal(run("changelogCardCompare('v1.3.0', 'v1.3.0', 'https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.9...v1.3.0')"),
+  "https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.9...v1.3.0");
+assert.equal(run("changelogCardCompare('v1.2.5', 'v1.3.0', '')"),
+  "https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.5...v1.3.0");
+assert.equal(run("changelogCardCompare('v1.2.5/evil', 'v1.3.0', '')"), "");
+assert.equal(run(`changelogCardNotes(${JSON.stringify("**Full Changelog**: https://example.com/compare/a...b")}).notes`),
+  "**Full Changelog**: https://example.com/compare/a...b");
+
+// The rendered older card exposes the labelled cumulative compare link, not
+// the raw GitHub-generated line from its notes.
+context.document.createElement = tag => ({
+  tag, children: [], append(...nodes) { this.children.push(...nodes); },
+  setAttribute() {}, removeAttribute() {}
+});
+context.document.createDocumentFragment = () => ({
+  children: [], append(...nodes) { this.children.push(...nodes); }
+});
+context.document.createTextNode = text => ({textContent:text});
+run("changelogLatestTag = 'v1.3.0'");
+const card = run(`changelogReleaseCard({
+  tag:'v1.2.6', body:${JSON.stringify("Fixed display\n\n**Full Changelog**: https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.5...v1.2.6")}
+})`);
+assert.equal(card.children[1].children[0].children[0].children[0].textContent, "Fixed display");
+assert.equal(card.children[1].children[1].textContent, "View changes on GitHub");
+assert.equal(card.children[1].children[1].href,
+  "https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.6...v1.3.0");
+
 // Personalised 31-day recap: UTC window [today-30, today], inclusive.
 const factsToday = 'new Date("2026-12-29T00:00:00Z")';
 const factsOf = (daily, calendar) => run(`calendarFacts(${JSON.stringify(daily)}, ${JSON.stringify(calendar)}, ${factsToday})`);
