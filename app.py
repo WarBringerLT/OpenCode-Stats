@@ -613,8 +613,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     )
                     batch = comparison.get("commits", [])
                     commits.extend(
-                        {"sha": item["sha"][:7],
-                         "message": item["commit"]["message"].splitlines()[0][:180]}
+                        {"sha": item["sha"],
+                         "url": f"https://github.com/{GITHUB_REPO}/commit/{item['sha']}",
+                         "message": item["commit"]["message"][:1200]}
                         for item in batch
                     )
                     if len(batch) < 100:

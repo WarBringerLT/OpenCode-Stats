@@ -377,8 +377,8 @@ class DashboardTests(unittest.TestCase):
             {"tag_name": "v1.2.3", "draft": False, "prerelease": False, "assets": []},
         ]
         comparison = {"commits": [
-            {"sha": "abcdef123456", "commit": {"message": "Add setting\n\nDetails"}},
-            {"sha": "123456abcdef", "commit": {"message": "Fix release workflow"}},
+            {"sha": "a" * 40, "commit": {"message": "Add setting\n\nDetails"}},
+            {"sha": "b" * 40, "commit": {"message": "Fix release workflow"}},
         ]}
         opener = type("FakeOpener", (), {
             "open": lambda _self, request, timeout: Response(
@@ -390,9 +390,12 @@ class DashboardTests(unittest.TestCase):
             status, result = session.get("/api/updates")
         self.assertEqual(status, 200, result)
         self.assertEqual((result["current"], result["latest"], result["available"]),
-                         ("1.2.0", "1.2.5", True))
+                         (self.client.get("/api/status").get_json()["version"], "1.2.5", True))
         self.assertEqual([item["message"] for item in result["commits"]],
-                         ["Add setting", "Fix release workflow"])
+                         ["Add setting\n\nDetails", "Fix release workflow"])
+        self.assertEqual(result["commits"][0]["sha"], "a" * 40)
+        self.assertEqual(result["commits"][0]["url"],
+                         f"https://github.com/WarBringerLT/OpenCode-Stats/commit/{'a' * 40}")
         self.assertEqual(result["asset_url"], releases[0]["assets"][0]["browser_download_url"])
 
     def test_update_apply_stages_release_from_successful_check_response(self):
