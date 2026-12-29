@@ -2,7 +2,7 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — CSS-only fix implemented and locally verified; ready to push and open PR. Previous effort (trusted-device login, PR #30) is complete and merged into `origin/master` (`36016bc`).
+complete — CSS-only fix merged via PR #31 (`0f1cb32`); required CI passed, owner auto-merge ran, and release v1.5.1 was published by the dispatched release workflow.
 
 ## Goal
 - **Objective:** Mobile sidebar keeps the Log out button fully on-screen (more bottom padding, dynamic-viewport height) and its nav list scrolls internally with no visible scrollbar when categories outgrow the panel.
@@ -22,10 +22,10 @@ active — CSS-only fix implemented and locally verified; ready to push and open
 ## Done (verified)
 - [x] Added internal hidden-scrollbar nav scrolling and mobile bottom padding/`dvh` height — Verified by: diff review (2 hunks, `static/css/site.css` only).
 - [x] Ran repository checks — Verified by: `node --check static/js/site.js`, `node tests/test_charts.js` (passed), `python -m unittest discover -s tests` (66 tests, OK), CSS brace balance OK, `git diff --check` clean.
+- [x] Pushed `fix/mobile-sidebar-scroll`, opened PR #31, and tracked the hosted outcome — Verified by: required CI job passed; auto-merge commit `0f1cb32` merged 2026-12-29; release workflow run `52618170649` succeeded and published v1.5.1.
 
 ## Failed / blocked (do not repeat)
 - None.
 
 ## Next
-1. Push `fix/mobile-sidebar-scroll`, open the PR, and track required CI/auto-merge.
-2. Close this checkpoint after the hosted outcome is verified.
+None — complete.
