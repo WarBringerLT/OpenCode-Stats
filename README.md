@@ -190,7 +190,7 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   one (minimum 12 characters). Settings and active tab sessions are re-encrypted
   for the new verifier; other signed-in tabs remain active.
 - **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Open tabs stay signed in across a restart and reload automatically into the new build. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
-- **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
+- **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Each older release has a **View changes on GitHub** link comparing that version with the newest published release.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.
 

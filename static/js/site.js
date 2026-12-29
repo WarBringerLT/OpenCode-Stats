@@ -21,6 +21,7 @@ let calendarScrollWatched = false; // the scroll listener is attached only once
 const CHANGELOG_PAGE_SIZE = 5;
 let changelogStarted = false;
 let changelogPage = 0;
+let changelogLatestTag = "";
 let changelogLoading = false;
 let changelogDone = false;
 let changelogErrored = false;
@@ -968,6 +969,21 @@ function changelogDate(value) {
   if (Number.isNaN(date.getTime())) return stamp;
   return date.toLocaleDateString("en", {year:"numeric", month:"short", day:"numeric"});
 }
+function changelogCardNotes(body) {
+  let originalCompare = "";
+  const notes = String(body || "").split(/\r?\n/).filter(line => {
+    const match = line.trim().match(/^\*\*Full Changelog\*\*:\s*(https:\/\/github\.com\/WarBringerLT\/OpenCode-Stats\/compare\/v\d+\.\d+\.\d+\.\.\.v\d+\.\d+\.\d+)$/i);
+    if (!match) return true;
+    originalCompare = match[1];
+    return false;
+  }).join("\n").trim();
+  return {notes, originalCompare};
+}
+function changelogCardCompare(tag, latestTag, originalCompare) {
+  if (!/^v\d+\.\d+\.\d+$/.test(tag) || !/^v\d+\.\d+\.\d+$/.test(latestTag)) return "";
+  return tag === latestTag ? originalCompare :
+    `https://github.com/WarBringerLT/OpenCode-Stats/compare/${tag}...${latestTag}`;
+}
 function changelogReleaseCard(release) {
   const card = make("article", "changelog-release");
   const head = make("div", "changelog-release-head");
@@ -984,9 +1000,17 @@ function changelogReleaseCard(release) {
   }
   head.append(tag, make("time", "changelog-release-date", changelogDate(release.date)));
   const body = make("div", "changelog-release-body");
-  const notes = String(release.body || "").trim();
+  const {notes, originalCompare} = changelogCardNotes(release.body);
   if (notes) body.append(renderReleaseNotes(notes));
   else body.append(make("p", "release-description", "No release notes were published for this version."));
+  const compareUrl = changelogCardCompare(release.tag, changelogLatestTag, originalCompare);
+  if (compareUrl) {
+    const link = make("a", "release-link", "View changes on GitHub");
+    link.href = compareUrl;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    body.append(link);
+  }
   card.append(head, body);
   return card;
 }
@@ -1016,6 +1040,7 @@ async function loadChangelogPage() {
     const data = await api(`/api/changelog?page=${changelogPage + 1}&per_page=${CHANGELOG_PAGE_SIZE}`);
     changelogPage += 1;
     const feed = $("#changelog-feed");
+    if (!changelogLatestTag) changelogLatestTag = (data.releases || [])[0]?.tag || "";
     (data.releases || []).forEach(release => feed.append(changelogReleaseCard(release)));
     changelogDone = !data.has_more;
     if (changelogDone) {
