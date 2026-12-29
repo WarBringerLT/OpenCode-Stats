@@ -122,6 +122,10 @@ class DashboardTests(unittest.TestCase):
         self.app = create_app(self.folder / "app", enable_monitor=False)
         self.app.testing = True
         self.client = self.app.test_client()
+        for name in ("install_task", "remove_task"):
+            task_patch = patch(f"app.windows_autostart.{name}")
+            task_patch.start()
+            self.addCleanup(task_patch.stop)
 
     def credentials(self, challenge, username="owner", password="very long test password"):
         username_hash = hashlib.sha256(unb64(challenge["username_salt"]) + username.encode()).hexdigest()
@@ -243,26 +247,24 @@ class DashboardTests(unittest.TestCase):
         session = self.setup()[0]
         cache = str(self.folder / "private-model-cache")
         controller = self.app.extensions["llama_server_controller"]
-        with patch.object(controller, "start", side_effect=lambda item: {
-                **item, "status": "starting", "pid": 99, "logs": [], "error": ""}) as start, \
-             patch.object(controller, "restart", side_effect=lambda item: {
-                **item, "status": "starting", "pid": 100, "logs": [], "error": ""}) as restart, \
+        with patch.object(controller, "request_start") as request_start, \
              patch.object(controller, "stop", side_effect=lambda item: {
-                **item, "status": "stopped", "pid": None, "logs": [], "error": ""}) as stop:
+                 **item, "status": "stopped", "pid": None, "logs": [], "error": ""}) as stop:
             payload = {
                 "name": "Test llama", "executable": "C:/llama/llama-server.exe",
                  "model_path": "org/model-gguf", "host": "127.0.0.1",
-                 "model_source": "huggingface", "model_directory": cache,
-                 "download_model": True,
-                 "args": {"port": 9001, "ctx-size": 65536},
-                 "env": {"LLAMA_CACHE": cache},
+                "model_source": "huggingface", "model_directory": cache,
+                "download_model": True,
+                "args": {"port": 9001, "ctx-size": 65536, "cors-origins": "localhost",
+                         "sleep-idle-seconds": 60, "metrics": True},
+                "env": {"LLAMA_CACHE": cache, "TEST_MODE": "round-trip"},
                 "enabled": True, "desired_running": True,
             }
             status, created = session.post("/api/llm-servers", payload)
             self.assertEqual(status, 201)
             server = created["server"]
-            self.assertEqual(server["status"], "starting")
-            self.assertEqual(start.call_count, 1)
+            self.assertEqual(server["status"], "stopped")
+            self.assertEqual(request_start.call_count, 1)
             with patch("app.find_llama_server_executable", return_value="C:/llama/llama-server.exe") as discover:
                 listing = session.get("/api/llm-servers")[1]
                 self.assertEqual(listing["suggested_executable"], payload["executable"])
@@ -270,6 +272,10 @@ class DashboardTests(unittest.TestCase):
             saved = listing["servers"][0]
             self.assertEqual(saved["name"], "Test llama")
             self.assertEqual(saved["env"]["LLAMA_CACHE"], cache)
+            self.assertEqual(saved["env"]["TEST_MODE"], "round-trip")
+            self.assertEqual(saved["args"]["cors-origins"], "localhost")
+            self.assertEqual(saved["args"]["sleep-idle-seconds"], 60)
+            self.assertTrue(saved["args"]["metrics"])
             encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()
             self.assertNotIn(cache.encode(), encrypted)
 
@@ -277,21 +283,84 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("Port", invalid["error"])
 
-            updated = {**payload, "name": "Updated llama", "args": {"port": 9002, "ctx-size": 32768}}
+            updated = {**payload, "name": "Updated llama",
+                       "args": {"port": 9002, "ctx-size": 32768,
+                                "flash-attn": "auto", "metrics": False},
+                       "env": {"MODEL_CACHE": cache}}
             status, body = session.put(f"/api/llm-servers/{server['id']}", updated)
             self.assertEqual(status, 200)
             self.assertEqual(body["server"]["args"]["port"], 9002)
-            self.assertEqual(restart.call_count, 1)
+            self.assertEqual(body["server"]["args"]["flash-attn"], "auto")
+            self.assertFalse(body["server"]["args"]["metrics"])
+            self.assertEqual(body["server"]["env"]["MODEL_CACHE"], cache)
+            self.assertEqual(request_start.call_count, 2)
 
             status, body = session.post(f"/api/llm-servers/{server['id']}/disable", {})
             self.assertEqual(status, 200)
             self.assertEqual(body["server"]["status"], "disabled")
-            self.assertEqual(stop.call_count, 1)
+            self.assertEqual(stop.call_count, 2)
             self.assertFalse(session.get("/api/llm-servers")[1]["servers"][0]["enabled"])
 
             self.assertEqual(session.request("DELETE", f"/api/llm-servers/{server['id']}")[0], 200)
             self.assertEqual(session.get("/api/llm-servers")[1]["servers"], [])
         self.assertEqual(self.client.get("/api/llm-servers").status_code, 401)
+
+    def test_llm_manager_settings_are_validated_encrypted_and_returned(self):
+        session = self.setup()[0]
+        config = session.get("/api/config")[1]
+        self.assertEqual(config["llm_manager"], {"max_active": 1, "mode": "native", "idle_seconds": 60})
+        self.assertEqual(config["autostart_supported"], os.name == "nt")
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "reconcile") as reconcile:
+            status, result = session.put("/api/llm-manager", {
+                "max_active": 3, "mode": "switch", "idle_seconds": 90})
+        self.assertEqual(status, 200)
+        self.assertEqual(result["manager"], {"max_active": 3, "mode": "switch", "idle_seconds": 90})
+        self.assertEqual(reconcile.call_args.args[1], result["manager"])
+        self.assertEqual(session.get("/api/config")[1]["llm_manager"], result["manager"])
+        self.assertEqual(session.get("/api/llm-servers")[1]["manager"], result["manager"])
+        self.assertEqual(session.get("/api/llm-servers/metrics"), (200, {"servers": []}))
+        self.assertEqual(self.client.get("/api/llm-servers/metrics").status_code, 401)
+        self.assertEqual(session.put("/api/llm-manager", {
+            "max_active": 0, "mode": "switch", "idle_seconds": 90})[0], 400)
+
+    def test_windows_autostart_schedule_follows_saved_setting(self):
+        session = self.setup()[0]
+        with patch("app.windows_autostart.install_task") as install, \
+             patch("app.windows_autostart.remove_task") as remove:
+            status, _ = session.put("/api/config", {
+                "database": str(self.source), "servers": [], "autostart": True})
+            if os.name == "nt":
+                self.assertEqual(status, 200)
+                install.assert_called_once()
+                status, _ = session.put("/api/config", {
+                    "database": str(self.source), "servers": [], "autostart": False})
+                self.assertEqual(status, 200)
+                remove.assert_called_once()
+            else:
+                self.assertEqual(status, 400)
+
+    def test_password_change_reauthenticates_and_preserves_current_sessions(self):
+        session = self.setup()[0]
+        bad_proof, _ = self.credentials(self.challenge(), password="wrong password test")
+        salt = secrets.token_bytes(16)
+        new_password = "new very long test password"
+        verifier = hashlib.pbkdf2_hmac("sha256", new_password.encode(), salt, 310_000)
+        status, result = session.post("/api/password/change", {
+            **bad_proof, "new_password_salt": b64(salt), "new_verifier": b64(verifier)})
+        self.assertEqual(status, 400)
+        self.assertIn("could not be verified", result["error"])
+        self.assertEqual(session.get("/api/config")[0], 200)
+
+        proof, _ = self.credentials(self.challenge())
+        status, result = session.post("/api/password/change", {
+            **proof, "new_password_salt": b64(salt), "new_verifier": b64(verifier)})
+        self.assertEqual(status, 200)
+        self.assertTrue(result["ok"])
+        self.assertEqual(session.get("/api/config")[0], 200)
+        self.assertEqual(self.login(password=new_password).get("/api/config")[0], 200)
+        old_proof, _ = self.credentials(self.challenge())
+        self.assertEqual(self.client.post("/api/login", json=old_proof).status_code, 401)
 
     def test_model_library_routes_are_authenticated_and_folder_preference_is_encrypted(self):
         directory = self.folder / "synthetic-models"
@@ -461,7 +530,9 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn(b"Local llama", raw)
         self.assertNotIn(str(self.source).encode(), raw)
         self.assertEqual(session.get("/api/config")[1],
-                         {**payload, "refresh_interval": 60, "update_check": "12h"})
+                         {**payload, "refresh_interval": 60, "update_check": "12h",
+                          "autostart": os.name == "nt", "autostart_supported": os.name == "nt",
+                          "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}})
         payload["servers"][0]["url"] = "http://8.8.8.8"
         self.assertEqual(session.put("/api/config", payload)[0], 400)
         self.assertEqual(self.client.put("/api/config", json=payload, headers={
@@ -764,7 +835,9 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(code_file.exists())
         recovered = SessionClient(client, response.json["token"], enc_private, response.json["enc_pub"])
         self.assertEqual(recovered.get("/api/config")[1],
-                         {**payload, "refresh_interval": 60, "update_check": "12h"})
+                         {**payload, "refresh_interval": 60, "update_check": "12h",
+                          "autostart": os.name == "nt", "autostart_supported": os.name == "nt",
+                          "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}})
         self.assertFalse(client.get("/api/status").json["recovery"])
 
     def test_stats_fingerprint_requires_auth_and_detects_changes(self):

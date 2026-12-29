@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import threading
 import time
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 from model_library import default_model_directory, model_directory
 
@@ -31,6 +33,7 @@ ARG_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 MAX_LOG_LINES = 200
 RESTART_BACKOFF = 30
+METRICS_TIMEOUT = 0.5
 ERROR_HINTS = (
     "failed to load model", "not enough memory", "out of memory",
     "failed to allocate", "error loading model", "error: ",
@@ -82,6 +85,8 @@ def validate_server(value: object) -> dict:
                 pass
         if isinstance(item, (dict, list)) or item is None:
             raise ValueError(f"Argument --{key} must have a simple value.")
+        if key == "metrics" and not isinstance(item, bool):
+            raise ValueError("metrics must be a checkbox value.")
         if isinstance(item, str) and (len(item) > 2048 or "\x00" in item):
             raise ValueError(f"Argument --{key} is too long or contains a null byte.")
         if isinstance(item, (int, float)) and not isinstance(item, bool):
@@ -197,6 +202,39 @@ def build_command(server: dict) -> list[str]:
     return command
 
 
+def parse_metrics(text: str) -> dict:
+    """Read only llama.cpp's documented Prometheus throughput/request gauges."""
+    names = {
+        "llamacpp:prompt_tokens_seconds": "pp_tps",
+        "llamacpp:predicted_tokens_seconds": "tg_tps",
+        "llamacpp:requests_processing": "requests_processing",
+        "llamacpp:requests_deferred": "requests_deferred",
+    }
+    result = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, separator, raw = line.partition(" ")
+        key = names.get(name.split("{", 1)[0])
+        if not key or not separator:
+            continue
+        try:
+            value = float(raw.strip())
+        except ValueError:
+            continue
+        if math.isfinite(value) and value >= 0:
+            if key in {"requests_processing", "requests_deferred"} and key in result:
+                result[key] += value
+            else:
+                result[key] = value
+    return result
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def find_llama_server_executable(servers: list[dict] | None = None) -> str:
     """Check saved definitions, PATH and a small fixed set of local folders; never scan recursively."""
     for server in servers or []:
@@ -223,6 +261,7 @@ class LlamaServerController:
     def __init__(self, logger=None):
         self.logger = logger
         self._lock = threading.RLock()
+        self._reconcile_lock = threading.Lock()
         self._runtime: dict[str, dict] = {}
 
     def _entry(self, server: dict) -> dict:
@@ -230,6 +269,9 @@ class LlamaServerController:
             return self._runtime.setdefault(server["id"], {
                 "status": "stopped", "process": None, "logs": deque(maxlen=MAX_LOG_LINES),
                 "error": "", "retry_at": 0.0, "launched_at": 0.0,
+                "last_requested": 0.0, "metrics": {"enabled": False, "available": False,
+                                                   "values": {}, "sampled_at": None,
+                                                   "sleeping": None},
             })
 
     def _log(self, runtime: dict, line: str) -> None:
@@ -278,20 +320,30 @@ class LlamaServerController:
             runtime["retry_at"] = time.monotonic() + RESTART_BACKOFF
             runtime["process"] = None
 
-    def start(self, server: dict) -> dict:
+    def start(self, server: dict, manager: dict | None = None) -> dict:
         server = validate_server(server)
         server_id = server.get("id")
         if not isinstance(server_id, str) or not server_id:
             raise ValueError("Server id is required.")
         runtime = self._entry(server)
+        manager = manager or {}
+        launch_args = dict(server["args"])
+        if manager.get("mode", "native") == "native":
+            idle = manager.get("idle_seconds", 60)
+            if isinstance(idle, int) and not isinstance(idle, bool) and idle >= 5:
+                launch_args.setdefault("sleep-idle-seconds", idle)
+        launch_server = {**server, "args": launch_args}
         with self._lock:
             process = runtime["process"]
             if process is not None and process.poll() is None:
                 return self.snapshot(server)
             runtime["error"] = ""
             runtime["status"] = "starting"
+            runtime["metrics"] = {"enabled": server["args"].get("metrics") is True,
+                                  "available": False, "values": {},
+                                  "sampled_at": None, "sleeping": None}
         try:
-            command = build_command(server)
+            command = build_command(launch_server)
             env = {**os.environ, **server.get("env", {})}
             if server["model_source"] == "huggingface":
                 destination = model_directory(server["model_directory"])
@@ -353,30 +405,124 @@ class LlamaServerController:
                     runtime["status"] = "stopped"
         return self.snapshot(server)
 
-    def restart(self, server: dict) -> dict:
+    def restart(self, server: dict, manager: dict | None = None) -> dict:
         self.stop(server)
-        return self.start(server)
+        return self.start(server, manager)
 
-    def reconcile(self, servers: list[dict]) -> None:
-        active = set()
+    def request_start(self, server_id: str, servers: list[dict],
+                      manager: dict | None = None) -> None:
+        """Prioritize a dashboard request and reconcile it against the ready-model limit."""
+        server = next((item for item in servers if item.get("id") == server_id), None)
+        if server is not None:
+            runtime = self._entry(server)
+            with self._lock:
+                runtime["last_requested"] = time.monotonic()
+        self.reconcile(servers, manager, preferred_id=server_id)
+
+    def reconcile(self, servers: list[dict], manager: dict | None = None,
+                  preferred_id: str | None = None) -> None:
+        """Serialize capacity decisions so concurrent API/watchdog calls cannot oversubscribe."""
+        with self._reconcile_lock:
+            self._reconcile(servers, manager, preferred_id)
+
+    def _reconcile(self, servers: list[dict], manager: dict | None = None,
+                   preferred_id: str | None = None) -> None:
+        manager = manager or {}
+        maximum = manager.get("max_active", 1)
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 32:
+            maximum = 1
+        active, eligible = set(), []
         for server in servers:
             server_id = server.get("id")
             if not isinstance(server_id, str):
                 continue
             active.add(server_id)
             runtime = self._entry(server)
-            with self._lock:
-                process = runtime["process"]
-                running = process is not None and process.poll() is None
-                retry_at = runtime["retry_at"]
-            if not server.get("enabled") or not server.get("desired_running"):
-                if running:
+            if server.get("enabled") and server.get("desired_running"):
+                eligible.append(server)
+            else:
+                with self._lock:
+                    process = runtime["process"]
+                if process is not None and process.poll() is None:
                     self.stop(server)
-                elif not server.get("enabled"):
-                    with self._lock:
+                with self._lock:
+                    if not server.get("enabled"):
                         runtime["status"] = "disabled"
-            elif not running and time.monotonic() >= retry_at:
-                self.start(server)
+                    elif runtime["status"] == "running":
+                        runtime["status"] = "stopped"
+
+        def is_running(server):
+            with self._lock:
+                process = self._runtime[server["id"]]["process"]
+                return process is not None and process.poll() is None
+
+        running = [server for server in eligible if is_running(server)]
+        order = {server["id"]: index for index, server in enumerate(eligible)}
+        with self._lock:
+            pending_requests = [
+                server for server in eligible
+                if not is_running(server) and self._runtime[server["id"]]["last_requested"] > 0
+            ]
+            if preferred_id is None and pending_requests:
+                preferred_id = max(
+                    pending_requests,
+                    key=lambda item: self._runtime[item["id"]]["last_requested"],
+                )["id"]
+
+        def priority(server):
+            with self._lock:
+                requested = self._runtime[server["id"]]["last_requested"]
+            return (server["id"] == preferred_id, requested, -order[server["id"]])
+
+        running.sort(key=priority, reverse=True)
+        safe_slots = True
+        needs_requested_slot = (preferred_id is not None
+                                and not any(item["id"] == preferred_id for item in running)
+                                and len(running) >= maximum)
+        excess = max(0, len(running) - maximum) + int(needs_requested_slot)
+        if excess:
+            victims = [item for item in reversed(running) if item["id"] != preferred_id][:excess]
+            for server in victims:
+                with self._lock:
+                    runtime = self._runtime[server["id"]]
+                    metrics = runtime["metrics"]
+                    idle = (metrics.get("available")
+                            and metrics.get("values", {}).get("requests_processing") == 0)
+                if not idle:
+                    safe_slots = False
+                    break
+                self.stop(server)
+                with self._lock:
+                    runtime["status"] = "suspended"
+                    runtime["error"] = "Paused to keep the configured ready-model limit."
+            running = [server for server in running if is_running(server)]
+            if len(running) >= maximum and needs_requested_slot:
+                safe_slots = False
+        if len(running) > maximum:
+            safe_slots = False
+        candidates = sorted(eligible, key=priority, reverse=True)
+        for server in candidates:
+            if is_running(server):
+                continue
+            with self._lock:
+                runtime = self._runtime[server["id"]]
+                retry_at = runtime["retry_at"]
+            if len(running) >= maximum or not safe_slots:
+                with self._lock:
+                    runtime["status"] = "suspended"
+                    runtime["error"] = (
+                        "Waiting for a model slot. A running server must report no active requests "
+                        "before it can be paused; enable speed stats or stop it manually."
+                    )
+                continue
+            if time.monotonic() < retry_at:
+                continue
+            self.start(server, manager)
+            if is_running(server):
+                running.append(server)
+            else:
+                with self._lock:
+                    self._runtime[server["id"]]["status"] = "failed"
         with self._lock:
             stale = [sid for sid in self._runtime if sid not in active]
         for server_id in stale:
@@ -388,6 +534,9 @@ class LlamaServerController:
             if runtime is None:
                 status = "disabled" if not server.get("enabled") else "stopped"
                 pid, logs, error = None, [], ""
+                metrics = {"enabled": server.get("args", {}).get("metrics") is True,
+                           "available": False, "values": {}, "sampled_at": None,
+                           "sleeping": None}
             else:
                 process = runtime["process"]
                 alive = process is not None and process.poll() is None
@@ -399,7 +548,48 @@ class LlamaServerController:
                 pid = process.pid if alive else None
                 logs = list(runtime["logs"])
                 error = runtime["error"]
-            return {**server, "status": status, "pid": pid, "logs": logs, "error": error}
+                metrics = dict(runtime.get("metrics", {}))
+                if not alive:
+                    metrics.update(available=False, values={}, sampled_at=None, sleeping=None)
+            return {**server, "status": status, "pid": pid, "logs": logs, "error": error,
+                    "metrics": metrics}
+
+    def poll_metrics(self, server: dict) -> None:
+        """Poll only the managed child's loopback endpoint; never follow redirects or proxies."""
+        server_id = server.get("id")
+        if not isinstance(server_id, str):
+            return
+        runtime = self._entry(server)
+        args = server.get("args") if isinstance(server.get("args"), dict) else {}
+        enabled = args.get("metrics") is True
+        with self._lock:
+            process = runtime["process"]
+            if process is None or process.poll() is not None:
+                runtime["metrics"] = {"enabled": enabled, "available": False,
+                                      "values": {}, "sampled_at": None, "sleeping": None}
+                return
+            port = args.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        sleeping, values, available = None, {}, False
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/props", timeout=METRICS_TIMEOUT) as response:
+                import json
+                props = json.loads(response.read(64_000).decode("utf-8"))
+                if isinstance(props, dict) and isinstance(props.get("is_sleeping"), bool):
+                    sleeping = props["is_sleeping"]
+            if enabled:
+                with opener.open(f"http://127.0.0.1:{port}/metrics", timeout=METRICS_TIMEOUT) as response:
+                    values = parse_metrics(response.read(256_000).decode("utf-8", "replace"))
+                available = "pp_tps" in values or "tg_tps" in values
+        except (OSError, URLError, HTTPError, ValueError, TypeError):
+            pass
+        with self._lock:
+            if runtime["process"] is process:
+                runtime["metrics"] = {"enabled": enabled, "available": available,
+                                      "values": values, "sampled_at": int(time.time() * 1000),
+                                      "sleeping": sleeping}
 
     def forget(self, server_id: str) -> None:
         with self._lock:

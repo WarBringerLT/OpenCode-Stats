@@ -2,35 +2,37 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — PR #15 open; fixing Linux CI fixture before merge.
+active — items 1–9 implemented and local checks pass; desktop/mobile UX review passes are underway.
 
 ## Goal
-- **Objective:** Managed llama-server creation can browse a chosen local GGUF directory (including cached snapshots and split models), choose an existing file without downloading, or explicitly authorize a Hugging Face download into a selected directory.
-- **Verify:** Synthetic directory and API tests, all Python/JS checks, scoped diff/security audit, hosted PR CI and published release.
-- **Scope:** Feature branch from `origin/master`; no real model content or local paths in tracked files; preserve the dirty main checkout and never move/delete downloaded models.
+- **Objective:** Deliver a safer, clearer Configuration and managed llama-server experience, Windows auto-start, password change, readable token counters, and live inference speed telemetry.
+- **Verify:** Focused synthetic tests; full repository Python/JS checks; desktop and mobile UI review; scoped diff/security audit; hosted PR CI and merge/release status.
+- **Scope:** Work on `feat/config-llm-dashboard-bigupdate` from latest `origin/master`; preserve the separate dirty checkout; no external service impact, user data, model files, credentials or secrets in tracked changes.
 
 ## Decisions
-- Existing Hugging Face cache uses `models--org--repo/snapshots/<revision>/...`, with first-of-N shards inside a quant subdirectory. -> Scan filenames only, and select first shard for local `--model`.
-- llama.cpp resolves downloads through `LLAMA_CACHE` first. -> Set it on the child process only, using a chosen model directory or project-root `AI_MODELS` fallback; no global environment changes.
-- Browser cannot supply a server-side absolute path through an upload chooser. -> Provide an authenticated, bounded server-side folder browser alongside editable absolute path input.
+- Use a separate worktree because the original checkout contains unrelated uncommitted work and an existing task checkpoint.
+- Track the requested 1–10 workstreams in `progress_bigupdate.md`; this file remains the canonical concise checkpoint.
+- Concurrency/sleep semantics follow documented llama-server behavior; automatic switching requires an enabled metrics sample proving no in-flight requests.
 
 ## Key files / sources
-- `llama_server_controller.py` — validation, bounded discovery, argv and process environment.
-- `app.py` — encrypted definitions and authenticated model/folder discovery routes.
-- `templates/index.html`, `static/js/site.js`, `static/css/llm-servers.css` — model source chooser and folder browser.
-- `tests/test_llama_server_controller.py`, `tests/test_app.py` — synthetic coverage.
-- https://github.com/ggml-org/llama.cpp/blob/master/common/hf-cache.cpp — `LLAMA_CACHE` lookup.
-- https://github.com/ggml-org/llama.cpp/blob/master/src/llama-model-loader.cpp — first split loading.
+- `progress_bigupdate.md` — user-requested detailed task/status list.
+- `app.py`, `llama_server_controller.py` — encrypted settings, auth routes, lifecycle and telemetry.
+- `templates/index.html`, `static/js/site.js`, `static/css/` — Configuration, server controls, navigation and responsive design.
+- `tests/` — synthetic API, controller and browser behavior checks.
+- `docs/architecture.md`, `README.md` — durable behavior/security contracts and user documentation.
+- Synthetic browser preview: `http://127.0.0.1:18787` (temporary data only; stop before final).
 
 ## Done (verified)
-- [x] Inspected cache directory names and first-shard structure, without opening model content — Verified by: bounded directory listings.
-- [x] Established clean branch from current `origin/master` — Verified by: worktree creation at merged PR #14 commit.
-- [x] Implemented authenticated, bounded local folder/model discovery, first-shard selection and optional projector; existing HF definitions fail closed until download consent, and authorized downloads set child-only `LLAMA_CACHE` — Verified by: 47 synthetic Python tests and browser selection in an existing model library (metadata only, no launch/download).
-- [x] Protected project `AI_MODELS` from Git, release package and updater; updated README and architecture contract — Verified by: release tests and scoped diff review.
+- [x] Created an isolated feature worktree from fetched `origin/master` (`7037c69`) — Verified by: `git worktree add` and clean branch status.
+- [x] Preserved the original dirty checkout and its existing `PROGRESS.md` — Verified by: separate worktree path.
+- [x] Implemented auto-start, managed-server limits/sleep/metrics, password change, label/token precision, Configuration, sidebar, and docs — Verified by: 59 Python tests, compileall, JS syntax/charts, and `git diff --check`.
+- [x] Ran synthetic browser smoke check: setup, dashboard billion-scale counters, Configuration auto-start controls — Verified by: browser snapshots and rendered preview.
+- [x] Completed desktop/mobile UX reviews and applied scoped findings — Verified by: both review reports and repeat frontend/full test checks; wide desktop/narrow mobile viewport emulation was unavailable.
+- [x] Committed and pushed `9e4ebac`; opened PR #16 — Verified by: GitHub PR URL and matching head SHA.
 
 ## Failed / blocked (do not repeat)
-- First hosted CI run failed because the existing CRUD test supplied a Windows-only cache path, which fails the new absolute-directory validation on Linux. The fixture now uses the synthetic test directory; rerun CI after push.
+- Codebase-memory project lookup using the display name failed; use indexed project `E-HomeVault-AI-Projects-OpenCode-Stats` and verify source directly.
 
 ## Next
-1. Verify the cross-platform test fix, push the existing PR branch, and confirm hosted CI.
-2. Check automated merge/release outcome and close the checkpoint with evidence.
+1. Track PR #16 required CI, automatic merge, and release status; fix branch-caused CI failures if any.
+2. Close the task checkpoint after hosted outcome is verified.
