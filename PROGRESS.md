@@ -2,39 +2,33 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-complete - Dashboard UX upgrade (TASKS.md items 1–15) and per-session transport encryption (§16) implemented, verified, and committed source-only on `master` (not pushed). Owner enrollment still pending.
+complete — DB read-liveness indicator and Momentum log-scale chart fix implemented and verified.
 
 ## Goal
-- **Objective:** Deliver the requested dashboard UX upgrade (account menu, non-sticky mobile sidebar, red sign-out, calendar scroll-right, accent scrollbars/numbers, LLM-servers card, hover-isolated tooltips, stacked cache/output trend chart, 15–120s DB-hash auto-refresh) **and** encrypt all browser↔server comms with public/private keys regenerated each session.
-- **Verify:** `python -m unittest discover -s tests -v` green; `node --check static/js/site.js` clean; CSP greps clean; isolated browser smoke on :8791 (temp data dir, synthetic fixture DB) showing login, decrypted dashboard, ciphertext-only wire bodies, account menu, tooltips, and live auto-refresh; real `data/` and the live :8787 service untouched; source DB read-only.
-- **Scope:** Existing `E:\HomeVault AI\Projects\OpenCode Stats` project. Preserve the source database and encrypted configuration. No password supplied in chat.
+- **Objective:** Header shows time since the server last read/hashed opencode.db (client count-up) with a green/yellow/red health bubble; fix the Momentum chart collapsing all token series onto each other.
+- **Verify:** Python unittest suite, node chart tests, `node --check`, real-data read-only reproduction evidence, scoped diff.
+- **Scope:** Preserve all concurrent uncommitted work (HTTPS, provider-catalog feature from a separate session); no service restart; never write the OpenCode source DB.
 
 ## Decisions
-- **Encryption:** per-login/setup ephemeral ECDH P-256; client `enc_key` (uncompressed point) bound into the signed message `nonce:username:auth_pub:enc_key`; server returns a fresh `enc_pub {x,y}`; session key = HKDF-SHA256(salt `opencode-stats-salt-v1`, info `opencode-stats-session-v1:<token>`, ikm = ECDH secret) → AES-256-GCM envelopes `{"enc":1,"iv","ct"}` with AAD `token:method:path`. Handshake endpoints + unauth 401s stay plaintext; all other bodies must be envelopes (fail-closed 400). Keys memory-only, destroyed on logout/expiry/restart.
-- **Honest limit (documented):** app-layer encryption over HTTP is not MITM-safe by itself (no server identity key); it is defense-in-depth against passive eavesdroppers/proxies, not a TLS replacement.
-- **WebCrypto workaround:** browser derives the key via `deriveBits` + manual HKDF (HMAC) because ECDH `deriveKey` is broken in the app's Chrome 158 build; output is byte-identical to the server's. ECDH `generateKey` usages tried `[]` first, falling back to `["deriveKey","deriveBits"]`.
-- Split of work: lead owned backend/tests/docs; one frontend subagent owned the four UI files per a fixed API contract; lead reviewed, fixed, and verified.
-- Challenge-response auth, memory-only bearer token, encrypted config at rest, and read-only source DB are unchanged from the prior effort.
+- Liveness uses the client's receive time as source of truth; server `checked_at` on `/api/stats/fingerprint` is informational — clock skew can never make the count-up negative.
+- Health thresholds in pure `dbHealth()`: good ≤ interval+3s (network grace), warn ≤ 3·interval+3s, bad beyond; unit-tested at both 60s and 15s intervals.
+- Momentum chart: unstacked per-series overlay on a log10 axis. Linear stacking was rejected: cache is ~95% of daily totals and input/output sit ~2 orders of magnitude below cache, so linear crests collapsed to 1–2px bands even unstacked. Verified on real 90-day data (read-only): input/output crests now ~12–15px apart.
+- Concurrent "provider catalog" workstream was preserved; both efforts coexist in the tree and all tests pass together.
 
 ## Key files / sources
-- `app.py` - guard/after_request encryption, ECDH handshake, session keys, `config_put` from `g.payload`.
-- `static/js/site.js` - client ECDH→HKDF derivation, `api()` envelope encrypt/decrypt, login binding.
-- `analytics.py` - `read_stats` daily `cache` aggregates; `db_fingerprint` (main DB + `-wal`).
-- `tests/test_app.py` - `SessionClient` decrypting helper + encryption/isolation tests.
-- `docs/architecture.md` / `README.md` - security boundary + transport-encryption limits.
-- `TASKS.md` - the full requested checklist (§1–16) with acceptance criteria.
+- `app.py` — fingerprint `checked_at` stamp.
+- `static/js/site.js` — liveness state/rendering (`dbHealth`, `markDbCheck`, `renderDbAge`) and chart (`trendScale`, `chart`).
+- `templates/index.html`, `static/css/site.css` — header bubble markup + health colors (light-theme variants included).
+- `tests/test_app.py`, `tests/test_charts.js` — coverage for both changes.
 
 ## Done (verified)
-- [x] Backend encryption (handshake, envelopes, fail-closed bodies, `config_put`) - Verified by: 10/10 `python -m unittest discover -s tests -v`, incl. envelope round-trip, ciphertext-only raw bodies, plaintext/tampered/cross-session refusal, per-login key regeneration.
-- [x] `db_fingerprint` + `refresh_interval` config + `cache` daily aggregates - Verified by: fingerprint/refresh tests and real-DB read-only sanity run (cache=17.7M on 2026-12-28).
-- [x] Frontend UX items 2–12 - Verified by: subagent `node --check`/grep + lead DOM checks (account menu toggles, tooltip "00:00 – 01:00 UTC / 3 sessions started", accent stat numbers, LLM-servers card, stacked chart, refresh field).
-- [x] Client encryption integration - Verified by: isolated :8791 browser login → dashboard renders 130 decrypted sessions; network `/api/stats` body is a pure ciphertext envelope.
-- [x] Auto-refresh end-to-end - Verified by: set interval to 15s via encrypted config PUT, inserted a fixture session (130→131), dashboard self-updated to 131 with no manual refresh (8 fingerprint polls observed).
-- [x] Mobile sidebar / calendar scroll-right logic - Verified by: code inspection (single `body.sidebar-open`, scrollRight at ≤760px, wide→narrow re-scroll, backdrop/close handlers).
-- [x] Docs updated (architecture security boundary + README transport note) - Verified by: file edits.
+- [x] Fingerprint endpoint stamps `checked_at` on every successful DB read (stat-cache hit or full re-hash); auth/422 behavior unchanged.
+- [x] Header bubble repurposed: neon-lime + glow healthy, yellow degraded, red stale; "Time since last .db check: N second(s)/minute(s) ago" counts up every second; neutral pre-check; reset on lock/logout.
+- [x] Momentum chart redrawn: each visible series drawn from the axis floor to its own value on log10 gridlines; axis matches plotted data; legend toggles and tooltip preserved.
+- [x] Orchestrator independently re-ran: `python -m unittest discover -s tests` (15 OK), `node tests/test_charts.js`, `node --check static/js/site.js`; throwaway diagnostic scripts confirmed deleted; DB only opened `mode=ro`.
 
 ## Failed / blocked (do not repeat)
-- WebCrypto ECDH `deriveKey` fails in the app's Chrome 158 build ("Cannot create a key using the specified key usages" / sequence error) regardless of key generation; `deriveBits` works. Do not rely on `deriveKey` for ECDH here.
+- None. Service was restarted on user approval (new PID, same TLS/LAN config, 0.0.0.0:8787) and verified serving the new template/site.js; account and encrypted config intact (setup=true, 1 account row). User should hard-refresh the browser.
 
 ## Next
-None for this effort — it is complete and committed source-only on `master` (not pushed). Remaining user actions: owner enrollment for the real account, and optionally discarding the isolated :8791 smoke instance and its temp data dir.
+None — complete. User to eyeball the liveness bubble and Momentum chart in the browser after restart/hard refresh.

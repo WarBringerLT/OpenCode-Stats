@@ -66,12 +66,14 @@ def read_stats(path: str) -> dict:
             message_types[row["type"]] = row["n"]
             user_chars += row["chars"]
         model_rows = db.execute(
-            "SELECT json_extract(data,'$.model.providerID') AS provider, "
-            "json_extract(data,'$.model.modelID') AS model, COUNT(*) AS messages, "
+            "SELECT COALESCE(json_extract(data,'$.model.providerID'), "
+            "json_extract(data,'$.providerID')) AS provider, "
+            "COALESCE(json_extract(data,'$.model.id'), json_extract(data,'$.model.modelID'), "
+            "json_extract(data,'$.modelID')) AS model, COUNT(*) AS messages, "
             "COALESCE(SUM(CAST(json_extract(data,'$.tokens.input') AS INTEGER)),0) AS input, "
             "COALESCE(SUM(CAST(json_extract(data,'$.tokens.output') AS INTEGER)),0) AS output "
             "FROM session_message WHERE type='assistant' GROUP BY provider, model "
-            "ORDER BY input DESC LIMIT 12"
+            "ORDER BY input DESC"
         ).fetchall()
         daily_rows = db.execute(
             "SELECT date(time_created/1000,'unixepoch') AS day, COUNT(*) AS messages, "
@@ -127,7 +129,8 @@ def read_stats(path: str) -> dict:
                 key=lambda p: (p["recent"], p["sessions"]), reverse=True,
             )[:12],
             "models": [
-                {"name": f"{row['provider'] or 'unknown'}/{row['model'] or 'unknown'}",
+                {"name": (f"{row['provider']}/{row['model']}"
+                          if row["provider"] and row["model"] else "Unattributed"),
                  "messages": row["messages"], "input": row["input"], "output": row["output"]}
                 for row in model_rows
             ],

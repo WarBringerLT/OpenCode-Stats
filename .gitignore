@@ -5,6 +5,7 @@ __pycache__/
 .coverage
 htmlcov/
 data/
+.tls/
 *.db
 *.db-*
 *.sqlite*

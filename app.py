@@ -60,6 +60,56 @@ def default_database() -> str:
     return str(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
 
 
+def opencode_config_path() -> Path:
+    return Path.home() / ".config" / "opencode" / "opencode.json"
+
+
+def import_provider_catalog(path: Path) -> tuple[dict, dict] | None:
+    """Read only public display metadata; never retain provider options or credentials."""
+    try:
+        if path.stat().st_size > 1_000_000:
+            return None
+        source = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(source, dict):
+        return None
+    definitions = source.get("providers", source.get("provider", {}))
+    if not isinstance(definitions, dict):
+        return None
+    providers, models = {}, {}
+    for provider_id, value in definitions.items():
+        if not isinstance(provider_id, str) or not 1 <= len(provider_id) <= 128 or not isinstance(value, dict):
+            continue
+        display = value.get("name")
+        name = display if isinstance(display, str) and 0 < len(display) <= 128 else provider_id
+        options = value.get("settings", value.get("options", {}))
+        base = options.get("baseURL") if isinstance(options, dict) else None
+        endpoint = None
+        if isinstance(base, str):
+            try:
+                parsed = urlsplit(base)
+                # OpenAI-compatible endpoints commonly end in /v1. Never import
+                # arbitrary paths, query strings, credentials or public addresses.
+                if parsed.path.rstrip("/") in ("", "/v1") and not parsed.query and not parsed.fragment:
+                    endpoint = validate_endpoint(f"{parsed.scheme}://{parsed.netloc}")
+            except ValueError:
+                pass
+        providers[provider_id] = {"name": name, "endpoint": endpoint}
+        definitions_models = value.get("models", {})
+        if not isinstance(definitions_models, dict):
+            continue
+        for model_id, model in definitions_models.items():
+            if not isinstance(model_id, str) or not 1 <= len(model_id) <= 256:
+                continue
+            label = model.get("name") if isinstance(model, dict) else None
+            models[f"{provider_id}/{model_id}"] = {
+                "provider": provider_id, "id": model_id,
+                "name": label if isinstance(label, str) and 0 < len(label) <= 256 else model_id,
+            }
+    return providers, models
+
+
 def validate_endpoint(value: str) -> str:
     if not isinstance(value, str) or len(value) > 250:
         raise ValueError("Invalid endpoint")
@@ -208,16 +258,36 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         return hmac.digest(secret, b"config:" + verifier, "sha256")
 
     def get_config(verifier: bytes) -> dict:
-        with connect() as conn:
-            row = conn.execute("SELECT nonce, ciphertext FROM encrypted_config WHERE id=1").fetchone()
-        if row is None:
-            return {"database": default_database(), "servers": [], "refresh_interval": REFRESH_INTERVAL}
-        value = json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
-        interval = value.get("refresh_interval", REFRESH_INTERVAL)
-        if isinstance(interval, bool) or not isinstance(interval, int) or not REFRESH_MIN <= interval <= REFRESH_MAX:
-            interval = REFRESH_INTERVAL
-        value["refresh_interval"] = interval
-        return value
+        with lock:
+            with connect() as conn:
+                row = conn.execute("SELECT nonce, ciphertext FROM encrypted_config WHERE id=1").fetchone()
+            if row is None:
+                value = {"database": default_database(), "servers": [], "refresh_interval": REFRESH_INTERVAL}
+            else:
+                value = json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
+            interval = value.get("refresh_interval", REFRESH_INTERVAL)
+            if isinstance(interval, bool) or not isinstance(interval, int) or not REFRESH_MIN <= interval <= REFRESH_MAX:
+                interval = REFRESH_INTERVAL
+            value["refresh_interval"] = interval
+            catalog = import_provider_catalog(opencode_config_path())
+            if catalog is not None:
+                providers, models = catalog
+                merged_providers = {**value.get("providers", {}), **providers}
+                merged_models = {**value.get("models", {}), **models}
+                urls = {item["url"] for item in value["servers"]}
+                new_servers = list(value["servers"])
+                for provider_id, item in providers.items():
+                    url = item["endpoint"]
+                    if url and url not in urls and len(new_servers) < 20:
+                        new_servers.append({"name": item["name"][:64], "url": url})
+                        urls.add(url)
+                if (merged_providers != value.get("providers", {})
+                        or merged_models != value.get("models", {})
+                        or new_servers != value["servers"]):
+                    value.update(providers=merged_providers, models=merged_models, servers=new_servers)
+                    if row is not None:
+                        save_config(verifier, value)
+            return value
 
     def save_config(verifier: bytes, value: dict) -> None:
         nonce = secrets.token_bytes(12)
@@ -239,7 +309,13 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             samples = [sample for sample in history.get(item["url"], [])
                        if sample["at"] >= cutoff]
             latest = samples[-1] if samples else None
-            results.append({**item, "history": samples, "latest": latest})
+            provider_ids = [key for key, provider in config.get("providers", {}).items()
+                            if provider["endpoint"] == item["url"]]
+            labels = [config["providers"][key]["name"] for key in provider_ids]
+            model_names = [model["name"] for model in config.get("models", {}).values()
+                           if model["provider"] in provider_ids]
+            results.append({**item, "history": samples, "latest": latest,
+                            "providers": labels, "models": model_names})
         return results
 
     def check_servers() -> list[dict]:
@@ -529,23 +605,37 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             keep = {server["url"] for server in clean}
             history = {url: samples for url, samples in current.get("history", {}).items() if url in keep}
             interval = provided if provided is not None else current["refresh_interval"]
-            save_config(acc[3], {"database": path, "servers": clean, "history": history,
+            save_config(acc[3], {**current, "database": path, "servers": clean, "history": history,
                                  "refresh_interval": interval})
         return jsonify({"ok": True})
 
     @app.get("/api/stats")
     def stats():
-        path = get_config(account()[3])["database"]
+        current = get_config(account()[3])
         try:
-            return jsonify(read_stats(path))
+            result = read_stats(current["database"])
+            catalog = current.get("models", {})
+            for model in result["models"]:
+                entry = catalog.get(model["name"])
+                if entry:
+                    model["label"] = entry["name"]
+            result["catalog"] = [{"key": key, **value} for key, value in sorted(catalog.items())]
+            return jsonify(result)
         except (OSError, sqlite3.Error, ValueError, OverflowError) as exc:
             return jsonify({"error": f"Could not read OpenCode database: {exc}"}), 422
 
     @app.get("/api/stats/fingerprint")
     def stats_fingerprint():
-        path = get_config(account()[3])["database"]
+        current = get_config(account()[3])
         try:
-            return jsonify({"hash": db_fingerprint(path)})
+            # checked_at: UTC epoch milliseconds stamped on every successful
+            # read (stat-cache hit or full re-hash) so the client can show how
+            # long ago the database was last read.
+            digest = hashlib.sha256()
+            digest.update(db_fingerprint(current["database"]).encode("ascii"))
+            digest.update(json.dumps(current.get("models", {}), sort_keys=True).encode())
+            return jsonify({"hash": digest.hexdigest(),
+                            "checked_at": time.time_ns() // 1_000_000})
         except (OSError, ValueError) as exc:
             return jsonify({"error": f"Could not fingerprint OpenCode database: {exc}"}), 422
 

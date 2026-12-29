@@ -10,7 +10,13 @@ let checkingServers = false;
 let lastHash = null;
 let refreshTimer = null;
 let refreshing = false;
+let dbLastCheckAt = null; // client epoch ms of the last successful server DB read
+let dbAgeTimer = null;    // 1s interval rendering the DB check count-up
 let wasNarrow = false;
+const trendVisible = {input:true, output:true, cache:true};
+let mobileDay = null;
+let trendPinned = false;
+let latencyPinned = false;
 // Per-login transport encryption: a fresh ECDH pair per login, derived AES-256-GCM
 // key held only in this tab's JS heap. Never written to cookies or storage.
 let encPrivate = null;
@@ -111,7 +117,10 @@ function lockTab() {
   token = null; stats = null; config = null;
   encPrivate = null; sessionKey = null;
   lastHash = null;
+  dbLastCheckAt = null;
   clearTimeout(refreshTimer); refreshTimer = null;
+  clearInterval(dbAgeTimer); dbAgeTimer = null;
+  renderDbAge();
   closeAccountPanel(); closeSidebar();
   $("#app").classList.add("hidden");
   $("#auth").classList.remove("hidden");
@@ -164,6 +173,7 @@ async function authenticate(event) {
     $("#app").classList.remove("hidden");
     await loadDashboard();
     await startRefreshLoop();
+    startDbAgeTimer();
   } catch (error) {
     encPrivate = null; sessionKey = null;
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
@@ -189,8 +199,40 @@ function table(mount, headers, rows) {
   });
   mount.append(wrapper);
 }
+// Unstacked log10 scale. Cache tokens run ~95% of the combined daily total and
+// input/output sit ~2 orders of magnitude below cache, so a linear axis (stacked
+// or not) collapses the three series onto each other. Each visible series is now
+// drawn from the axis floor to its own value on a log10 axis: ceiling is the next
+// power of ten above the largest individual value, floor is the decade of the
+// smallest positive value (values below the floor clamp to it, so quiet days sit
+// on the baseline). Returns {floor, ceiling, decades}.
+function trendScale(source, visible) {
+  const keys = Object.keys(visible).filter(key => visible[key]);
+  let minPositive = Infinity, max = 0;
+  source.forEach(d => keys.forEach(key => {
+    const value = d[key] || 0;
+    if (value > 0) {
+      if (value < minPositive) minPositive = value;
+      if (value > max) max = value;
+    }
+  }));
+  if (!(max > 0)) { max = 1; minPositive = 1; }
+  const floorExp = Math.floor(Math.log10(minPositive));
+  const ceilingExp = Math.floor(Math.log10(max)) + 1;
+  return {
+    floor: Math.pow(10, floorExp),
+    ceiling: Math.pow(10, ceilingExp),
+    decades: ceilingExp - floorExp
+  };
+}
+function toggleTrend(key) {
+  if(trendVisible[key] && Object.values(trendVisible).filter(Boolean).length===1) return false;
+  trendVisible[key]=!trendVisible[key];
+  return true;
+}
 function chart(daily) {
   const mount = $("#trend-chart");
+  trendPinned=false;
   mount.replaceChildren();
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox","0 0 720 190"); svg.setAttribute("preserveAspectRatio","none");
@@ -202,42 +244,49 @@ function chart(daily) {
     return date.toISOString().slice(0,10);
   });
   const source = dates.map(day => indexed.get(day) || {input:0,output:0,cache:0});
-  const max = Math.max(1, ...source.map(d => (d.input||0) + (d.output||0) + (d.cache||0)));
-  for (let i=0;i<4;i++) {
+  const {floor,decades}=trendScale(source,trendVisible);
+  const left=0, right=710, top=15, bottom=173;
+  const axis=make("div","trend-y-axis");
+  axis.setAttribute("aria-hidden","true");
+  for (let i=0;i<=decades;i++) {
     const line = document.createElementNS(svg.namespaceURI,"line");
-    for (const [key,value] of Object.entries({x1:0,x2:720,y1:15+i*51,y2:15+i*51,stroke:"var(--line)","stroke-dasharray":"3 5"})) line.setAttribute(key,value);
+    const yy=bottom-(bottom-top)*i/decades;
+    for (const [key,value] of Object.entries({x1:left,x2:right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 5"})) line.setAttribute(key,value);
     svg.append(line);
+    const label=make("span","",compact(floor*Math.pow(10,i)));
+    label.style.top=(yy/190*100)+"%";
+    axis.append(label);
   }
-  const xAt = i => source.length < 2 ? 0 : i*720/(source.length-1);
-  const yAt = v => 173 - v*148/max;
-  // Stacked area, bottom to top: cache (gray), input (accent), output (deep blue).
+  const xAt = i => left + i*(right-left)/(source.length-1);
+  // Log10 mapping; values below the floor clamp to the baseline.
+  const logFloor = Math.log10(floor);
+  const yAt = v => bottom - (bottom-top)*(Math.log10(Math.max(v||0,floor))-logFloor)/decades;
+  // Unstacked overlay, back to front: cache (gray), input (accent), output (blue).
+  // Areas are drawn first and every stroke afterwards so no fill can hide a line.
   const bands = [
-    {key:"cache", fill:"rgba(138,141,150,.35)", stroke:"var(--chart-cache)"},
-    {key:"input", fill:"rgba(var(--accent-rgb),.5)", stroke:"var(--accent)"},
-    {key:"output", fill:"var(--chart-output)", stroke:"var(--chart-output)", opacity:.85}
-  ];
-  const tops = [];
-  let base = source.map(()=>0);
-  bands.forEach(band => {
-    const bottom = base;
-    const top = base.map((v,i) => v + (source[i][band.key]||0));
-    tops.push(top); base = top;
-    const crest = top.map((v,i) => `${xAt(i)},${yAt(v)}`);
-    const floor = bottom.map((v,i) => `${xAt(i)},${yAt(v)}`).reverse();
+    {key:"cache", fill:"rgba(138,141,150,.30)", stroke:"var(--chart-cache)"},
+    {key:"input", fill:"rgba(var(--accent-rgb),.40)", stroke:"var(--accent)"},
+    {key:"output", fill:"var(--chart-output)", stroke:"var(--chart-output)", opacity:.55}
+  ].filter(band=>trendVisible[band.key]);
+  const series = bands.map(band => source.map(d => d[band.key]||0));
+  bands.forEach((band,bandIndex) => {
+    const crest = series[bandIndex].map((v,i) => `${xAt(i)},${yAt(v)}`);
     const area = document.createElementNS(svg.namespaceURI,"path");
-    area.setAttribute("d", "M" + crest.join(" L") + " L" + floor.join(" L") + " Z");
+    area.setAttribute("d", "M" + crest.join(" L") + ` L${right},${bottom} L${left},${bottom} Z`);
     area.setAttribute("fill", band.fill);
     if (band.opacity !== undefined) area.setAttribute("fill-opacity", band.opacity);
     svg.append(area);
+  });
+  bands.forEach((band,bandIndex) => {
     const edge = document.createElementNS(svg.namespaceURI,"path");
-    edge.setAttribute("d", "M" + crest.join(" L"));
+    edge.setAttribute("d", "M" + series[bandIndex].map((v,i) => `${xAt(i)},${yAt(v)}`).join(" L"));
     edge.setAttribute("fill","none");
     edge.setAttribute("stroke", band.stroke);
     edge.setAttribute("stroke-width","1.5");
     edge.setAttribute("vector-effect","non-scaling-stroke");
     svg.append(edge);
   });
-  const guide = svgElement("line",{x1:0,x2:0,y1:15,y2:173,stroke:"var(--muted)","stroke-width":1,"stroke-dasharray":"3 4",opacity:0});
+  const guide = svgElement("line",{x1:0,x2:0,y1:top,y2:bottom,stroke:"var(--muted)","stroke-width":1,"stroke-dasharray":"3 4",opacity:0});
   svg.append(guide);
   const dots = bands.map(band => svgElement("circle",{r:3,fill:band.stroke,stroke:"var(--surface)","stroke-width":1.5,"vector-effect":"non-scaling-stroke",opacity:0}));
   dots.forEach(dot => svg.append(dot));
@@ -246,36 +295,41 @@ function chart(daily) {
     dots.forEach(dot => dot.setAttribute("opacity",0));
     $("#calendar-tooltip").classList.add("hidden");
   };
-  svg.addEventListener("pointermove", event => {
+  const showTrend = event => {
     const rect = svg.getBoundingClientRect();
     if (!rect.width) return;
-    const idx = Math.max(0, Math.min(89, Math.round((event.clientX - rect.left) / rect.width * 89)));
+    const svgX=(event.clientX-rect.left)/rect.width*720;
+    const idx = Math.max(0, Math.min(89, Math.round((svgX-left)/(right-left)*89)));
     const xx = xAt(idx);
     guide.setAttribute("x1",xx); guide.setAttribute("x2",xx); guide.setAttribute("opacity",1);
-    tops.forEach((top,bandIndex) => {
+    series.forEach((values,bandIndex) => {
       dots[bandIndex].setAttribute("cx",xx);
-      dots[bandIndex].setAttribute("cy",yAt(top[idx]));
+      dots[bandIndex].setAttribute("cy",yAt(values[idx]));
       dots[bandIndex].setAttribute("opacity",1);
     });
     const input = source[idx].input||0, output = source[idx].output||0, cache = source[idx].cache||0;
     const total = make("small","tip-row tip-total");
-    total.append(document.createTextNode("Total"), make("b","",fmt(input+output+cache)));
+    total.append(document.createTextNode("Visible total"), make("b","",fmt(
+      (trendVisible.input?input:0)+(trendVisible.output?output:0)+(trendVisible.cache?cache:0))));
     showTip([
       make("strong","",new Date(dates[idx]+"T00:00:00Z").toLocaleDateString("en",{
         timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
       })),
-      tipRow("Input","tip-input",input),
-      tipRow("Output","tip-output",output),
-      tipRow("Cache","tip-cache",cache),
+      ...(trendVisible.input?[tipRow("Input","tip-input",input)]:[]),
+      ...(trendVisible.output?[tipRow("Output","tip-output",output)]:[]),
+      ...(trendVisible.cache?[tipRow("Cache","tip-cache",cache)]:[]),
       total
     ], event);
-  });
-  svg.addEventListener("pointerleave", hideTrendTip);
-  mount.append(svg);
+  };
+  svg.addEventListener("pointermove", event=>{if(!trendPinned && event.pointerType!=="touch") showTrend(event);});
+  svg.addEventListener("click",event=>{trendPinned=true;showTrend(event);});
+  svg.addEventListener("pointerleave",()=>{if(!trendPinned) hideTrendTip();});
+  svg.addEventListener("pointerdown",()=>{trendPinned=false;});
+  mount.append(axis,svg);
 }
-function tipRow(label, cls, value) {
+function tipRow(label, cls, value, unit="") {
   const row = make("span","tip-row");
-  row.append(make("i","tip-dot " + cls), document.createTextNode(label), make("b","",fmt(value)));
+  row.append(make("i","tip-dot " + cls), document.createTextNode(label), make("b","",fmt(value)+(unit?" "+unit:"")));
   return row;
 }
 function make(tag, cls, value) {
@@ -286,6 +340,7 @@ function make(tag, cls, value) {
 }
 function showTip(children, event, anchor) {
   const tip=$("#calendar-tooltip");
+  tip.classList.remove("interactive");
   tip.replaceChildren(...children);
   tip.classList.remove("hidden");
   const box=tip.getBoundingClientRect();
@@ -295,13 +350,22 @@ function showTip(children, event, anchor) {
   tip.style.left=Math.max(8,Math.min(window.innerWidth-box.width-8,x+14))+"px";
   tip.style.top=Math.max(8, y-box.height-14)+"px";
 }
-function showDayTooltip(node, day, daily, event) {
+function showDayTooltip(node, day, daily, event, mobile=false) {
   const date=new Date(day.date+"T00:00:00Z").toLocaleDateString("en",{
     timeZone:"UTC",weekday:"long",month:"long",day:"numeric",year:"numeric"
   });
-  showTip([make("strong","",date),
+  const children=[make("strong","",date),
     make("span","",`${fmt(day.count)} sessions · ${fmt(daily?.messages||0)} messages`),
-    make("small","",`${compact((daily?.input||0)+(daily?.output||0))} reported input + output tokens`)], event, node);
+    make("small","",`${compact((daily?.input||0)+(daily?.output||0))} reported input + output tokens`)];
+  if(mobile){
+    const details=make("button","tip-details","(show more details)");
+    details.type="button";
+    details.addEventListener("click",event=>{event.stopPropagation();mobileDay=null;previewDay(day.date);});
+    children.push(details);
+  }
+  const tip=$("#calendar-tooltip");
+  showTip(children, event, node);
+  tip.classList.toggle("interactive",mobile);
 }
 function hourTip(bar, hour, count, event) {
   const end = (hour+1)%24;
@@ -375,13 +439,18 @@ function renderDashboard(data) {
   const max = Math.max(1,...data.hours_utc);
   const peak = data.hours_utc.indexOf(max);
   data.hours_utc.forEach((count,hour) => {
-    const bar = make("div","hour-bar" + (hour===peak ? " peak" : ""));
+    const bar = make("div","hour-bar");
     bar.style.height = Math.max(3, count/max*100) + "%";
     bar.tabIndex = 0;
     bar.setAttribute("aria-label",`${String(hour).padStart(2,"0")}:00 UTC · ${fmt(count)} sessions`);
     bar.addEventListener("pointerenter",event=>hourTip(bar,hour,count,event));
     bar.addEventListener("pointermove",event=>hourTip(bar,hour,count,event));
     bar.addEventListener("focus",event=>hourTip(bar,hour,count,event));
+    bar.addEventListener("click",event=>{
+      hours.querySelectorAll(".hour-bar").forEach(item=>item.classList.toggle("selected",item===bar));
+      hours.classList.add("has-selection");
+      hourTip(bar,hour,count,event);
+    });
     bar.addEventListener("pointerleave",()=>$("#calendar-tooltip").classList.add("hidden"));
     bar.addEventListener("blur",()=>$("#calendar-tooltip").classList.add("hidden"));
     hours.append(bar);
@@ -408,11 +477,24 @@ function renderDashboard(data) {
     node.type="button";
     node.dataset.level = day.count ? Math.max(1,Math.ceil(day.count/highest*4)) : 0;
     node.setAttribute("aria-label",`${day.date}: ${day.count} sessions; open day preview`);
-    node.addEventListener("pointermove",event=>showDayTooltip(node,day,byDay.get(day.date),event));
-    node.addEventListener("pointerleave",()=>$("#calendar-tooltip").classList.add("hidden"));
-    node.addEventListener("focus",()=>showDayTooltip(node,day,byDay.get(day.date)));
-    node.addEventListener("blur",()=>$("#calendar-tooltip").classList.add("hidden"));
-    node.addEventListener("click",()=>previewDay(day.date));
+    node.addEventListener("pointermove",event=>{
+      if(!window.matchMedia("(max-width:760px)").matches) showDayTooltip(node,day,byDay.get(day.date),event);
+    });
+    node.addEventListener("pointerleave",()=>{
+      if(!window.matchMedia("(max-width:760px)").matches) $("#calendar-tooltip").classList.add("hidden");
+    });
+    node.addEventListener("focus",()=>{
+      if(!window.matchMedia("(max-width:760px)").matches) showDayTooltip(node,day,byDay.get(day.date));
+    });
+    node.addEventListener("blur",()=>{
+      if(!window.matchMedia("(max-width:760px)").matches) $("#calendar-tooltip").classList.add("hidden");
+    });
+    node.addEventListener("click",event=>{
+      if(window.matchMedia("(max-width:760px)").matches){
+        mobileDay=day.date;
+        showDayTooltip(node,day,byDay.get(day.date),event,true);
+      } else previewDay(day.date);
+    });
     cal.append(node);
   });
   const totalSessions = make("b","stat-num",fmt(data.calendar.reduce((sum,d)=>sum+d.count,0)));
@@ -443,8 +525,10 @@ function renderDashboard(data) {
     card.append(make("div","stat-top",label),make("strong","",compact(value)),make("div","stat-foot",fmt(value)+" recorded tokens"));
     details.append(card);
   });
-  table($("#model-table"),["MODEL","ASSISTANT MESSAGES","INPUT","OUTPUT"],
-    data.models.map(m => [m.name,fmt(m.messages),fmt(m.input),fmt(m.output)]));
+  table($("#model-table"),["MODEL","PROVIDER / ID","ASSISTANT MESSAGES","INPUT","OUTPUT"],
+    data.models.map(m => [m.label||m.name,m.name,fmt(m.messages),fmt(m.input),fmt(m.output)]));
+  table($("#catalog-table"),["SAVED MODEL","PROVIDER / ID"],
+    (data.catalog||[]).map(m => [m.name,m.key]));
   const scroller = $(".calendar-scroll");
   if (window.matchMedia("(max-width:760px)").matches) scroller.scrollLeft = scroller.scrollWidth;
   wasNarrow = window.matchMedia("(max-width:760px)").matches;
@@ -459,6 +543,7 @@ async function loadDashboard() {
   try {
     const [data, settings, servers] = await Promise.all([api("/api/stats"),api("/api/config"),api("/api/servers")]);
     stats = data; config = settings;
+    markDbCheck();
     renderDashboard(data); renderConfig(settings); renderServerCard(servers);
   } catch (error) {
     if (!token) return;
@@ -469,7 +554,7 @@ async function loadDashboard() {
   }
 }
 async function syncHash() {
-  try { lastHash = (await api("/api/stats/fingerprint")).hash; } catch (_) { /* The next cycle will retry */ }
+  try { lastHash = (await api("/api/stats/fingerprint")).hash; markDbCheck(); } catch (_) { /* The next cycle will retry */ }
 }
 async function startRefreshLoop() {
   clearTimeout(refreshTimer);
@@ -492,6 +577,7 @@ async function pollFingerprint() {
   let changed = false;
   try {
     const result = await api("/api/stats/fingerprint");
+    markDbCheck();
     changed = result.hash !== lastHash;
     if (changed) lastHash = result.hash;
   } catch (error) {
@@ -509,6 +595,7 @@ async function silentRefresh() {
   try {
     const [data, servers] = await Promise.all([api("/api/stats"),api("/api/servers")]);
     stats = data;
+    markDbCheck();
     renderDashboard(data); renderServerCard(servers);
     $("#db-alert").classList.add("hidden");
   } catch (error) {
@@ -516,6 +603,46 @@ async function silentRefresh() {
     alert.textContent = error.message + " Open Configuration to check the database path.";
     alert.classList.remove("hidden");
   } finally { refreshing = false; }
+}
+// ---- DB read-liveness indicator --------------------------------------------
+// The header bubble reports how long ago the server last read the OpenCode
+// database. The client's receive time is the source of truth (the server's
+// checked_at is informational only), so clock skew can never make the
+// count-up negative.
+function dbHealth(elapsedMs, intervalSec) {
+  // Thresholds (elapsed ms): "good" within one poll interval plus a 3s grace
+  // for slow networks; "warn" beyond the grace but within one more missed
+  // cycle (3*interval + 3s); "bad" when the server has not answered longer.
+  const grace = (intervalSec + 3) * 1000;
+  if (elapsedMs <= grace) return "good";
+  if (elapsedMs <= (3 * intervalSec + 3) * 1000) return "warn";
+  return "bad";
+}
+function markDbCheck() { dbLastCheckAt = Date.now(); }
+function renderDbAge() {
+  const dot = $("#db-health"), age = $("#db-check-age");
+  if (!dot || !age) return; // a cached template may predate the indicator
+  if (!dbLastCheckAt) {
+    text(age, "Awaiting first .db check…");
+    dot.className = "live-dot";
+    age.className = "";
+    return;
+  }
+  const interval = Number(config?.refresh_interval) || 60;
+  const elapsed = Math.max(0, Date.now() - dbLastCheckAt);
+  const seconds = Math.floor(elapsed / 1000);
+  const value = seconds < 60 ? seconds : Math.floor(seconds / 60);
+  const unit = seconds < 60 ? (seconds === 1 ? "second" : "seconds")
+    : (value === 1 ? "minute" : "minutes");
+  text(age, `Time since last .db check: ${value} ${unit} ago`);
+  const state = dbHealth(elapsed, interval);
+  dot.className = "live-dot db-" + state;
+  age.className = "db-" + state;
+}
+function startDbAgeTimer() {
+  clearInterval(dbAgeTimer);
+  renderDbAge();
+  dbAgeTimer = setInterval(renderDbAge, 1000);
 }
 function serverField(name="",url="") {
   const row = make("div","server-field");
@@ -558,9 +685,28 @@ function svgElement(name, attributes={}) {
   Object.entries(attributes).forEach(([key,value])=>node.setAttribute(key,String(value)));
   return node;
 }
+function latencySamples(history, now) {
+  return history.filter(sample=>Number.isFinite(sample.at) &&
+    sample.at>=now-24*60*60*1000 && sample.at<=now).slice().sort((a,b)=>a.at-b.at);
+}
+function latencyX(at, start, end, left, right) {
+  return left+(end===start ? .5 : Math.max(0,Math.min(1,(at-start)/(end-start))))*(right-left);
+}
+function latencyColor(state) {
+  return state==="good" ? "var(--accent)" : state==="warn" ? "#eab95d" : "#f06b70";
+}
+function nearestSample(samples, at) {
+  let best = null;
+  samples.forEach(sample => {
+    if (!best || Math.abs(sample.at-at) < Math.abs(best.at-at)) best = sample;
+  });
+  return best;
+}
 function renderLatency(server) {
+  latencyPinned=false;
   text($("#server-detail-name"),server?.name||"Choose a server");
-  const samples=server?.history||[];
+  const now=Date.now();
+  const samples=latencySamples(server?.history||[],now);
   const latest=server?.latest;
   const meta=$("#server-detail-meta"); meta.replaceChildren();
   const cards=[
@@ -575,43 +721,81 @@ function renderLatency(server) {
   });
   const mount=$("#latency-chart");mount.replaceChildren();
   if (!samples.length) {
+    ["#latency-start","#latency-middle","#latency-end"].forEach(selector=>text($(selector),"—"));
     mount.append(make("div","latency-empty","No samples yet · ping the server to start its 24-hour history."));
     return;
   }
-  const width=800,height=220,left=48,right=18,top=16,bottom=25;
+  const width=720,height=220,left=3,right=717,top=12,bottom=20;
   const max=Math.max(100,...samples.map(s=>s.latency_ms||0))*1.18;
-  const now=Date.now(), start=now-24*60*60*1000;
-  const x=(at)=>left+Math.max(0,Math.min(1,(at-start)/(now-start)))*(width-left-right);
+  const start=samples[0].at, end=samples[samples.length-1].at;
+  const x=(at)=>latencyX(at,start,end,left,right);
+  const axisTime=at=>new Date(at).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
+  text($("#latency-start"),axisTime(start));
+  text($("#latency-middle"),end===start?"":axisTime((start+end)/2));
+  text($("#latency-end"),end===start?"":axisTime(end));
   const y=(ms)=>height-bottom-(ms/max)*(height-top-bottom);
+  // The y-axis lives in HTML, not inside the stretched SVG: preserveAspectRatio="none"
+  // would squeeze SVG text on narrow screens.
+  const body=make("div","latency-chart-body");
+  const yAxis=make("div","latency-y-axis");
+  yAxis.setAttribute("aria-hidden","true");
   const svg=svgElement("svg",{viewBox:`0 0 ${width} ${height}`,preserveAspectRatio:"none",role:"img",
     "aria-label":`${server.name}: ${samples.length} health checks and latency in milliseconds in the last 24 hours`});
   for(let i=0;i<4;i++){
     const value=Math.round(max*i/3);
     const yy=y(value);
-    svg.append(svgElement("line",{x1:left,x2:width-right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 6"}));
-    const label=svgElement("text",{x:3,y:yy+3,fill:"var(--faint)","font-size":10});
-    label.textContent=compact(value);svg.append(label);
+    svg.append(svgElement("line",{x1:left,x2:right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 6"}));
+    const label=make("span","",compact(value));
+    label.style.top=(yy/height*100)+"%";
+    yAxis.append(label);
   }
   for(const fraction of [0,.5,1]){
     const xx=left+(width-left-right)*fraction;
     svg.append(svgElement("line",{x1:xx,x2:xx,y1:top,y2:height-bottom,stroke:"var(--line)","stroke-dasharray":"2 8"}));
   }
+  // One continuous colored line; per-sample bubbles were removed because dense
+  // check intervals clustered them into an unreadable band.
   samples.forEach((sample,index)=>{
+    if(index===0) return;
+    const before=samples[index-1];
     const state=healthState(sample);
-    const color=state==="good"?"var(--accent)":state==="warn"?"#eab95d":"#f06b70";
-    const xx=x(sample.at), yy=y(sample.latency_ms||0);
-    if(index>0){
-      const before=samples[index-1];
-      svg.append(svgElement("line",{x1:x(before.at),y1:y(before.latency_ms||0),x2:xx,y2:yy,
-        stroke:color,"stroke-width":2.2,"vector-effect":"non-scaling-stroke",opacity:.75}));
-    }
-    const point=svgElement("circle",{cx:xx,cy:yy,r:state==="good"?4:5,fill:color,
-      stroke:"var(--surface)","stroke-width":1.5,"vector-effect":"non-scaling-stroke"});
-    const tip=svgElement("title");
-    tip.textContent=`${new Date(sample.at).toLocaleString()} · ${fmt(sample.latency_ms)} ms · ${healthLabel(sample)}`;
-    point.append(tip);svg.append(point);
+    svg.append(svgElement("line",{x1:x(before.at),y1:y(before.latency_ms||0),x2:x(sample.at),y2:y(sample.latency_ms||0),
+      stroke:latencyColor(state),"stroke-width":2.2,"vector-effect":"non-scaling-stroke",opacity:.75}));
   });
-  mount.append(svg);
+  const guide=svgElement("line",{x1:0,x2:0,y1:top,y2:height-bottom,stroke:"var(--muted)","stroke-width":1,"stroke-dasharray":"3 4",opacity:0});
+  const dot=svgElement("circle",{r:3.5,stroke:"var(--surface)","stroke-width":1.5,"vector-effect":"non-scaling-stroke",opacity:0});
+  svg.append(guide,dot);
+  const hideLatencyTip=()=>{
+    guide.setAttribute("opacity",0);
+    dot.setAttribute("opacity",0);
+    $("#calendar-tooltip").classList.add("hidden");
+  };
+  const showLatency=event=>{
+    const rect=svg.getBoundingClientRect();
+    if(!rect.width) return;
+    const svgX=(event.clientX-rect.left)/rect.width*width;
+    const at=start+Math.max(0,Math.min(1,(svgX-left)/(right-left)))*(end-start);
+    const sample=nearestSample(samples,at);
+    if(!sample) return;
+    const xx=x(sample.at);
+    guide.setAttribute("x1",xx);guide.setAttribute("x2",xx);guide.setAttribute("opacity",1);
+    const state=healthState(sample);
+    dot.setAttribute("cx",xx);
+    dot.setAttribute("cy",y(sample.latency_ms||0));
+    dot.setAttribute("fill",latencyColor(state));
+    dot.setAttribute("opacity",1);
+    showTip([
+      make("strong","",new Date(sample.at).toLocaleString()),
+      tipRow("Ping","tip-"+state,sample.latency_ms,"ms"),
+      make("small","",healthLabel(sample))
+    ],event);
+  };
+  svg.addEventListener("pointermove",event=>{if(!latencyPinned && event.pointerType!=="touch") showLatency(event);});
+  svg.addEventListener("click",event=>{latencyPinned=true;showLatency(event);});
+  svg.addEventListener("pointerleave",()=>{if(!latencyPinned) hideLatencyTip();});
+  svg.addEventListener("pointerdown",()=>{latencyPinned=false;});
+  body.append(yAxis,svg);
+  mount.append(body);
 }
 function renderServers(entries, pingFinished=false) {
   const mount=$("#server-list");mount.replaceChildren();
@@ -630,6 +814,8 @@ function renderServers(entries, pingFinished=false) {
     const led=make("span",`heartbeat ${state}`);
     const copy=make("span","server-row-copy");
     copy.append(make("strong","",server.name),make("small","",server.url));
+    if(server.providers?.length) copy.append(make("small","",`Providers: ${server.providers.join(", ")}`));
+    if(server.models?.length) copy.append(make("small","",`Models: ${server.models.join(", ")}`));
     const right=make("span","server-row-right");
     right.append(make("strong","",state==="unknown"?"—":`${fmt(current.latency_ms)} ms`),
       make("small",state,healthLabel(current)));
@@ -645,9 +831,25 @@ function renderServers(entries, pingFinished=false) {
   });
   renderLatency(entries.find(s=>s.url===selectedServer));
 }
+function serverSpinner(label="Loading endpoints…") {
+  const wrap=make("div","server-loading");
+  wrap.setAttribute("role","status");
+  const svg=svgElement("svg",{viewBox:"0 0 24 24",width:"20",height:"20","aria-hidden":"true"});
+  svg.append(svgElement("circle",{cx:12,cy:12,r:9,fill:"none",stroke:"var(--line)","stroke-width":2.5}));
+  // ~1/4 arc of the 2π·9≈56.5 circumference in the accent colour.
+  svg.append(svgElement("circle",{cx:12,cy:12,r:9,fill:"none",stroke:"var(--accent)","stroke-width":2.5,
+    "stroke-linecap":"round","stroke-dasharray":"16 41","stroke-dashoffset":"-7"}));
+  wrap.append(svg,make("span","",label));
+  return wrap;
+}
 async function loadServers(check=false) {
   if(check && checkingServers) return;
   const button=$("#probe-refresh");
+  const list=$("#server-list");
+  // First paint of the list can take seconds while offline endpoints hit their
+  // probe timeout; show a spinner instead of an empty panel. Never clobber an
+  // existing list, the "nothing monitored" note, or an error message.
+  if(!list.querySelector(".server-row,.monitor-empty")) list.replaceChildren(serverSpinner(check?"Checking endpoints…":"Loading endpoints…"));
   if(check){
     checkingServers=true;button.disabled=true;
     $("#server-list").querySelectorAll(".server-row").forEach(row=>row.classList.add("pinging"));
@@ -691,7 +893,26 @@ function appearance() {
     picker.append(button);
   });
 }
+function ensureChartControls() {
+  // A running production server may still have the previous template cached.
+  const legend=$(".chart-legend");
+  if(legend && !legend.querySelector("[data-series]")){
+    legend.replaceChildren();
+    [["input","legend-accent","Input tokens"],["output","legend-output","Output tokens"],
+      ["cache","legend-cache","Cache tokens"]].forEach(([key,cls,label])=>{
+      const button=make("button");
+      button.type="button"; button.dataset.series=key; button.setAttribute("aria-pressed","true");
+      button.append(make("i",cls),make("span","",label));
+      legend.append(button);
+    });
+  }
+  const axis=document.querySelectorAll(".latency-axis span");
+  ["latency-start","latency-middle","latency-end"].forEach((id,index)=>{
+    if(axis[index] && !axis[index].id) axis[index].id=id;
+  });
+}
 document.addEventListener("DOMContentLoaded",async()=>{
+  ensureChartControls();
   appearance();
   $("#theme-choice").addEventListener("change",event=>{
     document.documentElement.dataset.theme=event.target.value;
@@ -705,6 +926,43 @@ document.addEventListener("DOMContentLoaded",async()=>{
   document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>view(button.dataset.view)));
   $("#mobile-menu").addEventListener("click",toggleSidebar);
   $("#sidebar-backdrop").addEventListener("click",closeSidebar);
+  document.querySelectorAll("[data-series]").forEach(button=>button.addEventListener("click",()=>{
+    const key=button.dataset.series;
+    if(!toggleTrend(key)) return;
+    button.setAttribute("aria-pressed",String(trendVisible[key]));
+    $("#calendar-tooltip").classList.add("hidden");
+    if(stats) chart(stats.daily);
+  }));
+  document.addEventListener("click",event=>{
+    if(!event.target.closest("#hours-chart")){
+      $("#hours-chart").classList.remove("has-selection");
+      $("#hours-chart").querySelectorAll(".selected").forEach(item=>item.classList.remove("selected"));
+    }
+    if(!event.target.closest("#calendar, #calendar-tooltip, #trend-chart, #hours-chart, #latency-chart")){
+      mobileDay=null;
+      trendPinned=false;
+      latencyPinned=false;
+      $("#calendar-tooltip").classList.add("hidden");
+    }
+  });
+  let swipe=null;
+  document.addEventListener("touchstart",event=>{
+    if(!window.matchMedia("(max-width:760px)").matches || $("#app").classList.contains("hidden") ||
+       event.touches.length!==1) {swipe=null;return;}
+    const touch=event.touches[0], open=document.body.classList.contains("sidebar-open");
+    if((!open && touch.clientX<=30) || (open && event.target.closest("#sidebar-backdrop")))
+      swipe={x:touch.clientX,y:touch.clientY,open};
+    else swipe=null;
+  },{passive:true});
+  document.addEventListener("touchend",event=>{
+    if(!swipe || event.changedTouches.length!==1) return;
+    const touch=event.changedTouches[0], dx=touch.clientX-swipe.x, dy=touch.clientY-swipe.y;
+    if(Math.abs(dx)>60 && Math.abs(dx)>Math.abs(dy)*1.5){
+      if(!swipe.open && dx>0) toggleSidebar();
+      if(swipe.open && dx<0) closeSidebar();
+    }
+    swipe=null;
+  },{passive:true});
   $("#account-menu").addEventListener("click",event=>{event.stopPropagation();toggleAccountPanel();});
   $("#account-panel").addEventListener("click",event=>event.stopPropagation());
   document.addEventListener("click",closeAccountPanel);

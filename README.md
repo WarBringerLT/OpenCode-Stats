@@ -16,23 +16,33 @@ Visit **http://127.0.0.1:8787**. Create the owner username and a unique password
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
-This service binds to loopback by default. To open it to your trusted local network, start it with both environment variables set — the second is an explicit acknowledgement that the traffic is plain HTTP:
+### Private HTTPS on your network
+
+For remote browsers use HTTPS, not the plain HTTP LAN mode. Install the updated requirements, then generate a private CA and server certificate once. Replace the IP if your server's address is different:
 
 ```powershell
+$python = ".\.venv\Scripts\python"
+& $python -m pip install -r requirements.txt
+& $python scripts/create_tls.py --ip 192.168.0.102
 $env:OPENCODE_STATS_HOST = "0.0.0.0"
-$env:OPENCODE_STATS_EXPOSE_LAN = "1"
-python run.py
+$env:OPENCODE_STATS_TLS_CERT = "$PWD\.tls\server.crt"
+$env:OPENCODE_STATS_TLS_KEY = "$PWD\.tls\server.key"
+& $python run.py
 ```
 
-Other machines then reach it at `http://<this-machine-ip>:8787` (allow Python through the Windows Firewall if prompted). **Initial owner setup stays local-only**: create the owner on the host machine at `http://127.0.0.1:8787` before or after exposing it. On the network this is plain HTTP — the per-session encryption below protects against passive eavesdroppers and traffic loggers but is not a TLS substitute and does not stop an active man-in-the-middle, so for untrusted networks put it behind a correctly configured HTTPS reverse proxy instead. The dashboard does **not** encrypt or copy OpenCode's source database. After login, all API traffic is sealed in per-session AES-256-GCM envelopes derived from a fresh ECDH key exchange that is regenerated on every login; this protects against passive eavesdroppers and traffic loggers but is **not** a substitute for TLS and does not stop an active man-in-the-middle (see [security limitations](docs/architecture.md#security-boundary)). Back up both `data/stats.sqlite3` and `data/secret.key` securely: losing the key makes app settings unreadable. Do not commit either. A stolen password verifier can impersonate the owner: see [security limitations](docs/architecture.md#security-boundary).
+Transfer **only `.tls/ca.crt`** to each device through a trusted channel and install it as a trusted CA in the device's settings; verify the certificate fingerprint through a separate trusted channel first. Android versions and Firefox settings differ: Firefox may need its own certificate trust configuration. Browser warning bypass alone may not enable Web Crypto. Then visit **https://192.168.0.102:8787**. The IP in the URL must match the certificate; reserve the address on your router. Initial owner setup remains local-only: use `https://127.0.0.1:8787` on the host after trusting the same CA there, or complete setup on loopback HTTP before starting HTTPS.
+
+The `.tls` directory holds **private keys**, including the CA key. Never share, serve, or commit them. On Windows the generator removes inherited permissions and grants access to the generating account and SYSTEM; existing explicit permissions, administrators, owner rights and a compromised host may also allow access. Verify permissions and back them up securely. Trusting this CA allows it to issue certificates for other sites too; remove its trust on each device if compromised. The server certificate expires after 825 days; this generator does not yet renew it while preserving the CA, so regeneration requires devices to trust a new CA. It refuses to overwrite an existing directory.
+
+The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPENCODE_STATS_EXPOSE_LAN=1` but is unsafe and remote browsers may not offer Web Crypto on it. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely; losing the key makes app settings unreadable. A stolen password verifier can impersonate the owner. See [security limitations](docs/architecture.md#security-boundary).
 
 ## Explore
 
-- **Overview**: daily token trend, last 365 days of sessions, busiest hours (UTC), leading projects.
-- **Activity calendar**: hover for messages and token totals; select a day for its session preview.
+- **Overview**: daily token trend with toggleable series and an automatically scaled axis, last 365 days of sessions, busiest hours (UTC), leading projects. Select a point on the trend for its token totals.
+- **Activity calendar**: hover for messages and token totals; select a day for its session preview. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
-- **Models & tokens**: recorded token counters, model grouping, estimated user text volume.
-- **LLM servers**: compact status view with a heartbeat on each ping, automatic checks every five minutes, manual checks and encrypted 24-hour response-time history.
+- **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
+- **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
 - **Configuration**: source database path, monitored servers, appearance, and the auto-refresh interval (15–120 seconds). The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.

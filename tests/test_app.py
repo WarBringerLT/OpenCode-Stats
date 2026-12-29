@@ -96,6 +96,10 @@ class DashboardTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name)
+        self.provider_config = self.folder / "opencode.json"
+        config_patch = patch("app.opencode_config_path", return_value=self.provider_config)
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
         self.source = self.folder / "synthetic.db"
         now = int(datetime.now(timezone.utc).timestamp() * 1000)
         with closing(sqlite3.connect(self.source)) as db, db:
@@ -170,6 +174,90 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(day["messages"], {"assistant": 1, "user": 1})
         with closing(sqlite3.connect(self.source)) as db:
             self.assertEqual(db.execute("SELECT tokens_input FROM session_v2").fetchone()[0], 123)
+
+    def test_imported_catalog_survives_config_removal_and_restart(self):
+        self.provider_config.write_text(json.dumps({"providers": {
+            "test": {"name": "Private inference", "settings": {
+                "baseURL": "http://127.0.0.1:11434/v1", "apiKey": "never-store-this-secret"},
+                "models": {"small": {"name": "Friendly model"}}},
+            "cloud": {"settings": {"baseURL": "https://example.com/v1", "apiKey": "also-secret"},
+                      "models": {"large": {"name": "Remote model"}}},
+        }}), encoding="utf-8")
+        session = self.setup()[0]
+        self.assertEqual(session.put("/api/config", {"database": str(self.source), "servers": []})[0], 200)
+        status, stats = session.get("/api/stats")
+        self.assertEqual(status, 200)
+        self.assertEqual(stats["models"][0]["label"], "Friendly model")
+        self.assertEqual({entry["key"] for entry in stats["catalog"]}, {"test/small", "cloud/large"})
+        servers = session.get("/api/servers")[1]
+        self.assertEqual(len(servers), 1)
+        self.assertEqual(servers[0]["url"], "http://127.0.0.1:11434")
+        self.assertEqual(servers[0]["providers"], ["Private inference"])
+        self.assertEqual(servers[0]["models"], ["Friendly model"])
+        self.assertNotIn("apiKey", json.dumps(stats) + json.dumps(servers))
+        first_hash = session.get("/api/stats/fingerprint")[1]["hash"]
+        updated = json.loads(self.provider_config.read_text(encoding="utf-8"))
+        updated["providers"]["test"]["models"]["small"]["name"] = "Updated label"
+        self.provider_config.write_text(json.dumps(updated), encoding="utf-8")
+        self.assertNotEqual(session.get("/api/stats/fingerprint")[1]["hash"], first_hash)
+        self.assertEqual(session.get("/api/stats")[1]["models"][0]["label"], "Updated label")
+        updated["providers"]["test"]["models"]["small"]["name"] = "Friendly model"
+        self.provider_config.write_text(json.dumps(updated), encoding="utf-8")
+        session.get("/api/stats")
+        raw = (self.folder / "app" / "stats.sqlite3").read_bytes()
+        self.assertNotIn(b"never-store-this-secret", raw)
+        self.assertNotIn(b"Friendly model", raw)
+        self.provider_config.unlink()
+        restarted = create_app(self.folder / "app", enable_monitor=False)
+        restarted.testing = True
+        self.client = restarted.test_client()
+        resumed = self.login()
+        self.assertEqual(resumed.get("/api/stats")[1]["models"][0]["label"], "Friendly model")
+        self.assertEqual(resumed.get("/api/servers")[1][0]["models"], ["Friendly model"])
+        self.assertEqual(resumed.put("/api/config", {"database": str(self.source),
+                                                   "servers": servers[:1]})[0], 200)
+        self.assertEqual(resumed.get("/api/stats")[1]["models"][0]["label"], "Friendly model")
+
+    def test_import_rejects_unsafe_urls_and_keeps_last_good_catalog(self):
+        session = self.setup()[0]
+        self.assertEqual(session.put("/api/config", {"database": str(self.source), "servers": []})[0], 200)
+        self.provider_config.write_text(json.dumps({"provider": {
+            "test": {"options": {"baseURL": "http://localhost:9000/v1"},
+                     "models": {"small": {"name": "First label"}}},
+            "credentials": {"options": {"baseURL": "http://user:pass@127.0.0.1:1234/v1"}},
+            "path": {"options": {"baseURL": "http://127.0.0.1:1234/private"}},
+            "malformed": {"options": {"baseURL": "http://[broken/v1"}},
+        }}), encoding="utf-8")
+        self.assertEqual(session.get("/api/servers")[1][0]["url"], "http://localhost:9000")
+        self.assertEqual(len(session.get("/api/servers")[1]), 1)
+        self.provider_config.write_text("{broken", encoding="utf-8")
+        self.assertEqual(session.get("/api/stats")[1]["models"][0]["label"], "First label")
+        self.assertEqual(len(session.get("/api/servers")[1]), 1)
+
+    def test_all_model_usage_rows_remain_after_config_removal(self):
+        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        with closing(sqlite3.connect(self.source)) as db, db:
+            for i in range(15):
+                db.execute("INSERT INTO session_message VALUES (?,?,?)",
+                           ("assistant", json.dumps({"model": {"providerID": "test", "modelID": f"m{i}"},
+                                                     "tokens": {"input": i + 1}}), now))
+            db.execute("INSERT INTO session_message VALUES (?,?,?)",
+                       ("assistant", '{"tokens":{"input":1}}', now))
+        result = read_stats(str(self.source))
+        self.assertEqual(len(result["models"]), 17)
+        self.assertIn("Unattributed", {model["name"] for model in result["models"]})
+
+    def test_nested_model_id_and_legacy_model_id_are_both_counted(self):
+        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("INSERT INTO session_message VALUES (?,?,?)",
+                       ("assistant", '{"model":{"providerID":"test","id":"small"},'
+                        '"tokens":{"input":20,"output":5}}', now))
+        result = read_stats(str(self.source))
+        self.assertEqual(len(result["models"]), 1)
+        self.assertEqual(result["models"][0]["name"], "test/small")
+        self.assertEqual(result["models"][0]["messages"], 2)
+        self.assertEqual(result["models"][0]["input"], 143)
 
     def test_setup_login_replay_and_isolated_tokens(self):
         self.assertEqual(self.client.get("/api/stats").status_code, 401)
@@ -316,8 +404,16 @@ class DashboardTests(unittest.TestCase):
         status, first = session.get("/api/stats/fingerprint")
         self.assertEqual(status, 200, first)
         self.assertRegex(first["hash"], r"^[0-9a-f]{64}$")
+        # checked_at: UTC epoch milliseconds, stamped on every successful read.
+        checked_at = first["checked_at"]
+        self.assertIsInstance(checked_at, int)
+        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        self.assertLessEqual(abs(now_ms - checked_at), 10_000)
         status, again = session.get("/api/stats/fingerprint")
         self.assertEqual(again["hash"], first["hash"])
+        # A stat-cache hit still counts as a successful read and re-stamps.
+        self.assertIsInstance(again["checked_at"], int)
+        self.assertGreaterEqual(again["checked_at"], checked_at)
         now = int(datetime.now(timezone.utc).timestamp() * 1000)
         with closing(sqlite3.connect(self.source)) as db, db:
             db.execute("INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?)",
