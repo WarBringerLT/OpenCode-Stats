@@ -62,14 +62,19 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
   `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`;
   verify frontend with `node --check static/js/site.js` and
   `node tests/test_charts.js`. Run `git diff --check`.
-- Commit and push only the feature branch, then open/update its PR. Wait for
-  hosted checks and the user's **manual merge**; never merge or publish an
-  unmerged change.
-- After a passing merge to `master`, CI creates a release. The published tag is
-  the version source; each release advances the base-10 odometer from baseline
-  `1.2.0` (`1.2.9` → `1.3.0`, `1.9.9` → `2.0.0`). Do not bump source `VERSION`
-  manually. If Actions cannot publish, `Build-Release.bat` is the clean,
-  up-to-date `master` fallback; check existing releases/tags to avoid duplicates.
+- Commit and push only the feature branch, then open/update its PR. For an
+  in-repository PR authored by `WarBringerLT` against `master`, the workflow
+  merges it only after the required test job passes and the PR head still
+  matches the tested commit. Other PRs remain manual. Do not merge or publish
+  unmerged work by hand.
+- The owner auto-merge job uses `GITHUB_TOKEN`, so it explicitly dispatches the
+  release workflow after merging; token-created pushes do not trigger another
+  workflow run. On a normal user merge, the `master` push workflow publishes
+  after checks pass. The published tag is the version source; releases advance
+  the base-10 odometer from baseline `1.2.0` (`1.2.9` → `1.3.0`,
+  `1.9.9` → `2.0.0`). Do not bump source `VERSION` manually. If Actions cannot
+  publish, `Build-Release.bat` is the clean, up-to-date `master` fallback;
+  check existing releases/tags to avoid duplicates.
 - Update `PROGRESS.md` at meaningful boundaries using the canonical template
   structure. It is a concise active-task checkpoint/roadmap, not a diary; close
   completed work and leave no misleading next step.
