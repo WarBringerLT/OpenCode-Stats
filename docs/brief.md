@@ -1,19 +1,34 @@
 # Product brief
 
-## Original request, summarized
+## Product
 
-Build an `OpenCode Stats` project under `E:\HomeVault AI\Projects\` as a Python/Waitress website with conventional templates, scripts and static assets. Extract most useful information automatically from the live OpenCode SQLite database; provide an elegant, premium dark dashboard, responsive layouts, collapsible navigation, three themes (dark, light, AMOLED), eight accent choices, token/message counts, 365-day session heatmap, peak usage, active projects, and configurable LLM server checks. Add protected first-run account setup and tab-specific login, encrypted app data, docs, AGENTS/PROGRESS tracking, safe git ignores, and a private GitHub repository.
+OpenCode Stats is a locally hosted Flask dashboard for aggregate OpenCode V2
+activity. It reads the selected SQLite database in read-only mode and presents
+session, project, model, token and activity summaries, plus optional checks for
+configured local/private model servers. The public GitHub repository distributes
+source and releases; it does not host dashboard data.
 
-## Acceptance and boundaries
+## Product and security boundaries
 
-- No fabricated usage numbers: all metrics come from the selected OpenCode database.
-- No prompts, chat contents, or credentials are shown or copied into app storage.
-- The source database is read-only and remains OpenCode-owned; the app's own configuration is separately encrypted.
-- All monitored endpoints are user-entered and local/private; checks are on demand, not a background scanner.
-- A new tab must authenticate again; refreshing the same tab also requires login (intentional fail-closed choice).
-- Default loopback-only deployment. The challenge-response scheme prevents replay of a captured login proof but is not a password-authenticated key exchange.
+- Metrics are derived from the selected database; never invent or hardcode user
+  statistics.
+- Prompt bodies, chat text, provider keys and arbitrary provider settings are
+  not copied into dashboard configuration or transmitted to GitHub.
+- The source database remains OpenCode-owned and read-only. Dashboard settings
+  are separately encrypted at rest; this is not source-database encryption.
+- Server checks are restricted to configured local/private endpoints. They do
+  not follow redirects or use credentials.
+- Authentication is per browser tab, fail-closed and protected by restrictive
+  same-origin policy. The cryptographic limits and TLS requirements are in
+  [the architecture guide](architecture.md#security-boundary).
+- Localhost is the default bind. Remote access requires the documented HTTPS
+  setup; plain HTTP on a LAN is not considered safe.
 
-## Roadmap, not yet implemented
+## Future scope
 
-- Per-model costs when real price data exists, richer monthly comparisons, additional schema adapters, an optional read-only session explorer, dedicated TLS deployment guidance and a standard PAKE/WebAuthn upgrade.
-- Alerting and longer-term health retention would require explicit opt-in, retention settings and threat-model review. Current 24-hour history is local and encrypted in app configuration.
+Possible future work includes richer time comparisons, additional verified
+schema adapters, an optional read-only session explorer, and per-model cost
+estimates when reliable price data is available. Alerting or longer-term
+monitoring retention would need explicit opt-in, retention controls and a
+privacy/threat-model review. These are ideas, not committed roadmap items;
+track active work and verified next steps in `PROGRESS.md`.

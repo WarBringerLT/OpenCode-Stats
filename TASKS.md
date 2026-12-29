@@ -1,9 +1,11 @@
-# TASKS — Dashboard upgrade (requested 2026-12-28)
+# TASKS — Historical dashboard upgrade (2026-12-28)
 
-Full checklist of every change requested in the upgrade prompt, with acceptance criteria.
-Owners: **UI** = frontend subagent (templates/index.html, static/css/*, static/js/site.js) · **SRV** = lead (app.py, analytics.py, tests, docs).
+This is the completed checklist for the original dashboard-upgrade effort, kept
+for historical traceability. It is **not** the current roadmap or agent
+workflow. See `AGENTS.md` for contribution/release rules and `PROGRESS.md` for
+the active task checkpoint and verified next step.
 
-Status: **all items complete and verified** — see PROGRESS.md for the verification evidence log.
+The UI/SRV owner labels below describe that historical effort only.
 
 ## 1. General quality pass
 - [x] Site feels less clunky / more user-friendly: smooth interactions, consistent tooltips, no native browser tooltips on custom charts, works at mobile widths. (Umbrella item — delivered via items 2–11.)

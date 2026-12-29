@@ -1,17 +1,77 @@
-# OpenCode Stats — project instructions
+# OpenCode Stats — agent guide
 
-This is a locally hosted Flask + Waitress dashboard for reading OpenCode V2's SQLite database. The source repository is public; runtime data and credentials remain local.
+OpenCode Stats is a locally hosted Flask dashboard for aggregate OpenCode V2
+SQLite data. The **source repository is public**; user databases, settings,
+credentials and TLS keys stay local. Read `PROGRESS.md` and
+`docs/architecture.md` before substantial work. Use `docs/agent-workflow.md` for
+the repository map, codebase-memory workflow, verification and PR/release steps.
 
-- Read `PROGRESS.md` and `docs/architecture.md` before substantial work. Keep the template's structure; update only at meaningful milestones.
-- Never commit `data/`, OpenCode databases, copied message text, credentials, keys, logs, screenshots of confidential data, or `.env` files. Check `git status` and staged diff before each push.
-- Open OpenCode's source database read-only (`mode=ro`); never migrate, vacuum, attach/write, or modify it. Schema is versioned externally: check tables/columns before relying on them, and display a helpful error on incompatible versions.
-- App settings live in an encrypted SQLite payload; `data/secret.key` is the local encryption secret and must never be published. Do not present this as encryption of OpenCode's *source* database. Back up the key separately and protect the whole host.
-- Health history is part of that encrypted payload; preserve and prune it on config changes. Stop the service before owner recovery, preserve settings in the recovery transaction, and keep `data/recovery-code.txt` secret and git-ignored.
-- Keep authentication fail-closed: one-time challenges, browser-tab-only in-memory bearer tokens, login rate limits, no cookies or persisted auth tokens, no third-party scripts/fonts, safe DOM text insertion, restrictive CSP, localhost default. Local storage is limited to non-sensitive appearance and dismissed-UI preferences. Do not weaken this for convenience.
-- `/api/*` requires authentication except setup/status/challenge/login. Server probes accept only user-configured local/private IP endpoints; never follow redirects or include credentials.
-- Add focused tests for security and extraction changes. Document any privacy/security limitations plainly; don't claim this design is PAKE or safe on plain HTTP across a network.
-- Keep UI usable at narrow widths and maintain dark, AMOLED, and light schemes. Never hardcode stats copied from a user's database.
-- For every code change, start a fresh feature branch from `master`; never commit feature work directly to `master`. Run the full tests, compile checks and JavaScript checks, commit, push the branch and open a PR. Do not merge it: wait for the user to merge manually.
-- The GitHub Actions workflow validates PRs and publishes a release only after the merged change reaches `master` and release checks pass. Versions use the decimal odometer from baseline `1.2.0` (`1.2.9` → `1.3.0`, `1.9.9` → `2.0.0`). Do not create a release for an unmerged PR. If Actions cannot publish, `Build-Release.bat` is the fallback and must run from a clean, up-to-date `master`.
+## Non-negotiable boundaries
 
-Run: `python -m venv .venv`, install `requirements.txt`, then `python run.py`. Tests: `python -m unittest discover -s tests -v`.
+- Never stage or publish `data/`, `.tls/`, OpenCode databases, message text,
+  credentials, keys, logs, recovery codes or `.env` files. Audit status and the
+  staged diff before every commit/push.
+- Open OpenCode's source SQLite database read-only (`mode=ro`); never migrate,
+  vacuum, attach/write or modify it. Validate tables/columns before adapting to
+  schema changes and return a useful error when unsupported.
+- App configuration and monitor history live in the separately encrypted
+  payload. Preserve history on settings changes. Stop the service before owner
+  recovery and preserve settings in the recovery transaction.
+- Keep auth fail-closed: one-time challenges, memory-only per-tab bearer/session
+  keys, rate limits, no cookies or persisted auth tokens, restrictive CSP, safe
+  text insertion and no third-party scripts/fonts. Local storage is only for
+  non-sensitive appearance and dismissed-UI preferences.
+- Probes remain limited to configured local/private endpoints; never follow
+  redirects or send credentials. Keep localhost as default. Do not describe
+  challenge-response as PAKE or HTTP as safe for untrusted LAN access.
+- Keep dark, AMOLED and light themes responsive. Never hardcode user stats.
+
+## Repo map
+
+- `app.py` — Flask routes, auth/session crypto, encrypted settings, stats API,
+  local endpoint monitor and GitHub release/update endpoints.
+- `analytics.py` — read-only OpenCode SQLite extraction and schema checks.
+- `recovery.py`; `scripts/reset_owner.py` — recovery cryptography and local
+  owner reset; service must be stopped before reset.
+- `run.py` — Waitress loopback default; optional Hypercorn TLS via environment.
+- `templates/index.html`; `static/js/site.js`; `static/css/` — single-page UI,
+  encrypted API client and theme/component styles.
+- `scripts/check_source.py`, `scripts/create_tls.py`, `scripts/next_version.py`,
+  `scripts/release.py`, `scripts/apply_update.py` — compatibility, TLS,
+  versioning, package creation and staged update/restart.
+- `tests/` — synthetic SQLite/API/security/release tests; never add real user
+  database content.
+- `.github/workflows/ci-release.yml` — PR checks and post-merge release job.
+- `README.md` is the user guide; `docs/architecture.md` is the technical
+  contract; `docs/brief.md` is product scope; `TASKS.md` is historical only.
+
+## Default agent workflow
+
+- **Use codebase-memory first for structural questions.** Check index status,
+  then use graph search/trace/architecture for symbols, callers and routes.
+  Refresh a stale index with full repository indexing. Follow the result with
+  source reads/grep for exact behavior, especially flagged or partially parsed
+  files. Treat the graph as a navigation aid, never proof. If the MCP tool is
+  unavailable, continue with targeted `grep`/`read`.
+- Before coding, inspect the active branch, working tree, `PROGRESS.md` and
+  relevant contracts. Preserve all user work. New tasks start on a fresh branch
+  from current `origin/master`; a continuation may stay on its still-open PR
+  branch.
+- Make the smallest coherent change and focused tests. Verify Python with
+  `python -m unittest discover -s tests -v` and
+  `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`;
+  verify frontend with `node --check static/js/site.js` and
+  `node tests/test_charts.js`. Run `git diff --check`.
+- Commit and push only the feature branch, then open/update its PR. Wait for
+  hosted checks and the user's **manual merge**; never merge or publish an
+  unmerged change.
+- After a passing merge to `master`, CI creates a release. The published tag is
+  the version source; each release advances the base-10 odometer from baseline
+  `1.2.0` (`1.2.9` → `1.3.0`, `1.9.9` → `2.0.0`). Do not bump source `VERSION`
+  manually. If Actions cannot publish, `Build-Release.bat` is the clean,
+  up-to-date `master` fallback; check existing releases/tags to avoid duplicates.
+- Update `PROGRESS.md` at meaningful boundaries using the canonical template
+  structure. It is a concise active-task checkpoint/roadmap, not a diary; close
+  completed work and leave no misleading next step.
+
+Run locally: create `.venv`, install `requirements.txt`, then `python run.py`.
