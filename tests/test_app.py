@@ -238,6 +238,53 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(session.get("/api/stats")[1]["models"][0]["label"], "First label")
         self.assertEqual(len(session.get("/api/servers")[1]), 1)
 
+    def test_llama_server_crud_actions_are_authenticated_and_persisted(self):
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "start", side_effect=lambda item: {
+                **item, "status": "starting", "pid": 99, "logs": [], "error": ""}) as start, \
+             patch.object(controller, "restart", side_effect=lambda item: {
+                **item, "status": "starting", "pid": 100, "logs": [], "error": ""}) as restart, \
+             patch.object(controller, "stop", side_effect=lambda item: {
+                **item, "status": "stopped", "pid": None, "logs": [], "error": ""}) as stop:
+            payload = {
+                "name": "Test llama", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/model-gguf", "host": "127.0.0.1",
+                "args": {"port": 9001, "ctx-size": 65536},
+                "env": {"LLAMA_CACHE": "C:/private/model-cache"},
+                "enabled": True, "desired_running": True,
+            }
+            status, created = session.post("/api/llm-servers", payload)
+            self.assertEqual(status, 201)
+            server = created["server"]
+            self.assertEqual(server["status"], "starting")
+            self.assertEqual(start.call_count, 1)
+            saved = session.get("/api/llm-servers")[1]["servers"][0]
+            self.assertEqual(saved["name"], "Test llama")
+            self.assertEqual(saved["env"]["LLAMA_CACHE"], "C:/private/model-cache")
+            encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()
+            self.assertNotIn(b"C:/private/model-cache", encrypted)
+
+            status, invalid = session.post("/api/llm-servers", {**payload, "args": {"port": 70000}})
+            self.assertEqual(status, 400)
+            self.assertIn("Port", invalid["error"])
+
+            updated = {**payload, "name": "Updated llama", "args": {"port": 9002, "ctx-size": 32768}}
+            status, body = session.put(f"/api/llm-servers/{server['id']}", updated)
+            self.assertEqual(status, 200)
+            self.assertEqual(body["server"]["args"]["port"], 9002)
+            self.assertEqual(restart.call_count, 1)
+
+            status, body = session.post(f"/api/llm-servers/{server['id']}/disable", {})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["server"]["status"], "disabled")
+            self.assertEqual(stop.call_count, 1)
+            self.assertFalse(session.get("/api/llm-servers")[1]["servers"][0]["enabled"])
+
+            self.assertEqual(session.request("DELETE", f"/api/llm-servers/{server['id']}")[0], 200)
+            self.assertEqual(session.get("/api/llm-servers")[1]["servers"], [])
+        self.assertEqual(self.client.get("/api/llm-servers").status_code, 401)
+
     def test_all_model_usage_rows_remain_after_config_removal(self):
         now = int(datetime.now(timezone.utc).timestamp() * 1000)
         with closing(sqlite3.connect(self.source)) as db, db:
