@@ -1435,11 +1435,28 @@ function latencyPlot(samples) {
   });
 }
 function latencyScale(samples) {
-  const maximum=Math.max(100,...samples.map(sample=>sample.status!==null && Number.isFinite(sample.latency_ms) ? sample.latency_ms : 0));
-  const ceiling=Math.min(5000,maximum*1.15);
+  const values=samples.filter(sample=>sample.status!==null && Number.isFinite(sample.latency_ms) &&
+    sample.latency_ms>=0).map(sample=>sample.latency_ms).sort((a,b)=>a-b);
+  if(!values.length) return {
+    ticks:[0,10,100].map(value=>({value,label:`${value}ms`})),
+    position:(ms)=>Math.log1p(Math.max(0,ms||0))/Math.log1p(100)
+  };
+  const average=values.reduce((sum,value)=>sum+value,0)/values.length;
+  const low=values[Math.floor((values.length-1)*.1)];
+  const high=values[Math.ceil((values.length-1)*.9)];
+  const spread=Math.max(5,average*.12,average-low,high-average);
   return {
-    ticks:[0,10,100,1000,5000].filter(value=>value<=ceiling),
-    position:(ms)=>Math.log1p(Math.min(ceiling,Math.max(0,ms||0)))/Math.log1p(ceiling)
+    ticks:[
+      {value:Math.max(0,average-spread),label:`${Math.round(Math.max(0,average-spread))}ms`},
+      {value:average,label:`AVG ${Math.round(average)}ms`,average:true},
+      {value:average+spread,label:`${Math.round(average+spread)}ms`}
+    ].filter((tick,index)=>index!==0 || tick.value!==average),
+    // Center the measured average; softly compress distant outliers without
+    // changing their actual value in the hover tooltip.
+    position:(ms)=>{
+      const deviation=Math.max(0,ms||0)-average;
+      return .5+.5*deviation/(Math.abs(deviation)+spread);
+    }
   };
 }
 function nearestSample(samples, at) {
@@ -1487,11 +1504,11 @@ function renderLatency(server) {
   const yAxis=make("div","latency-y-axis");
   yAxis.setAttribute("aria-hidden","true");
   const svg=svgElement("svg",{viewBox:`0 0 ${width} ${height}`,preserveAspectRatio:"none",role:"img",
-    "aria-label":`${server.name}: ${samples.length} health checks and latency in milliseconds in the last 24 hours`});
-  for(const value of scale.ticks){
-    const yy=y(value);
+    "aria-label":`${server.name}: ${samples.length} health checks and latency in milliseconds in the last 24 hours; average centered, outliers compressed`});
+  for(const tick of scale.ticks){
+    const yy=y(tick.value);
     svg.append(svgElement("line",{x1:left,x2:right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 6"}));
-    const label=make("span","",`${value}ms`);
+    const label=make("span",tick.average?"latency-average":"",tick.label);
     label.style.top=(yy/height*100)+"%";
     yAxis.append(label);
   }
