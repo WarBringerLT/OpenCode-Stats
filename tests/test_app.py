@@ -520,6 +520,36 @@ class DashboardTests(unittest.TestCase):
         self.assertIn("/static/js/site.js?v=", body)
         self.assertIn("/static/css/site.css?v=", body)
 
+    def test_mobile_install_metadata_and_icons(self):
+        page = self.client.get("/")
+        html = page.get_data(as_text=True)
+        self.assertEqual(page.headers["Cache-Control"], "no-store")
+        self.assertIn('rel="manifest" href="/static/manifest.webmanifest"', html)
+        self.assertIn('rel="apple-touch-icon" href="/static/icons/icon-180.png"', html)
+        self.assertIn('name="theme-color" content="#131918"', html)
+        response = self.client.get("/static/manifest.webmanifest")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/manifest+json")
+        manifest = json.loads(response.get_data())
+        response.close()
+        self.assertEqual(manifest["start_url"], "/")
+        self.assertEqual(manifest["scope"], "/")
+        self.assertEqual(manifest["display"], "standalone")
+        for icon in manifest["icons"]:
+            result = self.client.get(icon["src"])
+            try:
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.mimetype, "image/png")
+                self.assertEqual(result.data[:8], b"\x89PNG\r\n\x1a\n")
+                size = int(icon["sizes"].split("x")[0])
+                self.assertEqual(int.from_bytes(result.data[16:20], "big"), size)
+                self.assertEqual(int.from_bytes(result.data[20:24], "big"), size)
+            finally:
+                result.close()
+        apple_icon = self.client.get("/static/icons/icon-180.png")
+        self.assertEqual(apple_icon.status_code, 200)
+        apple_icon.close()
+
     def test_settings_encrypted_and_unsafe_probes_refused(self):
         session = self.setup()[0]
         payload = {"database": str(self.source),
