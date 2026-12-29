@@ -50,9 +50,11 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 5. Back up `data/stats.sqlite3` and its matching `data/secret.key` securely.
 
 The dashboard uses no third-party scripts, fonts or analytics. Login credentials
-are not stored in browser storage; the authenticated session exists only in the
-current tab and ends when the tab is closed, the owner signs out, or the session
-expires.
+are never stored in browser storage. The authenticated session is kept in the
+current tab only, so a reload — or a server restart or update — continues without
+signing in again; it ends when the tab is closed, the owner signs out, or the
+session expires after 30 minutes of inactivity. See the architecture guide for
+how sessions are encrypted at rest and the security tradeoff this involves.
 
 ## Releases and in-app updates
 
@@ -115,7 +117,7 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
 - **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
-- **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Both sign out every open tab. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
+- **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Open tabs stay signed in across a restart and reload automatically into the new build. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 - **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.

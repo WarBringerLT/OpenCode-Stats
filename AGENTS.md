@@ -17,10 +17,14 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
 - App configuration and monitor history live in the separately encrypted
   payload. Preserve history on settings changes. Stop the service before owner
   recovery and preserve settings in the recovery transaction.
-- Keep auth fail-closed: one-time challenges, memory-only per-tab bearer/session
-  keys, rate limits, no cookies or persisted auth tokens, restrictive CSP, safe
-  text insertion and no third-party scripts/fonts. Local storage is only for
-  non-sensitive appearance and dismissed-UI preferences.
+- Keep auth fail-closed: one-time challenges, rate limits, no cookies, restrictive
+  CSP, safe text insertion and no third-party scripts/fonts. Per-tab bearer/session
+  keys live in the tab's JS heap and its sessionStorage (cleared on tab close,
+  sign-out and session expiry) and the server stores each session key encrypted at
+  rest, so restarts do not sign open tabs out; never store the raw bearer token or
+  key in localStorage or send either to a third party. Local storage (localStorage)
+  is only for non-sensitive appearance and dismissed-UI preferences. See
+  docs/architecture.md "Session persistence" for the accepted tradeoff.
 - Probes remain limited to configured local/private endpoints; never follow
   redirects or send credentials. Keep localhost as default. Do not describe
   challenge-response as PAKE or HTTP as safe for untrusted LAN access.

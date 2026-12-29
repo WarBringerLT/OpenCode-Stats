@@ -48,6 +48,11 @@ SESSION_KDF_SALT = b"opencode-stats-salt-v1"
 SESSION_KDF_INFO = b"opencode-stats-session-v1:"
 # Endpoints that speak plaintext because no session key exists yet (or is being dropped).
 HANDSHAKE_PATHS = frozenset({"/api/status", "/api/challenge", "/api/login", "/api/setup"})
+# Session persistence: each derived session key is stored encrypted at rest (AES-256-GCM,
+# key derived from secret.key + the account verifier, like the config vault) so a service
+# restart or update does not sign open tabs out. Idle expiry is wall-clock so it survives
+# restarts; owner recovery/reset deletes the account and every persisted session.
+SESSION_SAVE_INTERVAL = 60
 
 
 def b64(data: bytes) -> str:
@@ -236,8 +241,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         raise RuntimeError("Invalid app encryption secret. Restore the original secret.key.")
     lock = threading.RLock()
     challenges: dict[str, tuple[float, str, str, str]] = {}
-    # token -> {"expiry": monotonic seconds, "key": 32-byte AES-256-GCM session key}
-    sessions: dict[str, dict] = {}
+    # token HMAC -> {"expiry": wall-clock seconds, "key": 32-byte AES-256-GCM
+    # session key, "saved": expiry last written to the encrypted sessions table}
+    sessions: dict[bytes, dict] = {}
     attempts: dict[str, deque] = defaultdict(deque)
     update_progress_lock = threading.Lock()
     update_progress = {"stage": "idle", "downloaded": 0, "total": 0, "error": ""}
@@ -265,6 +271,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                      "id INTEGER PRIMARY KEY CHECK(id=1), nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS recovery ("
                      "id INTEGER PRIMARY KEY CHECK(id=1), code_hash BLOB NOT NULL, "
+                     "nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS sessions ("
+                     "token_hash BLOB PRIMARY KEY, expiry REAL NOT NULL, "
                      "nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)")
 
     def account():
@@ -398,11 +407,76 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         return key, {"x": b64(numbers.x.to_bytes(32, "big")),
                      "y": b64(numbers.y.to_bytes(32, "big"))}
 
+    def token_digest(token: str) -> bytes:
+        # Bearer tokens are never stored verbatim; only an HMAC keyed with the
+        # app secret, so a database leak alone reveals no usable credential.
+        return hmac.digest(secret, token.encode("utf-8"), "sha256")
+
+    def session_vault_key(verifier: bytes) -> bytes:
+        # Domain-separated from the config key: a session blob can never be
+        # replayed as config, and an account reset changes the key family.
+        return hmac.digest(secret, b"session:" + verifier, "sha256")
+
+    def save_session(token_hash: bytes, expiry: float, key: bytes) -> None:
+        with lock:
+            acc = account()
+            if acc is None:
+                return
+            nonce = secrets.token_bytes(12)
+            ciphertext = AESGCM(session_vault_key(acc[3])).encrypt(nonce, key, token_hash)
+            with connect() as conn:
+                conn.execute(
+                    "INSERT INTO sessions(token_hash,expiry,nonce,ciphertext) VALUES(?,?,?,?) "
+                    "ON CONFLICT(token_hash) DO UPDATE SET expiry=excluded.expiry,"
+                    "nonce=excluded.nonce,ciphertext=excluded.ciphertext",
+                    (token_hash, expiry, nonce, ciphertext),
+                )
+
+    def delete_session(token_hash: bytes) -> None:
+        with lock:
+            with connect() as conn:
+                conn.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+
+    def load_persisted_sessions() -> None:
+        # Restore unexpired sessions after a restart. Rows that expired while
+        # the service was down, or that no longer decrypt under the current
+        # account (owner reset), are dropped — sessions fail closed.
+        with lock:
+            acc = account()
+            if acc is None:
+                return
+            vault = AESGCM(session_vault_key(acc[3]))
+            now = time.time()
+            with connect() as conn:
+                conn.execute("DELETE FROM sessions WHERE expiry<=?", (now,))
+                rows = conn.execute(
+                    "SELECT token_hash, expiry, nonce, ciphertext FROM sessions").fetchall()
+            live, dead = [], []
+            for row_hash, expiry, nonce, ciphertext in rows:
+                try:
+                    key = vault.decrypt(nonce, ciphertext, row_hash)
+                except Exception:
+                    dead.append(row_hash)
+                    continue
+                if len(key) == 32:
+                    live.append((row_hash, expiry, key))
+                else:
+                    dead.append(row_hash)
+            if dead:
+                with connect() as conn:
+                    conn.executemany("DELETE FROM sessions WHERE token_hash=?",
+                                     [(item,) for item in dead])
+            for row_hash, expiry, key in live:
+                sessions[row_hash] = {"expiry": expiry, "key": key, "saved": expiry}
+
     def aad() -> bytes:
         return f"{g.session_token}:{request.method}:{request.path}".encode("ascii")
 
-    def fail(message="Authentication failed.", status=401):
-        return jsonify({"error": message}), status
+    def fail(message="Authentication failed.", status=401, code=None):
+        body = {"error": message}
+        if code:
+            body["code"] = code
+        return jsonify(body), status
 
     @app.after_request
     def secure_headers(response):
@@ -440,14 +514,20 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         if request.path in HANDSHAKE_PATHS:
             return
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        now = time.monotonic()
+        token_hash = token_digest(token)
+        now = time.time()
         with lock:
             for expired in [key for key, entry in sessions.items() if entry["expiry"] < now]:
                 sessions.pop(expired, None)
-            session = sessions.get(token)
+            session = sessions.get(token_hash)
             if session is None:
-                return fail()
+                return fail("Session expired. Please sign in again.", 401, code="session_expired")
             session["expiry"] = now + SESSION_TTL
+            # Persist the renewed expiry at most once per interval; a restart
+            # then resumes within SESSION_SAVE_INTERVAL of true idle expiry.
+            if session["expiry"] - session.get("saved", 0.0) >= SESSION_SAVE_INTERVAL:
+                save_session(token_hash, session["expiry"], session["key"])
+                session["saved"] = session["expiry"]
         g.session_token = token
         g.session_key = session["key"]
         if request.method != "GET":
@@ -468,9 +548,24 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("Encrypted request body required.", 400)
             g.payload = payload
 
+    def asset_versions() -> dict:
+        # Content hashes appended to static URLs: after an update the browser
+        # always fetches the new build, so a reload never serves stale CSS/JS.
+        static_root = Path(__file__).resolve().parent / "static"
+        versions = {}
+        for rel in ("css/site.css", "css/update-settings.css", "css/monitor.css",
+                    "js/site.js", "favicon.svg"):
+            try:
+                versions[rel] = hashlib.sha256((static_root / rel).read_bytes()).hexdigest()[:12]
+            except OSError:
+                versions[rel] = app_version
+        return versions
+
+    assets = asset_versions()
+
     @app.get("/")
     def index():
-        return render_template("index.html")
+        return render_template("index.html", assets=assets, version=app_version)
 
     @app.get("/api/status")
     def status():
@@ -567,13 +662,19 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     conn.execute("INSERT INTO encrypted_config VALUES (1,?,?)", (nonce, ciphertext))
                     if pending is not None:
                         conn.execute("DELETE FROM recovery WHERE id=1")
+                    # A fresh account invalidates every previous session.
+                    conn.execute("DELETE FROM sessions")
+                    sessions.clear()
             except Exception:
                 return fail("Setup failed. Request a new challenge.", 400)
             if pending is not None:
                 (root / "recovery-code.txt").unlink(missing_ok=True)
             token = b64(secrets.token_bytes(32))
             key, enc_pub = start_session(token, client_public)
-            sessions[token] = {"expiry": time.monotonic() + SESSION_TTL, "key": key}
+            token_hash = token_digest(token)
+            expiry = time.time() + SESSION_TTL
+            sessions[token_hash] = {"expiry": expiry, "key": key, "saved": expiry}
+            save_session(token_hash, expiry, key)
         return jsonify({"token": token, "enc_pub": enc_pub})
 
     @app.post("/api/login")
@@ -590,14 +691,19 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return fail()
         token = b64(secrets.token_bytes(32))
         key, enc_pub = start_session(token, client_public)
+        token_hash = token_digest(token)
+        expiry = time.time() + SESSION_TTL
         with lock:
-            sessions[token] = {"expiry": time.monotonic() + SESSION_TTL, "key": key}
+            sessions[token_hash] = {"expiry": expiry, "key": key, "saved": expiry}
+            save_session(token_hash, expiry, key)
         return jsonify({"token": token, "enc_pub": enc_pub})
 
     @app.post("/api/logout")
     def logout():
+        token_hash = token_digest(request.headers["Authorization"].removeprefix("Bearer "))
         with lock:
-            sessions.pop(request.headers["Authorization"].removeprefix("Bearer "), None)
+            sessions.pop(token_hash, None)
+            delete_session(token_hash)
         return jsonify({"ok": True})
 
     @app.get("/api/updates")
@@ -868,7 +974,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             digest = hashlib.sha256()
             digest.update(db_fingerprint(current["database"]).encode("ascii"))
             digest.update(json.dumps(current.get("models", {}), sort_keys=True).encode())
-            return jsonify({"hash": digest.hexdigest(),
+            return jsonify({"hash": digest.hexdigest(), "version": app_version,
                             "checked_at": time.time_ns() // 1_000_000})
         except (OSError, ValueError) as exc:
             return jsonify({"error": f"Could not fingerprint OpenCode database: {exc}"}), 422
@@ -887,6 +993,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.post("/api/servers/check")
     def servers_check():
         return jsonify(check_servers())
+
+    load_persisted_sessions()
 
     if enable_monitor:
         threading.Thread(target=monitor_loop, daemon=True, name="opencode-stats-monitor").start()

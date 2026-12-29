@@ -1,5 +1,7 @@
 "use strict";
-// The bearer token exists only in this tab's JS heap: no cookies or storage.
+// The bearer token lives in this tab's JS heap; a copy is kept in this tab's
+// sessionStorage so reloads and server restarts continue the same session.
+// sessionStorage is per-tab, never sent to the server, and dies with the tab.
 let token = null;
 let setupMode = false;
 let recoveryMode = false;
@@ -31,9 +33,12 @@ let releaseInfo = null;
 let releaseCheckTimer = null;
 let toastTimer = null;
 // Per-login transport encryption: a fresh ECDH pair per login, derived AES-256-GCM
-// key held only in this tab's JS heap. Never written to cookies or storage.
+// key held in this tab's JS heap (plus this tab's sessionStorage, see below).
 let encPrivate = null;
 let sessionKey = null;
+let sessionKeyRaw = null;        // the same key as raw bytes, for sessionStorage
+let serverVersion = null;        // version the page was built against; a change means reload
+let sessionLostDialogOpen = false;
 const lastCheckTimes = new Map();
 const $ = (selector) => document.querySelector(selector);
 const text = (node, value) => { node.textContent = String(value); return node; };
@@ -57,7 +62,8 @@ function unbytes(value) {
 // Handshake endpoints (/api/status, /api/challenge, /api/login, /api/setup)
 // speak plaintext because no session key exists yet. Every other API call uses
 // AES-256-GCM envelopes with the key derived from a fresh ECDH exchange done
-// during login; the key lives only in this tab's heap and dies with the tab.
+// during login; the key lives in this tab (heap + per-tab sessionStorage) and
+// dies with the tab.
 // The derivation is done manually (deriveBits + HMAC) instead of WebCrypto's
 // ECDH deriveKey, which is broken in some builds; the output is byte-identical
 // to the server's HKDF-SHA256: PRK = HMAC(salt, shared), T(1) = HMAC(PRK, info||0x01).
@@ -82,7 +88,9 @@ async function sessionKeyFrom(serverPubRaw) {
   block.set(info);
   block[info.length] = 1;
   const okm = new Uint8Array(await crypto.subtle.sign("HMAC", prkKey, block));
-  return crypto.subtle.importKey("raw", okm.subarray(0, 32), "AES-GCM", false, ["encrypt", "decrypt"]);
+  const raw = okm.subarray(0, 32).slice();
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  return {key, raw};
 }
 // The server binds the envelope AAD to request.path, which excludes any query
 // string; the client mirrors that by hashing the path without "?…".
@@ -127,14 +135,30 @@ async function api(path, options = {}) {
     try { result = await openEnvelope(method, path, result); } catch { result = null; }
   }
   if (!response.ok) {
-    if (response.status === 401 && token) lockTab();
+    if (response.status === 401 && token) expireSession(result);
     throw Error((result && result.error) || `Request failed (${response.status})`);
   }
   return result;
 }
+// The server dropped this session (idle expiry, restart before persistence,
+// account reset). Clear the stored session, return to the sign-in page and
+// explain why with a modal notice.
+function expireSession(result) {
+  const inactivity = !result || result.code === "session_expired";
+  clearStoredSession();
+  lockTab();
+  if (sessionLostDialogOpen) return;
+  sessionLostDialogOpen = true;
+  text($("#session-lost-message"), inactivity
+    ? "This session has been logged out for inactivity. Please sign in again to continue."
+    : "This session has ended. Please sign in again to continue.");
+  const dialog = $("#session-lost-dialog");
+  if (!dialog.open) dialog.showModal();
+}
 function lockTab() {
   token = null; stats = null; config = null;
-  encPrivate = null; sessionKey = null;
+  encPrivate = null; sessionKey = null; sessionKeyRaw = null;
+  clearStoredSession();
   lastHash = null;
   dbLastCheckAt = null;
   clearTimeout(refreshTimer); refreshTimer = null;
@@ -146,6 +170,44 @@ function lockTab() {
   $("#auth").classList.remove("hidden");
   $("#password").value = "";
   $("#auth-error").textContent = "";
+}
+// ---- Per-tab session persistence -------------------------------------------
+// sessionStorage holds the bearer token and the raw session key for this tab
+// only: a reload — or a server update/restart — continues the same session
+// instead of forcing a sign-in. It is per-tab, never sent to the server, and
+// is cleared on tab close, sign-out and session expiry.
+const SESSION_STORE_KEY = "stats.session";
+function storeSession() {
+  try {
+    if (!token || !sessionKeyRaw) return;
+    sessionStorage.setItem(SESSION_STORE_KEY,
+      JSON.stringify({token, key: b64url(sessionKeyRaw)}));
+  } catch (_) { /* Storage unavailable; the session stays heap-only. */ }
+}
+function clearStoredSession() {
+  try { sessionStorage.removeItem(SESSION_STORE_KEY); } catch (_) { /* Nothing stored. */ }
+}
+async function restoreStoredSession() {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(SESSION_STORE_KEY) || "null"); }
+  catch (_) { saved = null; }
+  if (!saved || typeof saved.token !== "string" || saved.token.length < 32 ||
+      saved.token.length > 128 || typeof saved.key !== "string") {
+    clearStoredSession();
+    return false;
+  }
+  try {
+    const raw = unbytes(saved.key);
+    if (raw.length !== 32) throw Error("Invalid session key.");
+    token = saved.token;
+    sessionKeyRaw = raw;
+    sessionKey = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+    return true;
+  } catch (_) {
+    token = null; sessionKey = null; sessionKeyRaw = null;
+    clearStoredSession();
+    return false;
+  }
 }
 async function authenticate(event) {
   event.preventDefault();
@@ -186,7 +248,10 @@ async function authenticate(event) {
     serverPoint[0] = 4;
     serverPoint.set(unbytes(result.enc_pub.x), 1);
     serverPoint.set(unbytes(result.enc_pub.y), 33);
-    sessionKey = await sessionKeyFrom(serverPoint);
+    const derived = await sessionKeyFrom(serverPoint);
+    sessionKey = derived.key;
+    sessionKeyRaw = derived.raw;
+    storeSession();
     $("#password").value = "";
     $("#recovery-code").value = "";
     $("#auth").classList.add("hidden");
@@ -195,7 +260,8 @@ async function authenticate(event) {
     await startRefreshLoop();
     startDbAgeTimer();
   } catch (error) {
-    encPrivate = null; sessionKey = null;
+    encPrivate = null; sessionKey = null; sessionKeyRaw = null;
+    clearStoredSession();
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
   } finally { submit.disabled = false; }
 }
@@ -1095,7 +1161,7 @@ async function installUpdate() {
 async function serviceControl(action) {
   const restart=action==="restart";
   if(!window.confirm(restart
-    ?"Restart the dashboard now? Every open tab will need to sign in again."
+    ?"Restart the dashboard now? Open tabs stay signed in and refresh automatically."
     :"Shut the dashboard down? It stays offline until you start it again.")) return;
   const buttons=[$("#service-restart"),$("#service-shutdown")];
   buttons.forEach(button=>{button.disabled=true;});
@@ -1147,6 +1213,13 @@ async function pollFingerprint() {
   try {
     const result = await api("/api/stats/fingerprint");
     markDbCheck();
+    // The server updated underneath this tab (restart, in-app update): reload
+    // so the new build's HTML/CSS/JS is picked up; the stored session carries
+    // the user straight back in.
+    if (result.version && serverVersion && result.version !== serverVersion) {
+      location.reload();
+      return;
+    }
     changed = result.hash !== lastHash;
     if (changed) lastHash = result.hash;
   } catch (error) {
@@ -1584,6 +1657,11 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#changelog-dialog").addEventListener("click",event=>{
     if(event.target===event.currentTarget) closeChangelog();
   });
+  // The signed-out notice is deliberate: it closes only via its Ok button.
+  const sessionLostDialog=$("#session-lost-dialog");
+  sessionLostDialog.addEventListener("cancel",event=>event.preventDefault());
+  $("#session-lost-ok").addEventListener("click",()=>sessionLostDialog.close());
+  sessionLostDialog.addEventListener("close",()=>{sessionLostDialogOpen=false;});
   $("#update-now").addEventListener("click",installUpdate);
   $("#install-update").addEventListener("click",installUpdate);
   $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
@@ -1605,9 +1683,28 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
   $("#logout").addEventListener("click",signOut);
+  // Continue a stored per-tab session so a reload — or a server update or
+  // restart — never forces a sign-in. Anything the server rejects (expired,
+  // reset, unknown) is reported by expireSession(); network errors fall back
+  // to the sign-in page.
+  if (await restoreStoredSession()) {
+    $("#auth").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    try {
+      await loadDashboard();
+      await startRefreshLoop();
+      startDbAgeTimer();
+    } catch (_) {
+      if (token) {
+        lockTab();
+        $("#auth-error").textContent = "The dashboard is unreachable. Please try again.";
+      }
+    }
+  }
   try {
     const status=await api("/api/status");
     text($("#app-version"),status.version);
+    serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
     $("#recovery-group").classList.toggle("hidden",!recoveryMode);

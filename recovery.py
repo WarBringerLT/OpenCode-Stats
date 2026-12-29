@@ -52,6 +52,10 @@ def stage_recovery(data_dir: Path) -> Path:
                    (hashlib.sha256(code.encode()).digest(), nonce, ciphertext))
         db.execute("DELETE FROM encrypted_config WHERE id=1")
         db.execute("DELETE FROM account WHERE id=1")
+        # Persisted sessions belong to the outgoing account; a reset must
+        # revoke them (the table is absent only on pre-session-storage builds).
+        if db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+            db.execute("DELETE FROM sessions")
         db.commit()
         return code_path
     except Exception:
