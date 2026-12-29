@@ -602,6 +602,9 @@ class DashboardTests(unittest.TestCase):
         body = self.client.get("/").get_data(as_text=True)
         self.assertIn("/static/js/site.js?v=", body)
         self.assertIn("/static/css/site.css?v=", body)
+        self.assertIn('id="loading-screen"', body)
+        self.assertIn('id="loading-message"', body)
+        self.assertIn('class="loading-logo" src="/static/favicon.svg?v=', body)
 
     def test_mobile_install_metadata_and_icons(self):
         page = self.client.get("/")
