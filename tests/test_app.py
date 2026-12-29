@@ -263,6 +263,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/stats").status_code, 401)
         first, setup_body = self.setup()
         self.assertEqual(self.client.post("/api/setup", json=setup_body).status_code, 409)
+        self.assertEqual(first.put("/api/config", {
+            "database": str(self.source), "servers": [],
+        })[0], 200)
         self.assertEqual(first.get("/api/stats")[0], 200)
         challenge = self.challenge()
         credentials, enc_private = self.credentials(challenge)
