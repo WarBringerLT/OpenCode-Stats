@@ -241,6 +241,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_llama_server_crud_actions_are_authenticated_and_persisted(self):
         session = self.setup()[0]
+        cache = str(self.folder / "private-model-cache")
         controller = self.app.extensions["llama_server_controller"]
         with patch.object(controller, "start", side_effect=lambda item: {
                 **item, "status": "starting", "pid": 99, "logs": [], "error": ""}) as start, \
@@ -250,9 +251,11 @@ class DashboardTests(unittest.TestCase):
                 **item, "status": "stopped", "pid": None, "logs": [], "error": ""}) as stop:
             payload = {
                 "name": "Test llama", "executable": "C:/llama/llama-server.exe",
-                "model_path": "org/model-gguf", "host": "127.0.0.1",
-                "args": {"port": 9001, "ctx-size": 65536},
-                "env": {"LLAMA_CACHE": "C:/private/model-cache"},
+                 "model_path": "org/model-gguf", "host": "127.0.0.1",
+                 "model_source": "huggingface", "model_directory": cache,
+                 "download_model": True,
+                 "args": {"port": 9001, "ctx-size": 65536},
+                 "env": {"LLAMA_CACHE": cache},
                 "enabled": True, "desired_running": True,
             }
             status, created = session.post("/api/llm-servers", payload)
@@ -266,9 +269,9 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(discover.call_args.args[0][0]["executable"], payload["executable"])
             saved = listing["servers"][0]
             self.assertEqual(saved["name"], "Test llama")
-            self.assertEqual(saved["env"]["LLAMA_CACHE"], "C:/private/model-cache")
+            self.assertEqual(saved["env"]["LLAMA_CACHE"], cache)
             encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()
-            self.assertNotIn(b"C:/private/model-cache", encrypted)
+            self.assertNotIn(cache.encode(), encrypted)
 
             status, invalid = session.post("/api/llm-servers", {**payload, "args": {"port": 70000}})
             self.assertEqual(status, 400)
