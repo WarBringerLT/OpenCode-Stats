@@ -52,6 +52,10 @@ assert.equal(run("nearestSample([],5)"),null);
 assert.equal(run("latencyColor('good')"),"var(--accent)");
 assert.equal(run("latencyColor('warn')"),"#eab95d");
 assert.equal(run("latencyColor('bad')"),"#f06b70");
+assert.equal(run("changelogKind('Fix: handle empty release notes')"),"fixed");
+assert.equal(run("changelogKind('feat: add weekly summary')"),"added");
+assert.equal(run("changelogKind('Remove deprecated setting')"),"removed");
+assert.equal(run("changelogKind('Improve dashboard spacing')"),"changed");
 
 // DB read-liveness thresholds: good <= interval+3s, warn <= 3*interval+3s, bad beyond.
 assert.equal(run("dbHealth(0,60)"),"good");

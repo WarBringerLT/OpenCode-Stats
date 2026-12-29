@@ -557,6 +557,82 @@ async function loadDashboard() {
     try { config = await api("/api/config"); renderConfig(config); } catch (_) { /* Already reported */ }
   } finally { if(token) await checkForUpdates(); }
 }
+function changelogKind(value) {
+  const line = String(value || "").trim().replace(/^(?:[-*+]|\d+\.)\s+/, "").replace(/^\[[ xX]\]\s*/, "");
+  if (/^(?:feat(?:ure)?|add(?:ed|s|ing)?|new)\b/i.test(line)) return "added";
+  if (/^(?:remove(?:d|s|ing)?|delete(?:d|s)?|drop(?:ped|s)?|deprecat(?:e|ed|ion))\b/i.test(line)) return "removed";
+  if (/^(?:fix(?:ed|es|ing)?|bug(?:fix)?|repair(?:ed|s)?|security)\b/i.test(line)) return "fixed";
+  return "changed";
+}
+function appendReleaseInline(parent, value) {
+  const parts = String(value).split(/(\[[^\]]+\]\(https:\/\/[^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/g);
+  for (const part of parts) {
+    const link = part.match(/^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/);
+    if (link) {
+      const anchor = document.createElement("a");
+      anchor.href = link[2];
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.textContent = link[1];
+      parent.append(anchor);
+    } else if (part.startsWith("**") && part.endsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      parent.append(strong);
+    } else if (part.startsWith("`") && part.endsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = part.slice(1, -1);
+      parent.append(code);
+    } else if (part) parent.append(document.createTextNode(part));
+  }
+}
+function renderReleaseNotes(body) {
+  const fragment = document.createDocumentFragment();
+  let list = null;
+  for (const raw of String(body || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) { list = null; continue; }
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      list = null;
+      const node = document.createElement(`h${heading[1].length + 2}`);
+      appendReleaseInline(node, heading[2].replace(/\s+#+$/, ""));
+      fragment.append(node);
+      continue;
+    }
+    const bullet = line.match(/^(?:[-*+]\s+|\d+[.)]\s+)(.+)$/);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        list.className = "release-note-list";
+        fragment.append(list);
+      }
+      const item = document.createElement("li");
+      item.className = `release-note-item is-${changelogKind(bullet[1])}`;
+      const marker = document.createElement("i");
+      marker.className = "release-note-marker";
+      marker.setAttribute("aria-hidden", "true");
+      marker.textContent = item.classList.contains("is-added") ? "+" :
+        item.classList.contains("is-removed") ? "−" :
+        item.classList.contains("is-fixed") ? "✓" : "•";
+      const copy = document.createElement("span");
+      appendReleaseInline(copy, bullet[1]);
+      item.append(marker, copy);
+      list.append(item);
+      continue;
+    }
+    list = null;
+    if (/^(?:---+|\*\*\*+)$/.test(line)) {
+      fragment.append(document.createElement("hr"));
+      continue;
+    }
+    const paragraph = document.createElement("p");
+    paragraph.className = "release-description";
+    appendReleaseInline(paragraph, line.replace(/^>\s?/, ""));
+    fragment.append(paragraph);
+  }
+  return fragment;
+}
 function showChangelog(info, heading) {
   const dialog = $("#changelog-dialog");
   text($("#changelog-title"), heading || `What’s new in ${info.latest}`);
@@ -564,22 +640,36 @@ function showChangelog(info, heading) {
   const content = $("#changelog-content");
   content.replaceChildren();
   if (info.body?.trim()) {
-    const description = document.createElement("p");
-    description.className = "release-description";
-    description.textContent = info.body.trim();
-    content.append(description);
+    content.append(renderReleaseNotes(info.body.trim()));
   }
   if (info.commits?.length) {
     const list = document.createElement("ol");
     list.className = "changelog-list";
     for (const commit of info.commits) {
       const item = document.createElement("li");
+      item.className = `is-${changelogKind(commit.message)}`;
       const marker = document.createElement("i");
-      marker.textContent = "✳";
+      marker.className = "changelog-marker";
+      marker.setAttribute("aria-hidden", "true");
+      marker.textContent = item.classList.contains("is-added") ? "+" :
+        item.classList.contains("is-removed") ? "−" :
+        item.classList.contains("is-fixed") ? "✓" : "•";
       const copy = document.createElement("span");
+      copy.className = "changelog-copy";
       copy.textContent = commit.message;
-      const sha = document.createElement("code");
-      sha.textContent = commit.sha;
+      const sha = document.createElement("a");
+      sha.className = "changelog-commit";
+      sha.textContent = String(commit.sha || "").slice(0, 7);
+      const url = String(commit.url || "");
+      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/commit\/[a-f0-9]{40}$/i.test(url)) {
+        sha.href = url;
+        sha.target = "_blank";
+        sha.rel = "noopener noreferrer";
+        sha.setAttribute("aria-label", `Open commit ${sha.textContent} on GitHub`);
+      } else {
+        sha.removeAttribute("href");
+        sha.setAttribute("aria-disabled", "true");
+      }
       item.append(marker, copy, sha);
       list.append(item);
     }
