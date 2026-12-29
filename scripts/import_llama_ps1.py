@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -34,6 +35,8 @@ def _expand(value: str, variables: dict[str, str], script_dir: Path) -> str:
     for key, replacement in variables.items():
         value = re.sub(rf"\$env:{re.escape(key)}\b", lambda _: replacement, value, flags=re.I)
         value = re.sub(rf"\${re.escape(key)}\b", lambda _: replacement, value, flags=re.I)
+    if os.sep != "\\":
+        value = value.replace("\\", os.sep)
     return value
 
 
