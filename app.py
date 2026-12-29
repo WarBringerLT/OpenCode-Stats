@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
-from llama_server_controller import LlamaServerController, validate_server
+from llama_server_controller import LlamaServerController, find_llama_server_executable, validate_server
 from recovery import RECOVERY_AAD
 
 
@@ -1019,7 +1019,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     @app.get("/api/llm-servers")
     def llama_servers_get():
-        return jsonify({"servers": llama_server_snapshot(get_config(account()[3]))})
+        config = get_config(account()[3])
+        servers = llama_server_snapshot(config)
+        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(servers)})
 
     @app.post("/api/llm-servers")
     def llama_servers_create():

@@ -259,7 +259,11 @@ class DashboardTests(unittest.TestCase):
             server = created["server"]
             self.assertEqual(server["status"], "starting")
             self.assertEqual(start.call_count, 1)
-            saved = session.get("/api/llm-servers")[1]["servers"][0]
+            with patch("app.find_llama_server_executable", return_value="C:/llama/llama-server.exe") as discover:
+                listing = session.get("/api/llm-servers")[1]
+                self.assertEqual(listing["suggested_executable"], payload["executable"])
+                self.assertEqual(discover.call_args.args[0][0]["executable"], payload["executable"])
+            saved = listing["servers"][0]
             self.assertEqual(saved["name"], "Test llama")
             self.assertEqual(saved["env"]["LLAMA_CACHE"], "C:/private/model-cache")
             encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()

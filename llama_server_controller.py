@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -21,6 +22,9 @@ DEFAULT_ARGS = {
     "reasoning-effort": "low",
     "reasoning-budget": 16384,
 }
+SHORT_OPTIONS = {"n-gpu-layers": "-ngl", "ctx-size": "-c", "parallel": "-np",
+                 "flash-attn": "-fa", "cache-type-k": "-ctk", "cache-type-v": "-ctv",
+                 "override-tensor": "-ot"}
 ARG_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 MAX_LOG_LINES = 200
@@ -60,11 +64,11 @@ def validate_server(value: object) -> dict:
     for key, item in args.items():
         if not isinstance(key, str) or not ARG_NAME.fullmatch(key):
             raise ValueError(f"Invalid argument name: {key!s}")
-        if key in {"host", "model", "hf"}:
+        if key in {"host", "model", "hf", "hf-repo"}:
             raise ValueError(f"Use the dedicated field instead of --{key}.")
-        if key in {"port", "ctx-size", "parallel", "reasoning-budget", "top-k", "n-gpu-layers", "image-max-tokens", "image-min-tokens"} and isinstance(item, str) and item.isdecimal():
+        if key in {"port", "ctx-size", "parallel", "reasoning-budget", "top-k", "n-gpu-layers", "n-cpu-moe", "sleep-idle-seconds", "image-max-tokens", "image-min-tokens"} and isinstance(item, str) and re.fullmatch(r"-?\d+", item):
             item = int(item)
-        if key in {"temp", "top-p"} and isinstance(item, str):
+        if key in {"temp", "top-p", "min-p"} and isinstance(item, str):
             try:
                 item = float(item)
             except ValueError:
@@ -111,6 +115,16 @@ def validate_server(value: object) -> dict:
     if not isinstance(effort, str) or effort.lower() not in {"auto", "low", "medium", "high"}:
         raise ValueError("Reasoning effort must be Auto, Low, Medium, or High.")
     clean_args["reasoning-effort"] = effort.lower()
+    for key, minimum in (("n-cpu-moe", 0), ("sleep-idle-seconds", -1)):
+        if key in clean_args and (isinstance(clean_args[key], bool) or not isinstance(clean_args[key], int) or clean_args[key] < minimum):
+            raise ValueError(f"{key} must be an integer of at least {minimum}.")
+    if "min-p" in clean_args and (isinstance(clean_args["min-p"], bool) or not isinstance(clean_args["min-p"], (int, float)) or not 0 <= clean_args["min-p"] <= 1):
+        raise ValueError("Min-p must be a number between 0 and 1.")
+    for key in ("cors-origins", "override-tensor"):
+        if key in clean_args and not isinstance(clean_args[key], str):
+            raise ValueError(f"{key} must be text.")
+    if "no-mmproj-offload" in clean_args and not isinstance(clean_args["no-mmproj-offload"], bool):
+        raise ValueError("no-mmproj-offload must be a checkbox value.")
     return {
         "id": value.get("id"),
         "name": name.strip(),
@@ -135,18 +149,38 @@ def build_command(server: dict) -> list[str]:
         command.extend(["--model", model])
     elif ("/" in raw_model and "\\" not in raw_model and ":" not in raw_model.split("/", 1)[0]
           and not raw_model.startswith((".", "/")) and not raw_model.lower().endswith((".gguf", ".bin"))):
-        command.extend(["--hf", raw_model])
+        command.extend(["-hf", raw_model])
     else:
         raise ValueError(f"Model file was not found: {model}")
     command.extend(["--host", server["host"]])
     for key, value in args.items():
-        option = f"--{key}"
+        option = SHORT_OPTIONS.get(key, f"--{key}")
         if isinstance(value, bool):
             if value:
                 command.append(option)
         elif value != "":
             command.extend([option, str(value)])
     return command
+
+
+def find_llama_server_executable(servers: list[dict] | None = None) -> str:
+    """Check saved definitions, PATH and a small fixed set of local folders; never scan recursively."""
+    for server in servers or []:
+        candidate = server.get("executable", "")
+        if isinstance(candidate, str) and Path(candidate).expanduser().is_file():
+            return candidate
+    installed = shutil.which("llama-server.exe" if os.name == "nt" else "llama-server")
+    if installed:
+        return installed
+    filename = "llama-server.exe" if os.name == "nt" else "llama-server"
+    home = Path.home()
+    for root in (Path.cwd(), Path.cwd().parent, home / "llama.cpp", home / "llama-laptop",
+                 home / "Downloads" / "llama.cpp", home / "Documents" / "llama.cpp"):
+        for folder in (root, root / "bin", root / "build" / "bin", root / "build" / "bin" / "Release"):
+            candidate = folder / filename
+            if candidate.is_file():
+                return str(candidate)
+    return ""
 
 
 class LlamaServerController:

@@ -142,6 +142,11 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
 - **LLM servers**: create and manage local `llama-server` processes, save
   llama.cpp arguments, and start, stop, restart, disable or remove a definition.
+  The form has help tips, paired context/reasoning-budget sliders, and dedicated
+  controls for offload, caching, CORS, sampling and idle-sleep options; extra
+  arguments and environment variables remain available. The executable field
+  reuses a saved path or checks PATH and a few common local install folders
+  without a full-disk search. Hugging Face model IDs launch with `-hf`.
   The watchdog retries a desired-running server after launch failure and the
   page shows its bounded console output. Existing local/private provider
   `baseURL` endpoints (root or `/v1`) remain monitored; public/credential-

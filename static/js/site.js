@@ -1522,7 +1522,13 @@ async function loadServers(check=false) {
 /* ---- Managed llama-server instances ---- */
 const CTX_STOPS=[8192,16384,32768,65536,131072,262144,524288,1048576];
 // Keys owned by dedicated form controls; the free-form argument editor rejects them.
-const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers"]);
+const LLM_ADVANCED_FIELDS={
+  "cors-origins":"llm-cors","load-mode":"llm-load-mode","lazy-mode":"llm-lazy-mode",
+  "override-tensor":"llm-override-tensor","n-cpu-moe":"llm-n-cpu-moe",
+  "flash-attn":"llm-flash-attn","cache-type-k":"llm-cache-k","cache-type-v":"llm-cache-v",
+  "min-p":"llm-min-p","sleep-idle-seconds":"llm-sleep-idle"
+};
+const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload",...Object.keys(LLM_ADVANCED_FIELDS)]);
 const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
 const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LLM_STATUS={
@@ -1534,6 +1540,7 @@ const LLM_STATUS={
 };
 let managedServers=[];
 let editingServerId=null;
+let suggestedLlmExecutable="";
 
 function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
@@ -1549,6 +1556,7 @@ async function loadManagedServers(){
   try{
     const result=await api("/api/llm-servers");
     managedServers=Array.isArray(result?.servers)?result.servers:[];
+    suggestedLlmExecutable=result?.suggested_executable||"";
     renderManagedServers();
   }catch(error){
     mount.replaceChildren(make("p","llm-note llm-note-error",error.message));
@@ -1645,6 +1653,16 @@ function setLlmAdvanced(open){
 function updateLlmCtxLabel(){
   text($("#llm-ctx-value"),ctxStopLabel(CTX_STOPS[Number($("#llm-ctx-slider").value)]));
 }
+function updateLlmBudget(fromSlider=false){
+  const input=$("#llm-budget"),slider=$("#llm-budget-slider");
+  if(fromSlider) input.value=slider.value;
+  const budget=Number(input.value);
+  if(Number.isInteger(budget)&&budget>=0){
+    slider.max=String(Math.max(131072,Math.ceil(budget/1024)*1024));
+    slider.value=String(budget);
+    text($("#llm-budget-value"),ctxStopLabel(budget));
+  }else text($("#llm-budget-value"),"—");
+}
 function addLlmPairRow(container,key="",value="",kind="arg"){
   const row=make("div","llm-pair-row");
   row.dataset.kind=kind;
@@ -1674,7 +1692,7 @@ function collectLlmPairs(container){
     const reject=message=>{errors.push(message);keyInput.setAttribute("aria-invalid","true");};
     if(kind==="arg"){
       if(!LLM_ARG_NAME.test(key)) return reject(`Argument names use lowercase letters, digits and dashes (got "${key||"blank"}").`);
-      if(LLM_MANAGED_ARGS.has(key)) return reject(`Argument "${key}" already has its own control in this form.`);
+      if(LLM_MANAGED_ARGS.has(key)||["host","model","hf","hf-repo"].includes(key)) return reject(`Argument "${key}" already has its own control in this form.`);
       if(Object.hasOwn(result,key)) return reject(`Duplicate argument "${key}".`);
       // A literal true/false keeps flag-only llama.cpp switches round-trippable.
       result[key]=value==="true"?true:value==="false"?false:
@@ -1724,6 +1742,18 @@ function collectLlmServerForm(){
   const nGpuValue=$("#llm-n-gpu").value.trim();
   const nGpu=Number(nGpuValue);
   if(nGpuValue&&(!Number.isInteger(nGpu)||nGpu<0)) fail($("#llm-n-gpu"),"GPU layers must be a whole number (blank leaves the llama.cpp default).");
+  const advanced={};
+  for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
+    const input=$("#"+id),value=input.value.trim();
+    if(!value) continue;
+    if(["n-cpu-moe","sleep-idle-seconds"].includes(key)){
+      if(!Number.isInteger(Number(value))||Number(value)<(key==="sleep-idle-seconds"?-1:0)) fail(input,`${key} must be a whole number${key==="sleep-idle-seconds"?" of at least -1":" of 0 or more"}.`);
+      else advanced[key]=Number(value);
+    }else if(key==="min-p"){
+      if(!Number.isFinite(Number(value))||Number(value)<0||Number(value)>1) fail(input,"Min-p must be between 0 and 1.");
+      else advanced[key]=Number(value);
+    }else advanced[key]=value;
+  }
   const args={
     "ctx-size":CTX_STOPS[Number($("#llm-ctx-slider").value)],
     port,parallel,
@@ -1734,6 +1764,9 @@ function collectLlmServerForm(){
   if(topKValue) args["top-k"]=topK;
   if(topPValue) args["top-p"]=topP;
   if(nGpuValue) args["n-gpu-layers"]=nGpu;
+  Object.assign(args,advanced);
+  if($("#llm-no-mmproj-offload").checked) args["no-mmproj-offload"]=true;
+  else if(editingServerId&&managedServers.find(server=>server.id===editingServerId)?.args?.["no-mmproj-offload"]===false) args["no-mmproj-offload"]=false;
   const extra=collectLlmPairs($("#llm-extra-args"));
   const env=collectLlmPairs($("#llm-env-vars"));
   problems.push(...extra.errors,...env.errors);
@@ -1757,7 +1790,7 @@ function openLlmServerDialog(server=null){
     "The dashboard launches this process and supervises it locally.");
   const args=server?.args||{};
   $("#llm-name").value=server?.name||"";
-  $("#llm-executable").value=server?.executable||"";
+  $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>item.executable)?.executable||"";
   $("#llm-model").value=server?.model_path||"";
   $("#llm-host").value=server?.host||"127.0.0.1";
   const ctxValue=Number(args["ctx-size"]);
@@ -1771,19 +1804,31 @@ function openLlmServerDialog(server=null){
   const effort=String(args["reasoning-effort"]??"").toLowerCase();
   $("#llm-effort").value=server?(["auto","low","medium","high"].includes(effort)?effort:"auto"):"low";
   $("#llm-budget").value=args["reasoning-budget"]??16384;
+  updateLlmBudget();
   $("#llm-port").value=args.port??8080;
   $("#llm-parallel").value=args.parallel??1;
   $("#llm-temp").value=args.temp??0.8;
   $("#llm-top-k").value=args["top-k"]??40;
   $("#llm-top-p").value=args["top-p"]??0.95;
   $("#llm-n-gpu").value=args["n-gpu-layers"]??"";
+  for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
+    const input=$("#"+id),value=args[key]??"";
+    if(input.tagName==="SELECT"&&value&&!Array.from(input.options).some(option=>option.value===String(value))){
+      const option=document.createElement("option");
+      option.value=String(value);
+      option.textContent=String(value);
+      input.append(option);
+    }
+    input.value=String(value);
+  }
+  $("#llm-no-mmproj-offload").checked=args["no-mmproj-offload"]===true;
   $("#llm-enabled").checked=server?server.enabled!==false:true;
   $("#llm-desired").checked=server?server.desired_running!==false:true;
   Object.entries(args).forEach(([key,value])=>{
     if(!LLM_MANAGED_ARGS.has(key)) addLlmPairRow($("#llm-extra-args"),key,String(value),"arg");
   });
   Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
-  setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key))||Object.keys(server?.env||{}).length>0);
+  setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
   $("#llm-server-dialog").showModal();
   $("#llm-name").focus();
 }
@@ -2014,6 +2059,20 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#llm-advanced-toggle").addEventListener("click",()=>setLlmAdvanced($("#llm-advanced").classList.contains("hidden")));
   $("#llm-ctx-slider").addEventListener("input",updateLlmCtxLabel);
+  $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
+  $("#llm-budget").addEventListener("input",()=>updateLlmBudget());
+  $("#llm-server-form").addEventListener("click",event=>{
+    const help=event.target.closest(".llm-help");
+    const open=help&&!help.classList.contains("llm-help-open");
+    $("#llm-server-form").querySelectorAll(".llm-help-open").forEach(item=>{
+      item.classList.remove("llm-help-open");
+      item.setAttribute("aria-expanded","false");
+    });
+    if(help){
+      help.classList.toggle("llm-help-open",open);
+      help.setAttribute("aria-expanded",String(Boolean(open)));
+    }
+  });
   $("#llm-add-arg").addEventListener("click",()=>addLlmPairRow($("#llm-extra-args")));
   $("#llm-add-env").addEventListener("click",()=>addLlmPairRow($("#llm-env-vars")));
   $("#import-json-button").addEventListener("click",()=>$("#import-json-file").click());

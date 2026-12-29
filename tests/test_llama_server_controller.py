@@ -1,10 +1,11 @@
 """Focused tests for safe llama-server argv construction and validation."""
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from llama_server_controller import LlamaServerController, build_command, validate_server
+from llama_server_controller import LlamaServerController, build_command, find_llama_server_executable, validate_server
 from scripts.import_llama_ps1 import _convert
 
 
@@ -53,8 +54,8 @@ class LlamaServerControllerTests(unittest.TestCase):
 
     def test_command_is_argv_and_hugging_face_model_uses_hf_option(self):
         command = build_command(server())
-        self.assertEqual(command[:3], ["llama-server.exe", "--hf", "owner/model-gguf"])
-        self.assertIn("--ctx-size", command)
+        self.assertEqual(command[:3], ["llama-server.exe", "-hf", "owner/model-gguf"])
+        self.assertIn("-c", command)
         self.assertIn("65536", command)
         self.assertIn("--jinja", command)
         self.assertNotIn("shell", command)
@@ -65,6 +66,37 @@ class LlamaServerControllerTests(unittest.TestCase):
             model.touch()
             command = build_command(server(model_path=str(model)))
             self.assertEqual(command[1:3], ["--model", str(model)])
+
+    def test_example_options_use_supported_short_and_long_flags(self):
+        result = server(model_path="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", args={
+            "port": 8081, "ctx-size": 131072, "parallel": 1, "cors-origins": "localhost",
+            "load-mode": "mmap", "lazy-mode": "on", "override-tensor": "per_layer_token_embd=CPU",
+            "n-gpu-layers": 99, "n-cpu-moe": 40, "no-mmproj-offload": True,
+            "flash-attn": "on", "cache-type-k": "q8_0", "cache-type-v": "q8_0",
+            "temp": 1.0, "top-p": 0.95, "top-k": 20, "min-p": 0.0,
+            "reasoning-effort": "low", "reasoning-budget": 8192, "sleep-idle-seconds": 120,
+        })
+        command = build_command(result)
+        self.assertEqual(command[1:3], ["-hf", result["model_path"]])
+        for option, value in (("--cors-origins", "localhost"), ("--load-mode", "mmap"),
+                              ("--lazy-mode", "on"), ("-ot", "per_layer_token_embd=CPU"),
+                              ("-ngl", "99"), ("--n-cpu-moe", "40"), ("-c", "131072"),
+                              ("-np", "1"), ("-fa", "on"), ("-ctk", "q8_0"),
+                              ("-ctv", "q8_0"), ("--min-p", "0.0"),
+                              ("--sleep-idle-seconds", "120")):
+            with self.subTest(option=option):
+                self.assertEqual(command[command.index(option)+1], value)
+        self.assertIn("--no-mmproj-offload", command)
+        self.assertNotIn("--hf", command)
+
+    def test_discovery_prefers_saved_executable_then_bounded_common_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "llama-laptop" / "bin" / ("llama-server.exe" if os.name == "nt" else "llama-server")
+            binary.parent.mkdir(parents=True)
+            binary.touch()
+            with patch("llama_server_controller.shutil.which", return_value=None), patch("llama_server_controller.Path.home", return_value=Path(folder)):
+                self.assertEqual(find_llama_server_executable(), str(binary))
+                self.assertEqual(find_llama_server_executable([{"executable": str(binary)}]), str(binary))
 
     @patch("llama_server_controller.subprocess.Popen", side_effect=OSError("bad executable"))
     def test_launch_failure_is_saved_for_webui(self, _popen):

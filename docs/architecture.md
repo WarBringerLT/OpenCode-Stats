@@ -64,6 +64,12 @@ bad paths, invalid arguments and launch/runtime failures are shown with captured
 console output. The watchdog reconciles desired state every five seconds and
 retries failed launches after a 30-second backoff. Disabling or deleting a
 definition stops its child process but never removes a model file or download.
+Hugging Face IDs use `-hf`; dedicated UI controls map to the corresponding
+short/long CLI flags, and remaining arguments retain the free-form editor.
+The authenticated server list suggests an executable from saved definitions,
+PATH or a fixed set of nearby/home install folders without recursive scanning.
+The budget slider retains an exact numeric input so editing an existing
+non-step-aligned budget does not change it unexpectedly.
 Only create servers you trust: their executable and model run with the same OS
 permissions as the dashboard process, and choosing a non-loopback host can
 expose inference to the network.
