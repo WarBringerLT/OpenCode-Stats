@@ -37,6 +37,25 @@ assert.equal(run("trendVisible.output"),true);
 assert.equal(run("toggleTrend('cache')"),true);
 assert.equal(run("trendVisible.cache"),true);
 
+// Momentum window: the last 90 days normally; when the source holds fewer days
+// it starts at the earliest available day so the chart width is never wasted.
+const todayArg = 'new Date("2026-12-29T12:00:00Z")';
+const trendDatesOf = daily => run(`trendDates(${JSON.stringify(daily)}, ${todayArg})`);
+assert.equal(trendDatesOf([]).length, 90);
+assert.equal(trendDatesOf([])[0], "2026-10-01");
+assert.equal(trendDatesOf([])[89], "2026-12-29");
+// Short history: the window starts at the first data point, not 90 days ago.
+assert.equal(trendDatesOf([{day:"2026-12-25",input:1},{day:"2026-12-27",input:2}])[0], "2026-12-25");
+assert.equal(trendDatesOf([{day:"2026-12-25",input:1},{day:"2026-12-27",input:2}]).length, 5);
+// Unsorted input still anchors on the earliest day.
+assert.equal(trendDatesOf([{day:"2026-12-28"},{day:"2026-12-20"}])[0], "2026-12-20");
+// History older than 90 days keeps the standard window.
+assert.equal(trendDatesOf([{day:"2026-01-05",input:1}])[0], "2026-10-01");
+assert.equal(trendDatesOf([{day:"2026-01-05",input:1}]).length, 90);
+// A single day is valid; invalid day strings are ignored.
+assert.equal(trendDatesOf([{day:"2026-12-29",input:1}]).length, 1);
+assert.equal(trendDatesOf([{day:"not-a-date"}])[0], "2026-10-01");
+
 assert.equal(run("latencyX(10,10,20,48,782)"),48);
 assert.equal(run("latencyX(20,10,20,48,782)"),782);
 assert.equal(run("latencyX(10,10,10,48,782)"),415);

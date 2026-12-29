@@ -108,12 +108,12 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 
 ## Explore
 
-- **Overview**: daily token trend with toggleable series and an automatically scaled axis, last 365 days of sessions, busiest hours (UTC), leading projects. Select a point on the trend for its token totals.
+- **Overview**: daily token trend with toggleable series and an automatically scaled axis; the trend window shortens to the earliest available day when there is less than 90 days of history. Last 365 days of sessions, busiest hours (UTC), leading projects. Select a point on the trend for its token totals.
 - **Activity calendar**: hover for messages and token totals; select a day for its session preview. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
 - **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
-- **Configuration**: source database path, monitored servers, appearance, and the auto-refresh interval (15–120 seconds). The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
+- **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Both sign out every open tab. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.
 

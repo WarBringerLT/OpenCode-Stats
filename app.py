@@ -731,6 +731,35 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             app.logger.warning("Could not stage release update: %s", exc)
             return fail("Could not stage the update. Please try again later.", 502)
 
+    def service_control(action: str):
+        """Restart or shut down this service after the encrypted response flushes.
+
+        Neither Waitress nor Hypercorn exposes a portable in-request control hook,
+        so the process exits on a short timer. Restart hands off to a detached
+        helper that relaunches run.py once this process is gone; shutdown only
+        needs the exit itself.
+        """
+        install_root = Path(__file__).resolve().parent
+        if action == "restart":
+            kwargs = {"cwd": str(install_root), "close_fds": True, "start_new_session": True}
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            helper = install_root / "scripts" / "service_control.py"
+            subprocess.Popen([sys.executable, str(helper), action,
+                              str(install_root), str(os.getpid())], **kwargs)
+        threading.Timer(1.5, os._exit, args=(0,)).start()
+        message = ("The dashboard will restart shortly." if action == "restart"
+                   else "The dashboard is shutting down.")
+        return jsonify({"ok": True, "message": message}), 202
+
+    @app.post("/api/service/restart")
+    def service_restart():
+        return service_control("restart")
+
+    @app.post("/api/service/shutdown")
+    def service_shutdown():
+        return service_control("shutdown")
+
     @app.get("/api/config")
     def config_get():
         current = get_config(account()[3])

@@ -52,6 +52,47 @@
   line-height: 1.6;
 }
 
+/* Service power controls (Settings > 06 / Service) */
+
+.service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 17px;
+}
+
+.service-actions button {
+  padding: 10px 14px;
+}
+
+.danger {
+  background: var(--danger);
+  border: 1px solid var(--danger);
+  border-radius: 9px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  transition: background .16s, border-color .16s;
+}
+
+.danger:hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
+
+.danger:disabled {
+  opacity: .5;
+  cursor: wait;
+}
+
+.service-message {
+  display: block;
+  margin-top: 12px;
+  color: var(--faint);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
 .toast {
   position: fixed;
   z-index: 120;
@@ -80,12 +121,14 @@
 }
 
 @media (max-width: 600px) {
-  .update-settings-actions {
+  .update-settings-actions,
+  .service-actions {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .update-settings-actions button {
+  .update-settings-actions button,
+  .service-actions button {
     width: 100%;
   }
 
