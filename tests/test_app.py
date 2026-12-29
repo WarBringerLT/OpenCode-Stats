@@ -350,7 +350,7 @@ class DashboardTests(unittest.TestCase):
             **bad_proof, "new_password_salt": b64(salt), "new_verifier": b64(verifier)})
         self.assertEqual(status, 400)
         self.assertIn("could not be verified", result["error"])
-        self.assertEqual(session.get("/api/stats")[0], 200)
+        self.assertEqual(session.get("/api/config")[0], 200)
 
         proof, _ = self.credentials(self.challenge())
         status, result = session.post("/api/password/change", {
@@ -358,7 +358,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(result["ok"])
         self.assertEqual(session.get("/api/config")[0], 200)
-        self.assertEqual(self.login(password=new_password).get("/api/stats")[0], 200)
+        self.assertEqual(self.login(password=new_password).get("/api/config")[0], 200)
         old_proof, _ = self.credentials(self.challenge())
         self.assertEqual(self.client.post("/api/login", json=old_proof).status_code, 401)
 
