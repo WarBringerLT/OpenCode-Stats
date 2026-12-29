@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
@@ -240,6 +241,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_llama_server_crud_actions_are_authenticated_and_persisted(self):
         session = self.setup()[0]
+        cache = str(self.folder / "private-model-cache")
         controller = self.app.extensions["llama_server_controller"]
         with patch.object(controller, "start", side_effect=lambda item: {
                 **item, "status": "starting", "pid": 99, "logs": [], "error": ""}) as start, \
@@ -249,9 +251,11 @@ class DashboardTests(unittest.TestCase):
                 **item, "status": "stopped", "pid": None, "logs": [], "error": ""}) as stop:
             payload = {
                 "name": "Test llama", "executable": "C:/llama/llama-server.exe",
-                "model_path": "org/model-gguf", "host": "127.0.0.1",
-                "args": {"port": 9001, "ctx-size": 65536},
-                "env": {"LLAMA_CACHE": "C:/private/model-cache"},
+                 "model_path": "org/model-gguf", "host": "127.0.0.1",
+                 "model_source": "huggingface", "model_directory": cache,
+                 "download_model": True,
+                 "args": {"port": 9001, "ctx-size": 65536},
+                 "env": {"LLAMA_CACHE": cache},
                 "enabled": True, "desired_running": True,
             }
             status, created = session.post("/api/llm-servers", payload)
@@ -265,9 +269,9 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(discover.call_args.args[0][0]["executable"], payload["executable"])
             saved = listing["servers"][0]
             self.assertEqual(saved["name"], "Test llama")
-            self.assertEqual(saved["env"]["LLAMA_CACHE"], "C:/private/model-cache")
+            self.assertEqual(saved["env"]["LLAMA_CACHE"], cache)
             encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()
-            self.assertNotIn(b"C:/private/model-cache", encrypted)
+            self.assertNotIn(cache.encode(), encrypted)
 
             status, invalid = session.post("/api/llm-servers", {**payload, "args": {"port": 70000}})
             self.assertEqual(status, 400)
@@ -288,6 +292,28 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(session.request("DELETE", f"/api/llm-servers/{server['id']}")[0], 200)
             self.assertEqual(session.get("/api/llm-servers")[1]["servers"], [])
         self.assertEqual(self.client.get("/api/llm-servers").status_code, 401)
+
+    def test_model_library_routes_are_authenticated_and_folder_preference_is_encrypted(self):
+        directory = self.folder / "synthetic-models"
+        directory.mkdir()
+        (directory / "test.gguf").write_bytes(b"synthetic")
+        (directory / "other").mkdir()
+        session = self.setup()[0]
+        self.assertEqual(self.client.get("/api/llm-models", query_string={"directory": str(directory)}).status_code, 401)
+        self.assertEqual(self.client.get("/api/llm-folders", query_string={"path": str(directory)}).status_code, 401)
+        status, found = session.get(f"/api/llm-models?directory={quote(str(directory), safe='')}")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(found["models"]), 1)
+        self.assertEqual(found["models"][0]["path"], str(directory / "test.gguf"))
+        status, folders = session.get(f"/api/llm-folders?path={quote(str(directory), safe='')}")
+        self.assertEqual(status, 200)
+        self.assertIn("other", [entry["name"] for entry in folders["folders"]])
+        payload = {"name": "Synthetic", "executable": "llama-server",
+                   "model_path": str(directory / "test.gguf"), "model_source": "local",
+                   "model_directory": str(directory), "desired_running": False}
+        self.assertEqual(session.post("/api/llm-servers", payload)[0], 201)
+        self.assertEqual(session.get("/api/llm-servers")[1]["model_directory"], str(directory))
+        self.assertNotIn(str(directory).encode(), (self.folder / "app" / "stats.sqlite3").read_bytes())
 
     def test_all_model_usage_rows_remain_after_config_removal(self):
         now = int(datetime.now(timezone.utc).timestamp() * 1000)

@@ -1528,7 +1528,7 @@ const LLM_ADVANCED_FIELDS={
   "flash-attn":"llm-flash-attn","cache-type-k":"llm-cache-k","cache-type-v":"llm-cache-v",
   "min-p":"llm-min-p","sleep-idle-seconds":"llm-sleep-idle"
 };
-const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload",...Object.keys(LLM_ADVANCED_FIELDS)]);
+const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload","mmproj",...Object.keys(LLM_ADVANCED_FIELDS)]);
 const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
 const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LLM_STATUS={
@@ -1541,6 +1541,9 @@ const LLM_STATUS={
 let managedServers=[];
 let editingServerId=null;
 let suggestedLlmExecutable="";
+let suggestedModelDirectory="";
+let availableModels=[];
+let selectedModelPath="";
 
 function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
@@ -1557,6 +1560,11 @@ async function loadManagedServers(){
     const result=await api("/api/llm-servers");
     managedServers=Array.isArray(result?.servers)?result.servers:[];
     suggestedLlmExecutable=result?.suggested_executable||"";
+    suggestedModelDirectory=result?.model_directory||"";
+    if($("#llm-server-dialog").open&&!$("#llm-model-directory").value){
+      $("#llm-model-directory").value=suggestedModelDirectory;
+      scanLocalModels();
+    }
     renderManagedServers();
   }catch(error){
     mount.replaceChildren(make("p","llm-note llm-note-error",error.message));
@@ -1644,6 +1652,109 @@ async function managedAction(server,action,button){
 }
 
 /* ---- Create/edit dialog ---- */
+function setLlmModelSource(){
+  const local=$("#llm-model-source").value==="local";
+  $("#llm-local-choice").classList.toggle("hidden",!local);
+  $("#llm-projector-choice").classList.toggle("hidden",!local);
+  $("#llm-download-choice").classList.toggle("hidden",local);
+  $("#llm-model").placeholder=local?"Select a GGUF above or enter its absolute path":"org/repo:quant (downloads only when allowed)";
+  if(local) scanLocalModels();
+}
+function llmOption(label,value=""){
+  const option=document.createElement("option");
+  option.value=value;
+  option.textContent=label;
+  return option;
+}
+function populateProjectors(model){
+  const select=$("#llm-mmproj"),previous=select.value;
+  select.replaceChildren(llmOption("None"));
+  (model?.projectors||[]).forEach(projector=>{
+    const option=document.createElement("option");
+    option.value=projector.path;
+    option.textContent=projector.label;
+    select.append(option);
+  });
+  const saved=select.dataset.savedPath;
+  if(saved&&![...select.options].some(item=>item.value===saved)) select.append(llmOption(saved,saved));
+  if(saved||previous&&[...select.options].some(item=>item.value===previous)) select.value=saved||previous;
+  delete select.dataset.savedPath;
+}
+async function scanLocalModels(){
+  if($("#llm-model-source").value!=="local") return;
+  const status=$("#llm-model-status"),directory=$("#llm-model-directory").value.trim();
+  status.classList.remove("llm-model-warning");
+  text(status,"Checking local GGUF files…");
+  availableModels=[];
+  $("#llm-model-select").replaceChildren(llmOption("Checking local GGUF files…"));
+  try{
+    const result=await api(`/api/llm-models?directory=${encodeURIComponent(directory)}`);
+    if(directory!==$("#llm-model-directory").value.trim()) return;
+    availableModels=result.models||[];
+    const select=$("#llm-model-select");
+    select.replaceChildren(llmOption("Choose a downloaded GGUF…"));
+    availableModels.forEach(model=>{
+      const option=document.createElement("option");
+      option.value=model.path;
+      option.textContent=model.label;
+      select.append(option);
+    });
+    const current=$("#llm-model").value.trim();
+    if(availableModels.some(item=>item.path===current)) select.value=current;
+    const model=availableModels.find(item=>item.path===select.value);
+    populateProjectors(model);
+    text(status,result.missing?"This folder does not exist yet. Switch to Hugging Face and opt in if you want to download here.":
+      `${availableModels.length} local model${availableModels.length===1?"":"s"} found${result.incomplete?` · ${result.incomplete} incomplete split model(s) hidden`:""}${result.truncated?" · scan limit reached":""}.`);
+    status.classList.toggle("llm-model-warning",Boolean(result.missing||result.incomplete||result.truncated));
+  }catch(error){
+    availableModels=[];
+    $("#llm-model-select").replaceChildren(llmOption("No models available"));
+    populateProjectors(null);
+    text(status,error.message);
+    status.classList.add("llm-model-warning");
+  }
+}
+async function loadLlmFolder(path){
+  const status=$("#llm-folder-status"),list=$("#llm-folder-list");
+  status.classList.remove("llm-model-warning");
+  text(status,"Loading folders…");
+  try{
+    const result=await api(`/api/llm-folders${path?`?path=${encodeURIComponent(path)}`:""}`);
+    $("#llm-folder-path").value=result.path;
+    list.replaceChildren();
+    if(result.parent){
+      const up=make("button","","↖  Parent folder");
+      up.type="button";
+      up.addEventListener("click",()=>loadLlmFolder(result.parent));
+      list.append(up);
+    }
+    result.folders.forEach(folder=>{
+      const button=make("button","",`▸  ${folder.name}`);
+      button.type="button";
+      button.addEventListener("click",()=>loadLlmFolder(folder.path));
+      list.append(button);
+    });
+    text(status,`${result.folders.length} subfolders${result.truncated?" (showing first 200)":""}. Type a drive or path above to navigate elsewhere.`);
+  }catch(error){
+    text(status,error.message);
+    status.classList.add("llm-model-warning");
+  }
+}
+async function openLlmFolderBrowser(){
+  $("#llm-folder-dialog").showModal();
+  const path=$("#llm-model-directory").value.trim();
+  await loadLlmFolder(path);
+  if($("#llm-folder-status").classList.contains("llm-model-warning")) await loadLlmFolder("");
+}
+function chooseLlmFolder(){
+  const path=$("#llm-folder-path").value.trim();
+  if(!path) return;
+  $("#llm-model-directory").value=path;
+  if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
+  selectedModelPath="";
+  $("#llm-folder-dialog").close();
+  scanLocalModels();
+}
 function setLlmAdvanced(open){
   $("#llm-advanced").classList.toggle("hidden",!open);
   const toggle=$("#llm-advanced-toggle");
@@ -1716,10 +1827,17 @@ function collectLlmServerForm(){
   const name=$("#llm-name").value.trim();
   const executable=$("#llm-executable").value.trim();
   const modelPath=$("#llm-model").value.trim();
+  const directory=$("#llm-model-directory").value.trim();
+  const source=$("#llm-model-source").value;
   const host=$("#llm-host").value.trim();
   if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
   if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
   if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
+  if(source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
+    fail($("#llm-model"),"Choose a local GGUF from the list or enter a local GGUF path.");
+  if(!directory) fail($("#llm-model-directory"),"Choose a model folder on the dashboard computer.");
+  if(source==="huggingface"&&!$("#llm-download-model").checked&&$("#llm-enabled").checked&&$("#llm-desired").checked)
+    fail($("#llm-download-model"),"Allow the download into the selected folder, or disable automatic startup.");
   if(!host) fail($("#llm-host"),"Enter a host, e.g. 127.0.0.1.");
   const portValue=$("#llm-port").value.trim();
   const port=Number(portValue);
@@ -1774,7 +1892,9 @@ function collectLlmServerForm(){
     invalid.forEach(input=>input.setAttribute("aria-invalid","true"));
     throw Error(problems.join("\n"));
   }
-  return{name,executable,model_path:modelPath,host,args:{...args,...extra.result},env:env.result,
+  return{name,executable,model_path:modelPath,model_source:source,model_directory:directory,
+    download_model:source==="huggingface"&&$("#llm-download-model").checked,
+    mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:env.result,
     enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
 }
 function openLlmServerDialog(server=null){
@@ -1792,6 +1912,12 @@ function openLlmServerDialog(server=null){
   $("#llm-name").value=server?.name||"";
   $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>item.executable)?.executable||"";
   $("#llm-model").value=server?.model_path||"";
+  $("#llm-model-directory").value=server?.model_directory||suggestedModelDirectory||"";
+  $("#llm-model-source").value=server?.model_source||(server?.model_path&&!server.model_path.toLowerCase().endsWith(".gguf")&&/^[^\\/]+\/[^\\/]+/.test(server.model_path)?"huggingface":"local");
+  $("#llm-download-model").checked=server?.download_model===true;
+  $("#llm-mmproj").dataset.savedPath=server?.mmproj_path||server?.args?.mmproj||"";
+  $("#llm-mmproj").replaceChildren(llmOption("None"));
+  selectedModelPath="";
   $("#llm-host").value=server?.host||"127.0.0.1";
   const ctxValue=Number(args["ctx-size"]);
   let ctxIndex=CTX_STOPS.indexOf(ctxValue);
@@ -1830,6 +1956,7 @@ function openLlmServerDialog(server=null){
   Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
   setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
   $("#llm-server-dialog").showModal();
+  setLlmModelSource();
   $("#llm-name").focus();
 }
 async function submitLlmServerForm(event){
@@ -2058,6 +2185,35 @@ document.addEventListener("DOMContentLoaded",async()=>{
     if(event.target===event.currentTarget) event.currentTarget.close();
   });
   $("#llm-advanced-toggle").addEventListener("click",()=>setLlmAdvanced($("#llm-advanced").classList.contains("hidden")));
+  $("#llm-model-source").addEventListener("change",setLlmModelSource);
+  $("#llm-scan-models").addEventListener("click",scanLocalModels);
+  $("#llm-model-directory").addEventListener("change",()=>{
+    if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
+    selectedModelPath="";
+    scanLocalModels();
+  });
+  $("#llm-model-select").addEventListener("change",event=>{
+    const model=availableModels.find(item=>item.path===event.target.value);
+    if(model){
+      selectedModelPath=model.path;
+      $("#llm-model").value=model.path;
+    }
+    populateProjectors(model);
+  });
+  $("#llm-model").addEventListener("input",()=>{
+    selectedModelPath="";
+    const model=availableModels.find(item=>item.path===$("#llm-model").value.trim());
+    $("#llm-model-select").value=model?.path||"";
+    populateProjectors(model);
+  });
+  $("#llm-browse-model-folder").addEventListener("click",openLlmFolderBrowser);
+  $("#llm-folder-close").addEventListener("click",()=>$("#llm-folder-dialog").close());
+  $("#llm-folder-cancel").addEventListener("click",()=>$("#llm-folder-dialog").close());
+  $("#llm-folder-use").addEventListener("click",chooseLlmFolder);
+  $("#llm-folder-open").addEventListener("click",()=>loadLlmFolder($("#llm-folder-path").value.trim()));
+  $("#llm-folder-path").addEventListener("keydown",event=>{
+    if(event.key==="Enter"){event.preventDefault();loadLlmFolder(event.currentTarget.value.trim());}
+  });
   $("#llm-ctx-slider").addEventListener("input",updateLlmCtxLabel);
   $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
   $("#llm-budget").addEventListener("input",()=>updateLlmBudget());

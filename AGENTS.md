@@ -8,7 +8,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
 
 ## Non-negotiable boundaries
 
-- Never stage or publish `data/`, `.tls/`, OpenCode databases, message text,
+- Never stage or publish `data/`, `.tls/`, `AI_MODELS/`, GGUF weights, OpenCode databases, message text,
   credentials, keys, logs, recovery codes or `.env` files. Audit status and the
   staged diff before every commit/push.
 - Open OpenCode's source SQLite database read-only (`mode=ro`); never migrate,

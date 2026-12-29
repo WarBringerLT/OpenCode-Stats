@@ -30,6 +30,7 @@ from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
 from llama_server_controller import LlamaServerController, find_llama_server_executable, validate_server
+from model_library import default_model_directory, list_folders, list_models
 from recovery import RECOVERY_AAD
 
 
@@ -1021,7 +1022,22 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def llama_servers_get():
         config = get_config(account()[3])
         servers = llama_server_snapshot(config)
-        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(servers)})
+        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(servers),
+                        "model_directory": config.get("model_directory") or str(default_model_directory())})
+
+    @app.get("/api/llm-folders")
+    def llama_folders_get():
+        try:
+            return jsonify(list_folders(request.args.get("path")))
+        except (ValueError, OSError) as exc:
+            return fail(str(exc), 400)
+
+    @app.get("/api/llm-models")
+    def llama_models_get():
+        try:
+            return jsonify(list_models(request.args.get("directory")))
+        except (ValueError, OSError) as exc:
+            return fail(str(exc), 400)
 
     @app.post("/api/llm-servers")
     def llama_servers_create():
@@ -1040,6 +1056,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if any(item["name"].casefold() == clean["name"].casefold() for item in servers):
                 return fail("An LLM server with that name already exists.", 400)
             servers.append(clean)
+            if body.get("model_directory"):
+                config["model_directory"] = clean["model_directory"]
             save_config(acc[3], {**config, "llama_servers": servers})
         result = llama_controller.start(clean) if clean["enabled"] and clean["desired_running"] else llama_controller.snapshot(clean)
         return jsonify({"server": result}), 201
@@ -1063,6 +1081,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("An LLM server with that name already exists.", 400)
             previous = servers[index]
             servers[index] = clean
+            if body.get("model_directory"):
+                config["model_directory"] = clean["model_directory"]
             save_config(acc[3], {**config, "llama_servers": servers})
         if clean["enabled"] and clean["desired_running"]:
             result = llama_controller.restart(clean) if previous != clean else llama_controller.start(clean)

@@ -70,6 +70,22 @@ The authenticated server list suggests an executable from saved definitions,
 PATH or a fixed set of nearby/home install folders without recursive scanning.
 The budget slider retains an exact numeric input so editing an existing
 non-step-aligned budget does not change it unexpectedly.
+The authenticated folder/model endpoints enumerate only server-local paths
+requested by the owner. Model discovery scans filenames and sizes (not GGUF
+contents), with bounded depth/entries/results, ignores cache blobs and
+incomplete multi-file GGUFs, skips symlinked directories and external file
+symlinks, and offers first-of-N splits and nearby mmproj files separately.
+The browser folder chooser is a server-side directory browser, not a file
+upload; the saved folder preference and each server's source, projector and
+download consent are encrypted with other application settings. Local models
+use `--model` (plus `--mmproj` if selected) and never invoke Hugging Face.
+`-hf` requires explicit persisted download consent; existing definitions
+without it fail closed until edited. On an authorized launch only, the selected
+directory is created if missing and set as `LLAMA_CACHE` for that child process
+so llama.cpp downloads there rather than its user-profile default. An existing
+nearby `AI_MODELS` is suggested first; otherwise the installation's `AI_MODELS`
+is used. The latter is git-ignored, excluded from release archives and protected
+against in-app update writes. This does not migrate or delete previous caches.
 Only create servers you trust: their executable and model run with the same OS
 permissions as the dashboard process, and choosing a non-loopback host can
 expose inference to the network.

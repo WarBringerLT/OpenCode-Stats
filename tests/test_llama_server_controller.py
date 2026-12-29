@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from llama_server_controller import LlamaServerController, build_command, find_llama_server_executable, validate_server
+from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
 
 
@@ -15,6 +16,7 @@ def server(**overrides):
         "name": "Local test",
         "executable": "llama-server.exe",
         "model_path": "owner/model-gguf",
+        "download_model": True,
         "host": "127.0.0.1",
         "args": {"port": 9001, "ctx-size": 65536, "jinja": True},
         "enabled": True,
@@ -35,6 +37,8 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(clean["args"]["ctx-size"], 131072)
         self.assertEqual(clean["args"]["parallel"], 2)
         self.assertEqual(clean["args"]["reasoning-budget"], 16384)
+        self.assertEqual(clean["model_source"], "huggingface")
+        self.assertFalse(clean["download_model"])
 
     def test_validation_rejects_bad_fields_and_option_names(self):
         for changes in (
@@ -66,6 +70,70 @@ class LlamaServerControllerTests(unittest.TestCase):
             model.touch()
             command = build_command(server(model_path=str(model)))
             self.assertEqual(command[1:3], ["--model", str(model)])
+
+    def test_local_split_and_projector_use_disk_without_hf(self):
+        with tempfile.TemporaryDirectory() as folder:
+            model = Path(folder) / "model-00001-of-00002.gguf"
+            second = Path(folder) / "model-00002-of-00002.gguf"
+            projector = Path(folder) / "mmproj-f16.gguf"
+            for path in (model, second, projector):
+                path.write_bytes(b"synthetic")
+            selected = server(model_path=str(model), model_source="local", mmproj_path=str(projector),
+                              model_directory=folder, download_model=False)
+            command = build_command(selected)
+            self.assertEqual(command[1:5], ["--model", str(model), "--mmproj", str(projector)])
+            self.assertNotIn("-hf", command)
+            self.assertFalse(selected["download_model"])
+
+    def test_hf_requires_opt_in_and_cache_is_set_only_for_child_process(self):
+        with tempfile.TemporaryDirectory() as folder:
+            destination = Path(folder) / "AI_MODELS"
+            entry = server(model_directory=str(destination), download_model=False)
+            with self.assertRaisesRegex(ValueError, "downloads are off"):
+                build_command(entry)
+            self.assertFalse(destination.exists())
+            with patch("llama_server_controller.subprocess.Popen") as popen:
+                denied = LlamaServerController().start(entry)
+            self.assertEqual(denied["status"], "failed")
+            popen.assert_not_called()
+            self.assertFalse(destination.exists())
+            entry["download_model"] = True
+            entry["env"] = {"LLAMA_CACHE": str(Path(folder) / "wrong-cache")}
+            with patch("llama_server_controller.subprocess.Popen", side_effect=OSError("synthetic launch")) as popen:
+                result = LlamaServerController().start(entry)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(popen.call_args.kwargs["env"]["LLAMA_CACHE"], str(destination))
+            self.assertTrue(destination.is_dir())
+            self.assertNotEqual(os.environ.get("LLAMA_CACHE"), str(destination))
+
+    def test_inventory_selects_only_complete_first_shard_and_nearby_projector(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snapshot = root / "models--org--repo" / "snapshots" / "revision"
+            quant = snapshot / "Q4_K"
+            quant.mkdir(parents=True)
+            (root / ".locks" / "repo").mkdir(parents=True)
+            (root / ".locks" / "repo" / "ignored.gguf").write_bytes(b"x")
+            (snapshot / "mmproj-f16.gguf").write_bytes(b"x")
+            for index in (1, 2):
+                (quant / f"model-{index:05d}-of-00002.gguf").write_bytes(b"x")
+            (snapshot / "unfinished-00001-of-00002.gguf").write_bytes(b"x")
+            (root / "one.gguf").write_bytes(b"x")
+            inventory = list_models(str(root))
+            self.assertEqual(len(inventory["models"]), 2)
+            self.assertEqual(inventory["incomplete"], 1)
+            split = next(model for model in inventory["models"] if "model-00001" in model["path"])
+            self.assertEqual(split["label"], "org/repo · Q4_K · model (2 parts)")
+            self.assertEqual(len(split["projectors"]), 1)
+            self.assertIn("models--org--repo", [entry["name"] for entry in list_folders(str(root))["folders"]])
+
+    def test_missing_library_does_not_create_it_and_relative_folder_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "AI_MODELS"
+            self.assertTrue(list_models(str(missing))["missing"])
+            self.assertFalse(missing.exists())
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                model_directory("relative/models")
 
     def test_example_options_use_supported_short_and_long_flags(self):
         result = server(model_path="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL", args={
