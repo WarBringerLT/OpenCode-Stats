@@ -1457,7 +1457,7 @@ function latencyScale(samples) {
   return {
     ticks:[
       {value:Math.max(0,average-spread),label:`${Math.round(Math.max(0,average-spread))}ms`},
-      {value:average,label:`AVG ${Math.round(average)}ms`,average:true},
+      {value:average,label:`${Math.round(average)}ms`,average:true},
       {value:average+spread,label:`${Math.round(average+spread)}ms`}
     ].filter((tick,index)=>index!==0 || tick.value!==average),
     // Center the measured average; softly compress distant outliers without
