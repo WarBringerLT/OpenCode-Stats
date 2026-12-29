@@ -9,6 +9,11 @@ const context = vm.createContext({document:{addEventListener(){}}, TextEncoder, 
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/js/site.js"),"utf8"),context);
 const run = code => vm.runInContext(code,context);
 
+assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
+assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
+assert.equal(run("compactGrowing(999000000)"),"999M");
+assert.equal(run("compactGrowing(0)"),"0");
+
 // Unstacked log10 trend scale: ceiling is the next power of ten above the
 // largest individual visible value; floor is the decade of the smallest
 // positive value; decades is the number of gridline steps between them.

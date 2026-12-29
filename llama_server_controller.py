@@ -1,0 +1,601 @@
+"""Lifecycle management for locally configured llama-server processes."""
+from __future__ import annotations
+
+from collections import deque
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
+
+from model_library import default_model_directory, model_directory
+
+
+DEFAULT_ARGS = {
+    "ctx-size": 65536,
+    "port": 8080,
+    "parallel": 1,
+    "temp": 0.8,
+    "top-k": 40,
+    "top-p": 0.95,
+    "reasoning-effort": "low",
+    "reasoning-budget": 16384,
+}
+SHORT_OPTIONS = {"n-gpu-layers": "-ngl", "ctx-size": "-c", "parallel": "-np",
+                 "flash-attn": "-fa", "cache-type-k": "-ctk", "cache-type-v": "-ctv",
+                 "override-tensor": "-ot"}
+ARG_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+MAX_LOG_LINES = 200
+RESTART_BACKOFF = 30
+METRICS_TIMEOUT = 0.5
+ERROR_HINTS = (
+    "failed to load model", "not enough memory", "out of memory",
+    "failed to allocate", "error loading model", "error: ",
+)
+READY_HINTS = ("listening on", "server is listening", "main: server is listening")
+HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?$")
+
+
+def is_hf_repo(value: str) -> bool:
+    return bool(HF_REPO.fullmatch(value))
+
+
+def validate_server(value: object) -> dict:
+    """Validate and normalize the persisted, user-editable server definition."""
+    if not isinstance(value, dict):
+        raise ValueError("Server settings must be an object.")
+    name = value.get("name")
+    executable = value.get("executable")
+    model_path = value.get("model_path")
+    host = value.get("host", "127.0.0.1")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64 or any(ord(c) < 32 for c in name):
+        raise ValueError("Enter a server name (1–64 characters).")
+    if not isinstance(executable, str) or not executable.strip() or len(executable) > 1024:
+        raise ValueError("Choose a llama-server executable.")
+    if not isinstance(model_path, str) or not model_path.strip() or len(model_path) > 2048:
+        raise ValueError("Enter a model file path or Hugging Face model identifier.")
+    if any("\x00" in item for item in (executable, model_path)):
+        raise ValueError("Executable and model paths cannot contain null bytes.")
+    if not isinstance(host, str) or not host.strip() or len(host) > 253 or any(ord(c) < 32 for c in host):
+        raise ValueError("Enter a valid host.")
+    for key in ("enabled", "desired_running"):
+        if key in value and not isinstance(value[key], bool):
+            raise ValueError(f"{key.replace('_', ' ').capitalize()} must be true or false.")
+    args = value.get("args", {})
+    if not isinstance(args, dict) or len(args) > 100:
+        raise ValueError("Advanced arguments must be an object with at most 100 options.")
+    clean_args = {}
+    for key, item in args.items():
+        if not isinstance(key, str) or not ARG_NAME.fullmatch(key):
+            raise ValueError(f"Invalid argument name: {key!s}")
+        if key in {"host", "model", "hf", "hf-repo"}:
+            raise ValueError(f"Use the dedicated field instead of --{key}.")
+        if key in {"port", "ctx-size", "parallel", "reasoning-budget", "top-k", "n-gpu-layers", "n-cpu-moe", "sleep-idle-seconds", "image-max-tokens", "image-min-tokens"} and isinstance(item, str) and re.fullmatch(r"-?\d+", item):
+            item = int(item)
+        if key in {"temp", "top-p", "min-p"} and isinstance(item, str):
+            try:
+                item = float(item)
+            except ValueError:
+                pass
+        if isinstance(item, (dict, list)) or item is None:
+            raise ValueError(f"Argument --{key} must have a simple value.")
+        if key == "metrics" and not isinstance(item, bool):
+            raise ValueError("metrics must be a checkbox value.")
+        if isinstance(item, str) and (len(item) > 2048 or "\x00" in item):
+            raise ValueError(f"Argument --{key} is too long or contains a null byte.")
+        if isinstance(item, (int, float)) and not isinstance(item, bool):
+            if not math.isfinite(item):
+                raise ValueError(f"Argument --{key} must be finite.")
+            clean_args[key] = item
+        elif isinstance(item, (str, bool)):
+            clean_args[key] = item
+        else:
+            raise ValueError(f"Argument --{key} has an unsupported value.")
+    clean_args = {**DEFAULT_ARGS, **clean_args}
+    env = value.get("env", {})
+    if not isinstance(env, dict) or len(env) > 64:
+        raise ValueError("Environment settings must be an object with at most 64 variables.")
+    clean_env = {}
+    for key, item in env.items():
+        if not isinstance(key, str) or not ENV_NAME.fullmatch(key):
+            raise ValueError(f"Invalid environment variable name: {key!s}")
+        if not isinstance(item, str) or len(item) > 4096 or "\x00" in item:
+            raise ValueError(f"Environment variable {key} must be text of at most 4096 characters.")
+        clean_env[key] = item
+    source = value.get("model_source")
+    if source is None:
+        source = "huggingface" if is_hf_repo(model_path.strip()) else "local"
+    if source not in {"local", "huggingface"}:
+        raise ValueError("Choose a local GGUF or a Hugging Face repository.")
+    if source == "huggingface" and not is_hf_repo(model_path.strip()):
+        raise ValueError("Hugging Face models use org/repo or org/repo:quant.")
+    download = value.get("download_model", False)
+    if not isinstance(download, bool):
+        raise ValueError("Download permission must be a checkbox value.")
+    directory = model_directory(value.get("model_directory") or clean_env.get("LLAMA_CACHE"))
+    mmproj = value.get("mmproj_path", "")
+    if not isinstance(mmproj, str) or len(mmproj) > 2048 or "\x00" in mmproj:
+        raise ValueError("Projector path must be local text.")
+    if mmproj and (source != "local" or "mmproj" in clean_args):
+        raise ValueError("Choose a local model and only one projector option.")
+    if "port" not in clean_args or isinstance(clean_args["port"], bool) or not isinstance(clean_args["port"], int) or not 1 <= clean_args["port"] <= 65535:
+        raise ValueError("Port must be an integer from 1 to 65535.")
+    if (isinstance(clean_args["ctx-size"], bool) or not isinstance(clean_args["ctx-size"], int)
+            or clean_args["ctx-size"] not in {8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}):
+        raise ValueError("Context size must be one of 8K, 16K, 32K, 64K, 128K, 256K, 512K, or 1024K.")
+    if isinstance(clean_args["parallel"], bool) or not isinstance(clean_args["parallel"], int) or not 1 <= clean_args["parallel"] <= 1024:
+        raise ValueError("Parallel must be an integer from 1 to 1024.")
+    if isinstance(clean_args["reasoning-budget"], bool) or not isinstance(clean_args["reasoning-budget"], int) or clean_args["reasoning-budget"] < 0:
+        raise ValueError("Reasoning budget must be a non-negative integer.")
+    if isinstance(clean_args.get("temp", DEFAULT_ARGS["temp"]), bool) or not isinstance(clean_args.get("temp", DEFAULT_ARGS["temp"]), (int, float)) or not 0 <= clean_args.get("temp", DEFAULT_ARGS["temp"]) <= 2:
+        raise ValueError("Temperature must be a number between 0 and 2.")
+    if isinstance(clean_args.get("top-k", DEFAULT_ARGS["top-k"]), bool) or not isinstance(clean_args.get("top-k", DEFAULT_ARGS["top-k"]), int) or clean_args.get("top-k", DEFAULT_ARGS["top-k"]) < 0:
+        raise ValueError("Top-k must be a non-negative integer.")
+    if isinstance(clean_args.get("top-p", DEFAULT_ARGS["top-p"]), bool) or not isinstance(clean_args.get("top-p", DEFAULT_ARGS["top-p"]), (int, float)) or not 0 <= clean_args.get("top-p", DEFAULT_ARGS["top-p"]) <= 1:
+        raise ValueError("Top-p must be a number between 0 and 1.")
+    effort = clean_args["reasoning-effort"]
+    if not isinstance(effort, str) or effort.lower() not in {"auto", "low", "medium", "high"}:
+        raise ValueError("Reasoning effort must be Auto, Low, Medium, or High.")
+    clean_args["reasoning-effort"] = effort.lower()
+    for key, minimum in (("n-cpu-moe", 0), ("sleep-idle-seconds", -1)):
+        if key in clean_args and (isinstance(clean_args[key], bool) or not isinstance(clean_args[key], int) or clean_args[key] < minimum):
+            raise ValueError(f"{key} must be an integer of at least {minimum}.")
+    if "min-p" in clean_args and (isinstance(clean_args["min-p"], bool) or not isinstance(clean_args["min-p"], (int, float)) or not 0 <= clean_args["min-p"] <= 1):
+        raise ValueError("Min-p must be a number between 0 and 1.")
+    for key in ("cors-origins", "override-tensor"):
+        if key in clean_args and not isinstance(clean_args[key], str):
+            raise ValueError(f"{key} must be text.")
+    if "no-mmproj-offload" in clean_args and not isinstance(clean_args["no-mmproj-offload"], bool):
+        raise ValueError("no-mmproj-offload must be a checkbox value.")
+    return {
+        "id": value.get("id"),
+        "name": name.strip(),
+        "executable": executable.strip(),
+        "model_path": model_path.strip(),
+        "model_source": source,
+        "model_directory": str(directory),
+        "download_model": download if source == "huggingface" else False,
+        "mmproj_path": mmproj.strip(),
+        "host": host.strip(),
+        "args": clean_args,
+        "env": clean_env,
+        "enabled": value.get("enabled", True) is True,
+        "desired_running": value.get("desired_running", True) is True,
+    }
+
+
+def build_command(server: dict) -> list[str]:
+    """Build argv without a shell; model identifiers use llama.cpp's -hf option."""
+    executable = str(Path(server["executable"]).expanduser())
+    raw_model = str(server["model_path"]).strip()
+    model = str(Path(raw_model).expanduser())
+    args = server["args"]
+    command = [executable]
+    source = server["model_source"]
+    if source == "local" and Path(model).is_file():
+        command.extend(["--model", model])
+        if server.get("mmproj_path"):
+            projector = Path(server["mmproj_path"]).expanduser()
+            if not projector.is_file():
+                raise ValueError(f"Projector file was not found: {projector}")
+            command.extend(["--mmproj", str(projector)])
+    elif source == "huggingface":
+        if not server["download_model"]:
+            raise ValueError("Hugging Face downloads are off. Edit this server to choose a model folder and allow downloading, or select a local GGUF.")
+        command.extend(["-hf", raw_model])
+    else:
+        raise ValueError(f"Model file was not found: {model}")
+    command.extend(["--host", server["host"]])
+    for key, value in args.items():
+        option = SHORT_OPTIONS.get(key, f"--{key}")
+        if isinstance(value, bool):
+            if value:
+                command.append(option)
+        elif value != "":
+            command.extend([option, str(value)])
+    return command
+
+
+def parse_metrics(text: str) -> dict:
+    """Read only llama.cpp's documented Prometheus throughput/request gauges."""
+    names = {
+        "llamacpp:prompt_tokens_seconds": "pp_tps",
+        "llamacpp:predicted_tokens_seconds": "tg_tps",
+        "llamacpp:requests_processing": "requests_processing",
+        "llamacpp:requests_deferred": "requests_deferred",
+    }
+    result = {}
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        name, separator, raw = line.partition(" ")
+        key = names.get(name.split("{", 1)[0])
+        if not key or not separator:
+            continue
+        try:
+            value = float(raw.strip())
+        except ValueError:
+            continue
+        if math.isfinite(value) and value >= 0:
+            if key in {"requests_processing", "requests_deferred"} and key in result:
+                result[key] += value
+            else:
+                result[key] = value
+    return result
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def find_llama_server_executable(servers: list[dict] | None = None) -> str:
+    """Check saved definitions, PATH and a small fixed set of local folders; never scan recursively."""
+    for server in servers or []:
+        candidate = server.get("executable", "")
+        if isinstance(candidate, str) and Path(candidate).expanduser().is_file():
+            return candidate
+    installed = shutil.which("llama-server.exe" if os.name == "nt" else "llama-server")
+    if installed:
+        return installed
+    filename = "llama-server.exe" if os.name == "nt" else "llama-server"
+    home = Path.home()
+    for root in (Path.cwd(), Path.cwd().parent, home / "llama.cpp", home / "llama-laptop",
+                 home / "Downloads" / "llama.cpp", home / "Documents" / "llama.cpp"):
+        for folder in (root, root / "bin", root / "build" / "bin", root / "build" / "bin" / "Release"):
+            candidate = folder / filename
+            if candidate.is_file():
+                return str(candidate)
+    return ""
+
+
+class LlamaServerController:
+    """Own process handles and bounded console output for configured servers."""
+
+    def __init__(self, logger=None):
+        self.logger = logger
+        self._lock = threading.RLock()
+        self._reconcile_lock = threading.Lock()
+        self._runtime: dict[str, dict] = {}
+
+    def _entry(self, server: dict) -> dict:
+        with self._lock:
+            return self._runtime.setdefault(server["id"], {
+                "status": "stopped", "process": None, "logs": deque(maxlen=MAX_LOG_LINES),
+                "error": "", "retry_at": 0.0, "launched_at": 0.0,
+                "last_requested": 0.0, "metrics": {"enabled": False, "available": False,
+                                                   "values": {}, "sampled_at": None,
+                                                   "sleeping": None},
+            })
+
+    def _log(self, runtime: dict, line: str) -> None:
+        line = line.rstrip()
+        if not line:
+            return
+        runtime["logs"].append(line[:2000])
+        if any(hint in line.lower() for hint in ERROR_HINTS):
+            runtime["error"] = line[:2000]
+            if runtime["process"] and runtime["process"].poll() is None:
+                runtime["status"] = "failed"
+                try:
+                    runtime["process"].terminate()
+                except OSError:
+                    pass
+            if self.logger:
+                self.logger.warning("llama-server reported an error: %s", line[:1000])
+        elif any(hint in line.lower() for hint in READY_HINTS) and runtime["status"] == "starting":
+            runtime["status"] = "running"
+
+    def _read_output(self, server_id: str, process: subprocess.Popen) -> None:
+        try:
+            for line in iter(process.stdout.readline, ""):
+                with self._lock:
+                    runtime = self._runtime.get(server_id)
+                    if runtime is None or runtime["process"] is not process:
+                        continue
+                    self._log(runtime, line)
+        except (OSError, ValueError):
+            pass
+
+    def _watch_exit(self, server_id: str, process: subprocess.Popen) -> None:
+        code = process.wait()
+        with self._lock:
+            runtime = self._runtime.get(server_id)
+            if runtime is None or runtime["process"] is not process:
+                return
+            if runtime["status"] != "stopping":
+                if code:
+                    runtime["error"] = runtime["error"] or f"llama-server exited with code {code}."
+                    runtime["status"] = "failed"
+                    if self.logger:
+                        self.logger.warning("llama-server %s exited with code %s", server_id, code)
+                else:
+                    runtime["status"] = "stopped"
+            runtime["retry_at"] = time.monotonic() + RESTART_BACKOFF
+            runtime["process"] = None
+
+    def start(self, server: dict, manager: dict | None = None) -> dict:
+        server = validate_server(server)
+        server_id = server.get("id")
+        if not isinstance(server_id, str) or not server_id:
+            raise ValueError("Server id is required.")
+        runtime = self._entry(server)
+        manager = manager or {}
+        launch_args = dict(server["args"])
+        if manager.get("mode", "native") == "native":
+            idle = manager.get("idle_seconds", 60)
+            if isinstance(idle, int) and not isinstance(idle, bool) and idle >= 5:
+                launch_args.setdefault("sleep-idle-seconds", idle)
+        launch_server = {**server, "args": launch_args}
+        with self._lock:
+            process = runtime["process"]
+            if process is not None and process.poll() is None:
+                return self.snapshot(server)
+            runtime["error"] = ""
+            runtime["status"] = "starting"
+            runtime["metrics"] = {"enabled": server["args"].get("metrics") is True,
+                                  "available": False, "values": {},
+                                  "sampled_at": None, "sleeping": None}
+        try:
+            command = build_command(launch_server)
+            env = {**os.environ, **server.get("env", {})}
+            if server["model_source"] == "huggingface":
+                destination = model_directory(server["model_directory"])
+                destination.mkdir(parents=True, exist_ok=True)
+                if not destination.is_dir():
+                    raise ValueError(f"Model download folder is not a directory: {destination}")
+                env["LLAMA_CACHE"] = str(destination)
+            kwargs = {
+                "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT, "text": True, "encoding": "utf-8",
+                "errors": "replace", "bufsize": 1, "close_fds": True,
+                "env": env,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            process = subprocess.Popen(command, **kwargs)
+            with self._lock:
+                runtime["process"] = process
+                runtime["launched_at"] = time.monotonic()
+                runtime["status"] = "starting"
+                runtime["error"] = ""
+            threading.Thread(target=self._read_output, args=(server_id, process),
+                             daemon=True, name=f"llama-output-{server_id[:8]}").start()
+            threading.Thread(target=self._watch_exit, args=(server_id, process),
+                             daemon=True, name=f"llama-watch-{server_id[:8]}").start()
+        except (OSError, ValueError) as exc:
+            with self._lock:
+                runtime["status"] = "failed"
+                runtime["error"] = str(exc)[:2000]
+                runtime["logs"].append(f"Launch failed: {runtime['error']}")
+                runtime["retry_at"] = time.monotonic() + RESTART_BACKOFF
+            if self.logger:
+                self.logger.exception("Could not start llama-server %s", server_id)
+        return self.snapshot(server)
+
+    def stop(self, server: dict) -> dict:
+        runtime = self._entry(server)
+        with self._lock:
+            process = runtime["process"]
+            if process is None or process.poll() is not None:
+                runtime["status"] = "stopped"
+                runtime["process"] = None
+                return self.snapshot(server)
+            runtime["status"] = "stopping"
+        try:
+            process.terminate()
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+        except OSError as exc:
+            with self._lock:
+                runtime["error"] = str(exc)[:2000]
+                runtime["status"] = "failed"
+        if process.poll() is not None:
+            with self._lock:
+                if runtime["process"] is process:
+                    runtime["process"] = None
+                    runtime["status"] = "stopped"
+        return self.snapshot(server)
+
+    def restart(self, server: dict, manager: dict | None = None) -> dict:
+        self.stop(server)
+        return self.start(server, manager)
+
+    def request_start(self, server_id: str, servers: list[dict],
+                      manager: dict | None = None) -> None:
+        """Prioritize a dashboard request and reconcile it against the ready-model limit."""
+        server = next((item for item in servers if item.get("id") == server_id), None)
+        if server is not None:
+            runtime = self._entry(server)
+            with self._lock:
+                runtime["last_requested"] = time.monotonic()
+        self.reconcile(servers, manager, preferred_id=server_id)
+
+    def reconcile(self, servers: list[dict], manager: dict | None = None,
+                  preferred_id: str | None = None) -> None:
+        """Serialize capacity decisions so concurrent API/watchdog calls cannot oversubscribe."""
+        with self._reconcile_lock:
+            self._reconcile(servers, manager, preferred_id)
+
+    def _reconcile(self, servers: list[dict], manager: dict | None = None,
+                   preferred_id: str | None = None) -> None:
+        manager = manager or {}
+        maximum = manager.get("max_active", 1)
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 32:
+            maximum = 1
+        active, eligible = set(), []
+        for server in servers:
+            server_id = server.get("id")
+            if not isinstance(server_id, str):
+                continue
+            active.add(server_id)
+            runtime = self._entry(server)
+            if server.get("enabled") and server.get("desired_running"):
+                eligible.append(server)
+            else:
+                with self._lock:
+                    process = runtime["process"]
+                if process is not None and process.poll() is None:
+                    self.stop(server)
+                with self._lock:
+                    if not server.get("enabled"):
+                        runtime["status"] = "disabled"
+                    elif runtime["status"] == "running":
+                        runtime["status"] = "stopped"
+
+        def is_running(server):
+            with self._lock:
+                process = self._runtime[server["id"]]["process"]
+                return process is not None and process.poll() is None
+
+        running = [server for server in eligible if is_running(server)]
+        order = {server["id"]: index for index, server in enumerate(eligible)}
+        with self._lock:
+            pending_requests = [
+                server for server in eligible
+                if not is_running(server) and self._runtime[server["id"]]["last_requested"] > 0
+            ]
+            if preferred_id is None and pending_requests:
+                preferred_id = max(
+                    pending_requests,
+                    key=lambda item: self._runtime[item["id"]]["last_requested"],
+                )["id"]
+
+        def priority(server):
+            with self._lock:
+                requested = self._runtime[server["id"]]["last_requested"]
+            return (server["id"] == preferred_id, requested, -order[server["id"]])
+
+        running.sort(key=priority, reverse=True)
+        safe_slots = True
+        needs_requested_slot = (preferred_id is not None
+                                and not any(item["id"] == preferred_id for item in running)
+                                and len(running) >= maximum)
+        excess = max(0, len(running) - maximum) + int(needs_requested_slot)
+        if excess:
+            victims = [item for item in reversed(running) if item["id"] != preferred_id][:excess]
+            for server in victims:
+                with self._lock:
+                    runtime = self._runtime[server["id"]]
+                    metrics = runtime["metrics"]
+                    idle = (metrics.get("available")
+                            and metrics.get("values", {}).get("requests_processing") == 0)
+                if not idle:
+                    safe_slots = False
+                    break
+                self.stop(server)
+                with self._lock:
+                    runtime["status"] = "suspended"
+                    runtime["error"] = "Paused to keep the configured ready-model limit."
+            running = [server for server in running if is_running(server)]
+            if len(running) >= maximum and needs_requested_slot:
+                safe_slots = False
+        if len(running) > maximum:
+            safe_slots = False
+        candidates = sorted(eligible, key=priority, reverse=True)
+        for server in candidates:
+            if is_running(server):
+                continue
+            with self._lock:
+                runtime = self._runtime[server["id"]]
+                retry_at = runtime["retry_at"]
+            if len(running) >= maximum or not safe_slots:
+                with self._lock:
+                    runtime["status"] = "suspended"
+                    runtime["error"] = (
+                        "Waiting for a model slot. A running server must report no active requests "
+                        "before it can be paused; enable speed stats or stop it manually."
+                    )
+                continue
+            if time.monotonic() < retry_at:
+                continue
+            self.start(server, manager)
+            if is_running(server):
+                running.append(server)
+            else:
+                with self._lock:
+                    self._runtime[server["id"]]["status"] = "failed"
+        with self._lock:
+            stale = [sid for sid in self._runtime if sid not in active]
+        for server_id in stale:
+            self.forget(server_id)
+
+    def snapshot(self, server: dict) -> dict:
+        with self._lock:
+            runtime = self._runtime.get(server["id"])
+            if runtime is None:
+                status = "disabled" if not server.get("enabled") else "stopped"
+                pid, logs, error = None, [], ""
+                metrics = {"enabled": server.get("args", {}).get("metrics") is True,
+                           "available": False, "values": {}, "sampled_at": None,
+                           "sleeping": None}
+            else:
+                process = runtime["process"]
+                alive = process is not None and process.poll() is None
+                status = runtime["status"]
+                if not server.get("enabled"):
+                    status = "disabled"
+                elif alive and status in {"stopped", "failed"} and not runtime["error"]:
+                    status = "running"
+                pid = process.pid if alive else None
+                logs = list(runtime["logs"])
+                error = runtime["error"]
+                metrics = dict(runtime.get("metrics", {}))
+                if not alive:
+                    metrics.update(available=False, values={}, sampled_at=None, sleeping=None)
+            return {**server, "status": status, "pid": pid, "logs": logs, "error": error,
+                    "metrics": metrics}
+
+    def poll_metrics(self, server: dict) -> None:
+        """Poll only the managed child's loopback endpoint; never follow redirects or proxies."""
+        server_id = server.get("id")
+        if not isinstance(server_id, str):
+            return
+        runtime = self._entry(server)
+        args = server.get("args") if isinstance(server.get("args"), dict) else {}
+        enabled = args.get("metrics") is True
+        with self._lock:
+            process = runtime["process"]
+            if process is None or process.poll() is not None:
+                runtime["metrics"] = {"enabled": enabled, "available": False,
+                                      "values": {}, "sampled_at": None, "sleeping": None}
+                return
+            port = args.get("port")
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return
+        opener = build_opener(ProxyHandler({}), _NoRedirect())
+        sleeping, values, available = None, {}, False
+        try:
+            with opener.open(f"http://127.0.0.1:{port}/props", timeout=METRICS_TIMEOUT) as response:
+                import json
+                props = json.loads(response.read(64_000).decode("utf-8"))
+                if isinstance(props, dict) and isinstance(props.get("is_sleeping"), bool):
+                    sleeping = props["is_sleeping"]
+            if enabled:
+                with opener.open(f"http://127.0.0.1:{port}/metrics", timeout=METRICS_TIMEOUT) as response:
+                    values = parse_metrics(response.read(256_000).decode("utf-8", "replace"))
+                available = "pp_tps" in values or "tg_tps" in values
+        except (OSError, URLError, HTTPError, ValueError, TypeError):
+            pass
+        with self._lock:
+            if runtime["process"] is process:
+                runtime["metrics"] = {"enabled": enabled, "available": available,
+                                      "values": values, "sampled_at": int(time.time() * 1000),
+                                      "sleeping": sleeping}
+
+    def forget(self, server_id: str) -> None:
+        with self._lock:
+            runtime = self._runtime.pop(server_id, None)
+        if runtime and runtime["process"] is not None and runtime["process"].poll() is None:
+            try:
+                runtime["process"].terminate()
+            except OSError:
+                pass

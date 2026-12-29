@@ -60,7 +60,7 @@ def apply(archive_path: Path, root: Path, parent_pid: int, data_dir: Path) -> No
     else:
         raise RuntimeError("The dashboard process did not exit; update cancelled.")
 
-    protected = {"data", ".tls", ".git", ".venv", "dist", "build", "__pycache__"}
+    protected = {"data", "ai_models", ".tls", ".git", ".venv", "dist", "build", "__pycache__"}
     try:
         with tempfile.TemporaryDirectory(prefix=".opencode-update-stage-", dir=root) as stage_name, \
                 tempfile.TemporaryDirectory(prefix=".opencode-update-backup-", dir=root) as backup_name:
@@ -80,7 +80,7 @@ def apply(archive_path: Path, root: Path, parent_pid: int, data_dir: Path) -> No
                     if normalized in seen:
                         raise ValueError("Duplicate path in release archive.")
                     seen.add(normalized)
-                    if any(part in protected for part in relative.parts):
+                    if any(part.lower() in protected for part in relative.parts):
                         raise ValueError("Release archive contains a protected local directory.")
                     target = stage.joinpath(*relative.parts)
                     if item.is_dir():

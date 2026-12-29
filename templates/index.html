@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/css/site.css?v={{ assets['css/site.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/update-settings.css?v={{ assets['css/update-settings.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/monitor.css?v={{ assets['css/monitor.css']|default(version, true) }}">
+  <link rel="stylesheet" href="/static/css/llm-servers.css?v={{ assets['css/llm-servers.css']|default(version, true) }}">
   <script defer src="/static/js/site.js?v={{ assets['js/site.js']|default(version, true) }}"></script>
 </head>
 <body>
@@ -48,28 +49,28 @@
 
   <div id="app" class="app-shell hidden">
     <aside id="sidebar" class="sidebar">
-      <div class="side-brand"><span class="mark">⌁</span><span class="side-label">OpenCode <i>/</i> Stats</span><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">☰</button></div>
-      <div class="workspace-tag"><span class="workspace-icon">◈</span><span class="side-label"><b>Personal workspace</b><small>LOCAL INSTANCE</small></span><span class="side-label">⌄</span></div>
+      <div class="side-brand"><span class="mark" aria-hidden="true">📊</span><span class="side-label">OpenCode <i>/</i> Stats</span><button id="collapse" aria-label="Collapse sidebar" title="Collapse sidebar">☰</button></div>
+      <div class="workspace-tag"><span class="workspace-icon" aria-hidden="true">🏠</span><span class="side-label"><b>Personal workspace</b><small>LOCAL INSTANCE</small></span><span class="side-label">⌄</span></div>
       <div class="nav-heading side-label">WORKSPACE</div>
       <nav aria-label="Primary navigation">
-        <button class="nav-item active" data-view="dashboard"><span>◫</span><span class="side-label">Overview</span></button>
-        <button class="nav-item" data-view="projects"><span>▧</span><span class="side-label">Projects & sessions</span></button>
-        <button class="nav-item" data-view="models"><span>✳</span><span class="side-label">Models & tokens</span></button>
+        <button class="nav-item active" data-view="dashboard"><span aria-hidden="true">📊</span><span class="side-label">Overview</span></button>
+        <button class="nav-item" data-view="projects"><span aria-hidden="true">📁</span><span class="side-label">Projects & sessions</span></button>
+        <button class="nav-item" data-view="models"><span aria-hidden="true">🧠</span><span class="side-label">Models & tokens</span></button>
         <div class="nav-heading side-label">SYSTEM</div>
-        <button class="nav-item" data-view="servers"><span>◉</span><span class="side-label">LLM servers</span></button>
-        <button class="nav-item" data-view="config"><span>⚙</span><span class="side-label">Configuration</span></button>
-        <button class="nav-item" data-view="changelog"><span>📜</span><span class="side-label">Changelog</span></button>
+        <button class="nav-item" data-view="servers"><span aria-hidden="true">🖥️</span><span class="side-label">LLM servers</span></button>
+        <button class="nav-item" data-view="config"><span aria-hidden="true">⚙️</span><span class="side-label">Configuration</span></button>
+        <button class="nav-item" data-view="changelog"><span aria-hidden="true">📜</span><span class="side-label">Changelog</span></button>
       </nav>
       <div class="sidebar-bottom">
         <div class="side-status"><span class="live-dot"></span><button id="version-link" class="version-link side-label" type="button" aria-label="Open release notes">Version: <span id="app-version"></span></button></div>
-        <button id="logout" class="nav-item"><span aria-hidden="true">🔐</span><span class="side-label">Log out</span></button>
+        <button id="logout" class="nav-item"><span aria-hidden="true">🚪</span><span class="side-label">Log out</span></button>
       </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
     <div class="main-frame">
       <header class="topbar">
         <div class="breadcrumb"><button id="mobile-menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><span>WORKSPACE</span><span class="slash">/</span><strong id="breadcrumb">Overview</strong></div>
-        <div class="header-actions"><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
+          <div class="header-actions"><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-change-password" type="button" role="menuitem">Change password</button><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
       </header>
       <div id="update-banner" class="update-banner hidden" role="status">
         <div><strong>Update Available!</strong> Current version: <b id="update-current" class="update-current"></b>,
@@ -92,7 +93,7 @@
           <div id="db-alert" class="notice hidden"></div>
           <div class="stat-grid">
             <article class="stat-card"><div class="stat-top"><span>ALL-TIME SESSIONS</span><span class="stat-icon">◫</span></div><strong id="stat-sessions">—</strong><div class="stat-foot"><span class="sparkline">▂▃▅▄▆▅▇</span> Every conversation started</div></article>
-            <article class="stat-card"><div class="stat-top"><span>TOKENS PROCESSED</span><span class="stat-icon">⌁</span></div><strong id="stat-input">—</strong><div class="stat-foot"><span class="pill">INPUT + CACHE</span> Total context handled</div></article>
+            <article class="stat-card"><div class="stat-top"><span>TOKENS PROCESSED</span><span class="stat-icon">⌁</span></div><strong id="stat-input">—</strong><div class="stat-foot"><span class="pill">PROMPT + CACHED</span> New input and reused context</div></article>
             <article class="stat-card"><div class="stat-top"><span>TOKENS GENERATED</span><span class="stat-icon">✳</span></div><strong id="stat-output">—</strong><div class="stat-foot">Assistant output across all sessions</div></article>
             <article class="stat-card"><div class="stat-top"><span>YOUR WORDS</span><span class="stat-icon">↗</span></div><strong id="stat-user">—</strong><div class="stat-foot">Estimated tokens · <span id="stat-messages">—</span> messages</div></article>
             <article class="stat-card"><div class="stat-top"><span>LLM SERVERS</span><span class="stat-icon">◉</span></div><strong id="stat-servers">—</strong><div class="stat-foot" id="stat-servers-foot">Online / total tracked</div></article>
@@ -109,21 +110,43 @@
         <section id="view-projects" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / PROJECTS</div><h1>What you're <em>building.</em></h1><p>Activity grouped by the folder each session belongs to.</p></div></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">PROJECT DIRECTORY</div><h2>All active areas</h2></div></div><div id="project-table" class="table-wrap"></div></article><article class="panel section-gap"><div class="panel-head"><div><div class="eyebrow">DEEP WORK</div><h2>Largest sessions</h2></div></div><div id="session-table" class="table-wrap"></div></article></section>
         <section id="view-models" class="view hidden"><div class="page-heading"><div><div class="eyebrow">WORKSPACE / MODELS</div><h1>Every token <em>counts.</em></h1><p>Understand the models and context behind the output.</p></div></div><div id="token-details" class="stat-grid"></div><article class="panel"><div class="panel-head"><div><div class="eyebrow">MODEL BREAKDOWN</div><h2>Usage by model</h2></div></div><div id="model-table" class="table-wrap"></div></article><article class="panel section-gap"><div class="panel-head"><div><div class="eyebrow">IMPORTED &amp; RETAINED</div><h2>Saved models</h2></div></div><div id="catalog-table" class="table-wrap"></div></article><p class="footnote">Model names are imported from your local OpenCode config and retained after removal. Usage still comes from OpenCode messages; messages without model IDs are unattributed. Your token estimate is based on message characters ÷ 4; cached context is counted on repeated reads.</p></section>
         <section id="view-servers" class="view hidden">
-          <div class="page-heading"><div><div class="eyebrow">SYSTEM / CONNECTIVITY <span class="tiny-line"></span> LIVE MONITOR</div><h1>Keep a <em>pulse.</em></h1><p>A closer look at the health of your private inference stack.</p></div><button id="probe-refresh" class="secondary">◉ &nbsp; Ping all servers</button></div>
+          <div class="page-heading"><div><div class="eyebrow">SYSTEM / INFERENCE <span class="tiny-line"></span> LIVE MONITOR</div><h1>Keep a <em>pulse.</em></h1><p>Run, supervise and monitor your private inference stack.</p></div><div class="page-heading-actions"><button id="create-llm-server" class="primary" type="button">+ &nbsp;Create LLM Server</button><button id="probe-refresh" class="secondary" type="button">◉ &nbsp; Ping all servers</button></div></div>
+          <article class="panel llm-managed-panel">
+            <div class="panel-head llm-panel-head"><div><div class="eyebrow">MANAGED LLAMA LLM SERVERS</div><h2>Model servers on this computer</h2></div>
+              <div class="llm-import">
+                <small id="import-json-status" class="llm-import-status" role="status"></small>
+                <input id="import-json-file" type="file" accept=".json,application/json" class="hidden" tabindex="-1" aria-label="Import server definitions from a local JSON file">
+                <button id="import-json-button" class="secondary" type="button">⇪ &nbsp;Import server JSON</button>
+              </div>
+            </div>
+            <p class="panel-description">Limit how many managed server processes are kept ready. Native sleep releases model memory while idle and reloads on request; dashboard switching stops an idle server before starting another. Starting a new model never stops a server with an in-flight request.</p>
+            <div class="llm-manager-settings">
+              <label for="llm-max-active"><span>READY MODELS</span><small>Maximum simultaneously active managed model processes; separate from request slots inside each server.</small></label>
+              <input id="llm-max-active" type="number" min="1" max="32" step="1" value="1" inputmode="numeric">
+              <label for="llm-manager-mode"><span>MEMORY MODE</span><small>How idle model memory is released</small></label>
+              <select id="llm-manager-mode"><option value="native">Native sleep · wakes on request</option><option value="switch">Dashboard switch · stop/start</option></select>
+              <label for="llm-sleep-idle"><span>INACTIVITY BEFORE SLEEP</span><small>Seconds without a request · native mode only</small></label>
+              <input id="llm-sleep-idle" type="number" min="5" max="3600" step="1" value="60" inputmode="numeric">
+              <button id="save-llm-manager" class="secondary" type="button">Save model settings</button>
+              <small id="llm-manager-status" role="status"></small>
+            </div>
+            <div id="managed-servers" class="llm-grid" aria-live="polite"></div>
+          </article>
           <div class="server-summary"><div><span class="live-dot"></span><strong id="server-healthy">—</strong><span>HEALTHY</span></div><div><strong id="server-total">—</strong><span>MONITORED</span></div><div class="server-summary-note">AUTOMATIC CHECKS EVERY 5 MINUTES <span>·</span> 24H ENCRYPTED HISTORY</div></div>
           <div class="monitor-layout">
             <article class="panel monitor-list"><div class="panel-head"><div><div class="eyebrow">YOUR ENDPOINTS</div><h2>Servers</h2></div><button class="text-link" data-view="config">EDIT ↗</button></div><div id="server-list" class="server-list"></div></article>
             <article class="panel monitor-detail"><div class="panel-head"><div><div class="eyebrow">RESPONSE TIME (MS) / LAST 24 HOURS</div><h2 id="server-detail-name">Choose a server</h2></div><span class="panel-symbol">⌁</span></div><div id="server-detail-meta" class="detail-meta"></div><div class="latency-chart-wrap"><div id="latency-chart" role="img" aria-label="Server response time in milliseconds over the last 24 hours"></div></div><div class="latency-axis"><span id="latency-start">—</span><span id="latency-middle">—</span><span id="latency-end">—</span></div><div class="latency-legend"><span><i class="swatch-good"></i> HEALTHY</span><span><i class="swatch-warn"></i> UNHEALTHY RESPONSE</span><span><i class="swatch-bad"></i> NO RESPONSE</span></div></article>
-          </div><p class="footnote">Local/private provider endpoints from your OpenCode config are added automatically; public endpoints and credentials are never imported. The monitor requests <code>/health</code>, times out after 2.5 seconds, and never follows redirects. A non-2xx response is yellow; no response is red. History is stored encrypted in this installation.</p>
+          </div><p class="footnote">Managed servers above are launched as local processes and their status is tracked here. Local/private provider endpoints from your OpenCode config are added automatically to the monitor; public endpoints and credentials are never imported. The monitor requests <code>/health</code>, times out after 2.5 seconds, and never follows redirects. A non-2xx response is yellow; no response is red. History is stored encrypted in this installation.</p>
         </section>
         <section id="view-config" class="view hidden"><div class="page-heading"><div><div class="eyebrow">SYSTEM / SETTINGS</div><h1>Make it <em>yours.</em></h1><p>Only the configuration is stored here. OpenCode stays the source of truth.</p></div></div>
           <div class="settings-grid">
-            <article class="panel"><div class="panel-head"><div><div class="eyebrow">01 / DATA SOURCE</div><h2>OpenCode database</h2></div><span class="panel-symbol">▤</span></div><p class="panel-description">An existing OpenCode V2 SQLite file. It is opened read-only, including its live WAL.</p><label class="field-label" for="db-path">ABSOLUTE DATABASE PATH</label><input id="db-path" type="text" spellcheck="false" placeholder="Path to opencode.db"></article>
-            <article class="panel"><div class="panel-head"><div><div class="eyebrow">02 / CONNECTIVITY</div><h2>LLM servers</h2></div><span class="panel-symbol">◉</span></div><p class="panel-description">Local/private endpoints in ~/.config/opencode/opencode.json are imported automatically. Add others manually; only private addresses and localhost are accepted. Imported endpoints reappear while present in the config.</p><div id="server-fields"></div><button id="add-server" class="secondary">+ Add a server</button></article>
-            <article class="panel"><div class="panel-head"><div><div class="eyebrow">03 / APPEARANCE</div><h2>Look & feel</h2></div><span class="panel-symbol">◐</span></div><p class="panel-description">Preferences stay in this browser; credentials and session tokens never do.</p><label class="field-label" for="theme-choice">THEME</label><select id="theme-choice"><option value="dark">Dark / default</option><option value="light">Light</option><option value="amoled">AMOLED / true black</option></select><label class="field-label">ACCENT COLOUR</label><div id="accent-picker" class="accent-picker"></div></article>
-           <article class="panel"><div class="panel-head"><div><div class="eyebrow">04 / AUTO-REFRESH</div><h2>Live updates</h2></div><span class="panel-symbol">⟳</span></div><p class="panel-description">The dashboard watches the OpenCode database file and refreshes automatically when it changes.</p><label class="field-label" for="refresh-interval">CHECK INTERVAL</label><select id="refresh-interval"><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="45">Every 45 seconds</option><option value="60">Every minute</option><option value="90">Every 90 seconds</option><option value="120">Every 2 minutes</option></select></article>
-           <article class="panel"><div class="panel-head"><div><div class="eyebrow">05 / SOFTWARE</div><h2>Automatic update check</h2></div><span class="panel-symbol">↻</span></div><p class="panel-description">Check the public GitHub releases for a newer version. Checks only contact GitHub; no dashboard data is sent.</p><div id="update-check-options" class="update-check-options" role="group" aria-label="Automatic update check frequency"><button type="button" data-update-frequency="never" aria-pressed="false">Never</button><button type="button" data-update-frequency="12h" aria-pressed="false">12H</button><button type="button" data-update-frequency="24h" aria-pressed="false">24H</button></div><div class="update-settings-actions"><button id="check-updates-now" class="secondary" type="button">Check Now</button><button id="install-update" class="primary hidden" type="button">Download &amp; Install Update</button></div><small id="update-check-status" class="update-check-status" role="status">Automatic checks are set to every 12 hours.</small></article>
-          <article class="panel"><div class="panel-head"><div><div class="eyebrow">06 / SERVICE</div><h2>Power control</h2></div><span class="panel-symbol">⏻</span></div><p class="panel-description">Restart relaunches the dashboard in a few seconds; shutdown stops it until you start it again. Both end every open session, so tabs ask you to sign in again.</p><div class="service-actions"><button id="service-restart" class="secondary" type="button">↻ &nbsp; Restart service</button><button id="service-shutdown" class="danger" type="button">⏻ &nbsp; Shutdown service</button></div><small id="service-message" class="service-message" role="status"></small></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">01 / DATA SOURCE</div><h2>OpenCode database</h2></div><span class="panel-symbol">▤</span></div><p class="panel-description">Choose your OpenCode V2 database. OpenCode Stats reads it without changing the file.</p><label class="field-label" for="db-path">DATABASE FILE</label><input id="db-path" type="text" spellcheck="false" placeholder="Path to opencode.db"></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">02 / CONNECTIVITY</div><h2>Server checks</h2></div><span class="panel-symbol">◉</span></div><p class="panel-description">Check trusted local model endpoints. Private endpoints from OpenCode are imported; only private addresses and localhost are allowed.</p><div id="server-fields"></div><button id="add-server" class="secondary">+ Add endpoint</button></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">03 / AUTO-START</div><h2>Start after sign-in</h2></div><span class="panel-symbol">⏱</span></div><p class="panel-description">On Windows, check every five minutes after you sign in and start OpenCode Stats if it is not already running.</p><label class="check-setting" for="autostart-enabled"><input id="autostart-enabled" type="checkbox" checked> Keep OpenCode Stats running</label><small id="autostart-status" class="setting-note">A per-user Windows scheduled task will be updated when you save.</small></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">04 / APPEARANCE</div><h2>Look & feel</h2></div><span class="panel-symbol">◐</span></div><p class="panel-description">Theme and accent are saved in this browser only.</p><label class="field-label" for="theme-choice">THEME</label><select id="theme-choice"><option value="dark">Dark / default</option><option value="light">Light</option><option value="amoled">AMOLED / true black</option></select><label class="field-label">ACCENT COLOUR</label><div id="accent-picker" class="accent-picker"></div></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">05 / AUTO-REFRESH</div><h2>Live updates</h2></div><span class="panel-symbol">⟳</span></div><p class="panel-description">Refresh dashboard data when your OpenCode database changes.</p><label class="field-label" for="refresh-interval">CHECK INTERVAL</label><select id="refresh-interval"><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="45">Every 45 seconds</option><option value="60">Every minute</option><option value="90">Every 90 seconds</option><option value="120">Every 2 minutes</option></select></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">06 / SOFTWARE</div><h2>Update checks</h2></div><span class="panel-symbol">↻</span></div><p class="panel-description">Check public GitHub releases for a newer version. No dashboard data is sent.</p><div id="update-check-options" class="update-check-options" role="group" aria-label="Automatic update check frequency"><button type="button" data-update-frequency="never" aria-pressed="false">Never</button><button type="button" data-update-frequency="12h" aria-pressed="false">12H</button><button type="button" data-update-frequency="24h" aria-pressed="false">24H</button></div><div class="update-settings-actions"><button id="check-updates-now" class="secondary" type="button">Check Now</button><button id="install-update" class="primary hidden" type="button">Download &amp; Install Update</button></div><small id="update-check-status" class="update-check-status" role="status">Automatic checks are set to every 12 hours.</small></article>
+            <article class="panel"><div class="panel-head"><div><div class="eyebrow">07 / SERVICE</div><h2>Power control</h2></div><span class="panel-symbol">⏻</span></div><p class="panel-description">Restart the dashboard or stop it until you launch it again. Open tabs stay signed in after restart.</p><div class="service-actions"><button id="service-restart" class="secondary" type="button">↻ &nbsp; Restart service</button><button id="service-shutdown" class="danger" type="button">⏻ &nbsp; Shutdown service</button></div><small id="service-message" class="service-message" role="status"></small></article>
           </div><div class="settings-actions"><span id="settings-message" role="status"></span><button id="save-config" class="primary">Save configuration ↗</button></div>
         </section>
         <section id="view-changelog" class="view hidden">
@@ -158,10 +181,130 @@
     <div id="changelog-content" class="changelog-content"></div>
     <div class="changelog-foot"><span>BUILT WITH CARE <i>✳</i></span><button id="changelog-done" class="primary" type="button">Continue to dashboard</button></div>
   </dialog>
+  <dialog id="password-dialog" class="settings-dialog" aria-labelledby="password-title">
+    <form id="password-form" novalidate>
+      <div class="settings-dialog-head"><div><div class="eyebrow">ACCOUNT SECURITY</div><h2 id="password-title">Change password</h2><p>Confirm your current password, then choose a new one.</p></div><button id="password-close" type="button" aria-label="Close password form">×</button></div>
+      <div class="settings-dialog-body">
+        <label class="field-label" for="password-current">CURRENT PASSWORD</label><input id="password-current" type="password" autocomplete="current-password" required>
+        <label class="field-label" for="password-new">NEW PASSWORD</label><input id="password-new" type="password" autocomplete="new-password" minlength="12" required>
+        <label class="field-label" for="password-confirm">CONFIRM NEW PASSWORD</label><input id="password-confirm" type="password" autocomplete="new-password" minlength="12" required>
+        <p id="password-error" class="form-error" role="alert"></p>
+      </div>
+      <div class="settings-dialog-foot"><button id="password-cancel" class="secondary" type="button">Cancel</button><button id="password-save" class="primary" type="submit">Update password</button></div>
+    </form>
+  </dialog>
   <dialog id="session-lost-dialog" class="session-lost-dialog" aria-labelledby="session-lost-title" aria-describedby="session-lost-message">
     <div class="session-lost-head"><div class="eyebrow">SESSION STATUS / OPEN CODE STATS</div><h2 id="session-lost-title">Signed out</h2></div>
     <p id="session-lost-message" class="session-lost-message">This session has been logged out for inactivity.</p>
     <div class="session-lost-foot"><button id="session-lost-ok" class="primary" type="button">Ok</button></div>
+  </dialog>
+  <dialog id="llm-server-dialog" class="llm-dialog" aria-labelledby="llm-dialog-title">
+    <form id="llm-server-form" novalidate>
+      <div class="llm-dialog-head">
+        <div><div class="eyebrow">SYSTEM / LLAMA-SERVER</div><h2 id="llm-dialog-title">Create a new LLM Server</h2><p id="llm-dialog-subtitle">The dashboard launches this process and supervises it locally.</p></div>
+        <button id="llm-dialog-close" type="button" aria-label="Close dialog">×</button>
+      </div>
+      <div class="llm-dialog-body">
+        <div class="llm-label-line"><label for="llm-name">SERVER NAME</label><button type="button" class="llm-help" data-tip="A display name for this managed process." aria-label="Server name: A display name for this managed process." aria-expanded="false">(?)</button></div>
+        <input id="llm-name" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="e.g. Qwen4 local" required>
+        <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-label="Executable: Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-expanded="false">(?)</button></div>
+        <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
+        <div class="llm-label-line"><label for="llm-model-directory">MODEL LIBRARY FOLDER</label><button type="button" class="llm-help" data-tip="Folder on the computer running this dashboard. Browse downloaded GGUF files here, or use it as the cache for an explicitly authorized download." aria-label="Model library folder: Folder on the computer running this dashboard; browse GGUF files or use as the download cache." aria-expanded="false">(?)</button></div>
+        <div class="llm-folder-controls"><input id="llm-model-directory" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Absolute path on the server"><button id="llm-browse-model-folder" class="secondary" type="button">Browse…</button><button id="llm-scan-models" class="secondary" type="button">Find models</button></div>
+        <small class="llm-hint">Have a downloaded model? Choose its folder, then select a GGUF below. No download is needed.</small>
+        <div class="llm-label-line"><label for="llm-model-source">MODEL SOURCE</label><button type="button" class="llm-help" data-tip="Local GGUF runs from disk without a download. Hugging Face ID downloads only after you explicitly allow it." aria-label="Model source: Local GGUF runs from disk; Hugging Face downloads require permission." aria-expanded="false">(?)</button></div>
+        <select id="llm-model-source"><option value="local">Downloaded GGUF (no download)</option><option value="huggingface">Hugging Face ID (download)</option></select>
+        <div id="llm-local-choice">
+          <label for="llm-model-select">AVAILABLE MODELS</label>
+          <select id="llm-model-select"><option value="">Select a model after scanning…</option></select>
+          <small id="llm-model-status" class="llm-hint" role="status" aria-live="polite"></small>
+        </div>
+        <div class="llm-label-line"><label for="llm-model">MODEL GGUF PATH OR HUGGING FACE ID</label><button type="button" class="llm-help" data-tip="Selecting a local model fills its absolute path. For a new model, enter org/repo:quant and allow downloading to the folder above." aria-label="Model: Select a local GGUF path or enter a Hugging Face org/repo:quant to download." aria-expanded="false">(?)</button></div>
+        <input id="llm-model" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Select a GGUF above or enter its absolute path" required>
+        <div id="llm-projector-choice">
+          <label for="llm-mmproj">MULTIMODAL PROJECTOR · OPTIONAL</label>
+          <select id="llm-mmproj"><option value="">None</option></select>
+          <small class="llm-hint">If the selected model has an mmproj GGUF, choose it to enable image input.</small>
+        </div>
+        <div id="llm-download-choice" class="hidden">
+          <label class="llm-check" for="llm-download-model"><input id="llm-download-model" type="checkbox"> Allow this server to download the model into the folder above</label>
+          <small class="llm-hint">Models can use many GB. Unchecked means this server will not start a Hugging Face download (including old saved definitions).</small>
+        </div>
+        <div class="llm-label-line"><label for="llm-host">HOST</label><button type="button" class="llm-help" data-tip="Network address to bind. Keep 127.0.0.1 for local-only access." aria-label="Host: Network address to bind. Keep 127.0.0.1 for local-only access." aria-expanded="false">(?)</button></div>
+        <input id="llm-host" type="text" maxlength="253" spellcheck="false" autocomplete="off" placeholder="127.0.0.1" value="127.0.0.1" required>
+        <div class="llm-field-split">
+          <div>
+            <div class="llm-label-line"><label for="llm-ctx-slider">CONTEXT WINDOW · <span id="llm-ctx-value" class="llm-ctx-value">64K</span></label><button type="button" class="llm-help" data-tip="Maximum context tokens (-c). Larger values use more memory." aria-label="Context window: Maximum context tokens (-c). Larger values use more memory." aria-expanded="false">(?)</button></div>
+            <input id="llm-ctx-slider" class="llm-slider" type="range" min="0" max="7" step="1" value="3" aria-describedby="llm-ctx-ticks">
+            <div id="llm-ctx-ticks" class="llm-slider-ticks" aria-hidden="true"><span>8K</span><span>64K</span><span>1024K</span></div>
+          </div>
+          <div>
+            <div class="llm-label-line"><label for="llm-budget-slider">REASONING BUDGET · <span id="llm-budget-value" class="llm-ctx-value">16K</span></label><button type="button" class="llm-help" data-tip="Maximum thinking tokens. Use 0 to disable the budget; type an exact number below if needed." aria-label="Reasoning budget: Maximum thinking tokens. Use 0 to disable the budget; type an exact number below if needed." aria-expanded="false">(?)</button></div>
+            <input id="llm-budget-slider" class="llm-slider" type="range" min="0" max="131072" step="1024" value="16384" aria-describedby="llm-budget-ticks">
+            <div id="llm-budget-ticks" class="llm-slider-ticks" aria-hidden="true"><span>0</span><span>64K</span><span>128K</span></div>
+          </div>
+        </div>
+        <div class="llm-field-split llm-after-sliders">
+          <div><div class="llm-label-line"><label for="llm-effort">REASONING EFFORT</label><button type="button" class="llm-help" data-tip="Requested thinking intensity: auto, low, medium or high." aria-label="Reasoning effort: Requested thinking intensity: auto, low, medium or high." aria-expanded="false">(?)</button></div><select id="llm-effort"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+          <div><div class="llm-label-line"><label for="llm-budget">EXACT BUDGET (TOKENS)</label><button type="button" class="llm-help" data-tip="Set a precise reasoning budget; the slider uses 1K steps but this field keeps any whole-number value." aria-label="Exact budget: Set a precise reasoning budget; the slider uses 1K steps but this field keeps any whole-number value." aria-expanded="false">(?)</button></div><input id="llm-budget" type="number" min="0" step="1" value="16384" inputmode="numeric" required></div>
+        </div>
+        <div class="llm-field-split">
+          <div><div class="llm-label-line"><label for="llm-port">PORT <span class="llm-required">· REQUIRED</span></label><button type="button" class="llm-help" data-tip="TCP port used by this server; each running instance needs its own port." aria-label="Port: TCP port used by this server; each running instance needs its own port." aria-expanded="false">(?)</button></div><input id="llm-port" type="number" min="1" max="65535" step="1" value="8080" inputmode="numeric" required></div>
+          <div><div class="llm-label-line"><label for="llm-parallel">PARALLEL SLOTS <span class="llm-required">· REQUIRED</span></label><button type="button" class="llm-help" data-tip="Number of concurrent request slots (-np)." aria-label="Parallel slots: Number of concurrent request slots (-np)." aria-expanded="false">(?)</button></div><input id="llm-parallel" type="number" min="1" max="1024" step="1" value="1" inputmode="numeric" required><small class="llm-hint">Concurrent requests handled by this server; independent of the global ready-model limit.</small></div>
+        </div>
+        <div class="llm-field-split">
+          <div><div class="llm-label-line"><label for="llm-temp">TEMPERATURE</label><button type="button" class="llm-help" data-tip="Controls sampling randomness: lower values are more predictable." aria-label="Temperature: Controls sampling randomness; lower values are more predictable." aria-expanded="false">(?)</button></div><input id="llm-temp" type="number" min="0" max="2" step="any" value="0.8"></div>
+          <div><div class="llm-label-line"><label for="llm-top-k">TOP-K</label><button type="button" class="llm-help" data-tip="Limits the candidate tokens considered at each sampling step." aria-label="Top-k: Limits candidate tokens considered at each sampling step." aria-expanded="false">(?)</button></div><input id="llm-top-k" type="number" min="0" step="1" value="40" inputmode="numeric"></div>
+        </div>
+        <div class="llm-label-line"><label for="llm-top-p">TOP-P</label><button type="button" class="llm-help" data-tip="Nucleus sampling probability threshold; smaller values narrow the candidates." aria-label="Top-p: Nucleus sampling probability threshold; smaller values narrow the candidates." aria-expanded="false">(?)</button></div>
+        <input id="llm-top-p" type="number" min="0" max="1" step="any" value="0.95">
+        <div class="llm-check-row"><label class="llm-check" for="llm-metrics"><input id="llm-metrics" type="checkbox" checked> Collect speed stats</label><button type="button" class="llm-help" data-tip="Expose llama.cpp's local metrics endpoint so this dashboard can show average prompt and generation tokens per second. Older builds may not support this flag." aria-label="Collect speed stats: Enable the local llama.cpp metrics endpoint to show average prompt and generation tokens per second." aria-expanded="false">(?)</button></div><small class="llm-hint">Shows prompt-processing and generation tokens/second on this server's dashboard card.</small>
+        <button id="llm-advanced-toggle" class="llm-advanced-toggle" type="button" aria-expanded="false" aria-controls="llm-advanced">▸ &nbsp;Show advanced settings</button>
+        <div id="llm-advanced" class="llm-advanced hidden">
+          <div class="llm-label-line"><label for="llm-n-gpu">GPU LAYERS (-ngl)</label><button type="button" class="llm-help" data-tip="How many model layers to place on the GPU; blank leaves llama-server's default." aria-label="GPU layers: How many model layers to place on the GPU; blank leaves llama-server's default." aria-expanded="false">(?)</button></div>
+          <input id="llm-n-gpu" type="number" min="0" step="1" placeholder="llama.cpp default" inputmode="numeric">
+          <div class="llm-field-split">
+            <div><div class="llm-label-line"><label for="llm-cors">CORS ORIGINS</label><button type="button" class="llm-help" data-tip="Allowed browser origins. 'localhost' restricts access to the server's own UI." aria-label="CORS origins: Allowed browser origins. localhost restricts access to the server's own UI." aria-expanded="false">(?)</button></div><input id="llm-cors" type="text" placeholder="e.g. localhost"></div>
+            <div><div class="llm-label-line"><label for="llm-load-mode">LOAD MODE</label><button type="button" class="llm-help" data-tip="Model loading strategy; mmap maps the model from disk." aria-label="Load mode: Model loading strategy; mmap maps the model from disk." aria-expanded="false">(?)</button></div><input id="llm-load-mode" type="text" placeholder="e.g. mmap"></div>
+            <div><div class="llm-label-line"><label for="llm-lazy-mode">LAZY MODE</label><button type="button" class="llm-help" data-tip="Read selected large tensors from disk on demand; on requires mmap." aria-label="Lazy mode: Read selected large tensors from disk on demand; on requires mmap." aria-expanded="false">(?)</button></div><select id="llm-lazy-mode"><option value="">Default</option><option value="on">On</option><option value="auto">Auto</option><option value="off">Off</option></select></div>
+            <div><div class="llm-label-line"><label for="llm-override-tensor">TENSOR OVERRIDE (-ot)</label><button type="button" class="llm-help" data-tip="Place matching tensors on a device, e.g. per_layer_token_embd=CPU." aria-label="Tensor override: Place matching tensors on a device, e.g. per_layer_token_embd=CPU." aria-expanded="false">(?)</button></div><input id="llm-override-tensor" type="text" placeholder="per_layer_token_embd=CPU"></div>
+            <div><div class="llm-label-line"><label for="llm-n-cpu-moe">CPU MOE LAYERS</label><button type="button" class="llm-help" data-tip="Keep expert weights of the first N MoE layers on the CPU." aria-label="CPU MoE layers: Keep expert weights of the first N MoE layers on the CPU." aria-expanded="false">(?)</button></div><input id="llm-n-cpu-moe" type="number" min="0" step="1" placeholder="Default"></div>
+            <div><div class="llm-label-line"><label for="llm-flash-attn">FLASH ATTENTION (-fa)</label><button type="button" class="llm-help" data-tip="Flash Attention mode: on, off, or automatic." aria-label="Flash Attention: Flash Attention mode: on, off, or automatic." aria-expanded="false">(?)</button></div><select id="llm-flash-attn"><option value="">Default</option><option value="on">On</option><option value="auto">Auto</option><option value="off">Off</option></select></div>
+            <div><div class="llm-label-line"><label for="llm-cache-k">KEY CACHE TYPE (-ctk)</label><button type="button" class="llm-help" data-tip="Precision or quantization used to store key KV-cache data, e.g. q8_0." aria-label="Key cache type: Precision or quantization used to store key KV-cache data." aria-expanded="false">(?)</button></div><input id="llm-cache-k" type="text" placeholder="e.g. q8_0"></div>
+            <div><div class="llm-label-line"><label for="llm-cache-v">VALUE CACHE TYPE (-ctv)</label><button type="button" class="llm-help" data-tip="Precision or quantization used to store value KV-cache data, e.g. q8_0." aria-label="Value cache type: Precision or quantization used to store value KV-cache data." aria-expanded="false">(?)</button></div><input id="llm-cache-v" type="text" placeholder="e.g. q8_0"></div>
+            <div><div class="llm-label-line"><label for="llm-min-p">MIN-P</label><button type="button" class="llm-help" data-tip="Minimum relative token probability used during sampling; 0 disables filtering." aria-label="Min-p: Minimum relative token probability used during sampling; 0 disables filtering." aria-expanded="false">(?)</button></div><input id="llm-min-p" type="number" min="0" max="1" step="any" placeholder="Default"></div>
+            <div><div class="llm-label-line"><label for="llm-sleep-idle">SLEEP IDLE SECONDS</label><button type="button" class="llm-help" data-tip="Seconds of inactivity before the server sleeps; -1 disables it, blank uses its default." aria-label="Sleep idle seconds: Seconds of inactivity before the server sleeps; -1 disables it, blank uses its default." aria-expanded="false">(?)</button></div><input id="llm-sleep-idle" type="number" min="-1" step="1" placeholder="Default"></div>
+          </div>
+          <div class="llm-check-row"><label class="llm-check" for="llm-no-mmproj-offload"><input id="llm-no-mmproj-offload" type="checkbox"> Keep multimodal projector off GPU</label><button type="button" class="llm-help" data-tip="Add --no-mmproj-offload to keep the projector on CPU." aria-label="Projector offload: Add --no-mmproj-offload to keep the projector on CPU." aria-expanded="false">(?)</button></div>
+          <div class="llm-arg-block">
+            <div class="llm-arg-head"><span class="micro-label">EXTRA ARGUMENTS <button type="button" class="llm-help" data-tip="For options without a dedicated field. Enter the long option name without leading dashes and its value; true adds a flag." aria-label="Extra arguments: For options without a dedicated field. Enter the long option name without leading dashes and its value; true adds a flag." aria-expanded="false">(?)</button></span><button id="llm-add-arg" class="text-link" type="button">+ ADD ARGUMENT</button></div>
+            <small class="llm-hint">Use <code>true</code> or <code>false</code> for flag-only switches; leave the value blank to omit an option.</small>
+            <div id="llm-extra-args"></div>
+          </div>
+          <div class="llm-arg-block">
+            <div class="llm-arg-head"><span class="micro-label">ENVIRONMENT VARIABLES <button type="button" class="llm-help" data-tip="Name/value pairs passed only to the llama-server child process." aria-label="Environment variables: Name/value pairs passed only to the llama-server child process." aria-expanded="false">(?)</button></span><button id="llm-add-env" class="text-link" type="button">+ ADD VARIABLE</button></div>
+            <div id="llm-env-vars"></div>
+          </div>
+          <div class="llm-check-row"><label class="llm-check" for="llm-enabled"><input id="llm-enabled" type="checkbox" checked> Enabled <small>· managed by the dashboard</small></label><button type="button" class="llm-help" data-tip="Disabled definitions remain saved but their processes are stopped." aria-label="Enabled: Disabled definitions remain saved but their processes are stopped." aria-expanded="false">(?)</button></div>
+          <div class="llm-check-row"><label class="llm-check" for="llm-desired"><input id="llm-desired" type="checkbox" checked> Keep running <small>· (re)start automatically when possible</small></label><button type="button" class="llm-help" data-tip="When enabled, automatically start and retry this process after it exits." aria-label="Keep running: When enabled, automatically start and retry this process after it exits." aria-expanded="false">(?)</button></div>
+        </div>
+        <p id="llm-form-error" class="form-error" role="alert"></p>
+      </div>
+      <div class="llm-dialog-foot">
+        <button id="llm-cancel" class="secondary" type="button">Cancel</button>
+        <button id="llm-save" class="primary" type="submit">Save server ↗</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="llm-folder-dialog" class="llm-dialog llm-folder-dialog" aria-labelledby="llm-folder-title">
+    <div class="llm-dialog-head"><div><div class="eyebrow">LOCAL MODEL LIBRARY</div><h2 id="llm-folder-title">Choose a folder on this computer</h2><p>Only folders on the dashboard's computer appear here; no files are uploaded.</p></div><button id="llm-folder-close" type="button" aria-label="Close folder browser">×</button></div>
+    <div class="llm-folder-body">
+      <label for="llm-folder-path">FOLDER PATH</label>
+      <div class="llm-folder-controls"><input id="llm-folder-path" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="e.g. E:\Models"><button id="llm-folder-open" class="secondary" type="button">Open</button></div>
+      <div id="llm-folder-list" class="llm-folder-list" role="group" aria-label="Subfolders"></div>
+      <small id="llm-folder-status" class="llm-hint" role="status"></small>
+    </div>
+    <div class="llm-dialog-foot"><button id="llm-folder-cancel" class="secondary" type="button">Cancel</button><button id="llm-folder-use" class="primary" type="button">Use this folder</button></div>
   </dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>

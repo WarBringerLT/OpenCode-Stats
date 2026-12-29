@@ -8,7 +8,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
 
 ## Non-negotiable boundaries
 
-- Never stage or publish `data/`, `.tls/`, OpenCode databases, message text,
+- Never stage or publish `data/`, `.tls/`, `AI_MODELS/`, GGUF weights, OpenCode databases, message text,
   credentials, keys, logs, recovery codes or `.env` files. Audit status and the
   staged diff before every commit/push.
 - Open OpenCode's source SQLite database read-only (`mode=ro`); never migrate,
@@ -37,7 +37,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
 - `analytics.py` — read-only OpenCode SQLite extraction and schema checks.
 - `recovery.py`; `scripts/reset_owner.py` — recovery cryptography and local
   owner reset; service must be stopped before reset.
-- `run.py` — Waitress loopback default; optional Hypercorn TLS via environment.
+- `run.py`, `tls_manager.py` — Hypercorn HTTPS on loopback by default; automatic local TLS or explicit certificates.
 - `templates/index.html`; `static/js/site.js`; `static/css/` — single-page UI,
   encrypted API client and theme/component styles.
 - `scripts/check_source.py`, `scripts/create_tls.py`, `scripts/next_version.py`,

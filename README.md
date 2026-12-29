@@ -11,6 +11,28 @@ machine. It does not upload prompts, message text, API keys or usage data. The
 project is public so that release metadata and signed-in update checks can work
 without a GitHub token; your dashboard and its data are not hosted by GitHub.
 
+## Install
+
+**With an AI assistant (recommended):** Copy one of these prompts into your AI
+harness or LLM. The link opens the installation instructions directly.
+
+**Set it up for me:**
+
+```text
+Have a look at this repository's guide at https://github.com/WarBringerLT/OpenCode-Stats/blob/master/INSTALL.md and follow its instructions to set up OpenCode Stats for me.
+```
+
+**Guide me while I do it myself:**
+
+```text
+Have a look at this repository's guide at https://github.com/WarBringerLT/OpenCode-Stats/blob/master/INSTALL.md and follow its instructions to guide me through setting up OpenCode Stats manually, one step at a time.
+```
+
+Prefer to work without an AI assistant? Follow **[INSTALL.md](INSTALL.md)**
+yourself. It covers the latest release ZIP, prerequisites, safe local setup
+and everyday operation. The quick-start commands below assume you are already
+inside the extracted app folder.
+
 ## Start
 
 From this folder:
@@ -21,7 +43,9 @@ python -m venv .venv
 .\.venv\Scripts\python run.py
 ```
 
-Visit **http://127.0.0.1:8787**. Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
+On first start the server generates a private CA and certificate in `.tls/`. Install **only `.tls/ca.crt`** as a trusted CA on this computer, then visit **https://localhost:8787**. Trust is not installed automatically; browsers may warn or disable Web Crypto until the CA is trusted. See [Private HTTPS on your network](#private-https-on-your-network) for trust and security details. Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
+
+After updating from an HTTP version, open the new HTTPS URL manually after trusting the CA; existing HTTP bookmarks and tabs will not redirect. HTTPS is a different browser origin, so sign in again.
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
@@ -31,19 +55,24 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
   the source database, with a content fingerprint to avoid unnecessary rereads.
 - **Projects and sessions** — activity grouped by project directory, plus
   useful summaries of the largest sessions.
-- **Models and tokens** — recorded model usage and clear distinctions between
-  fresh input, cached context, output and estimated user-written text.
+- **Models and tokens** — recorded model usage and a clear distinction between
+  new prompt input, reused context, generated output and estimated user-written text.
 - **Activity calendar and trends** — a year of session starts, daily token
   momentum and UTC peak-hour patterns.
-- **Private server monitoring** — response history for explicitly configured
-  localhost/private endpoints; public endpoints and credentials are rejected.
+- **LLM server management and monitoring** — manage llama-server processes,
+  limit ready models, release VRAM with native idle sleep or dashboard switching,
+  and view prompt/generation speed when the server supports metrics. Keep the
+  existing private endpoint ping and encrypted response-history monitor.
+- **Windows auto-start and account security** — optionally run a five-minute
+  per-user startup check after sign-in, and change the owner password from the
+  account menu.
 - **Personal appearance** — dark, AMOLED and light themes, eight accent choices,
   plus a responsive layout for smaller screens.
 
 ## First launch
 
 1. Install Python and create the virtual environment using the commands above.
-2. Start `run.py`, then open `http://127.0.0.1:8787`.
+2. Start `run.py`, trust `.tls/ca.crt`, then open `https://localhost:8787`.
 3. Create the local owner account with a unique password of at least 12
    characters. Initial account setup is restricted to loopback.
 4. Check **Configuration** if your `opencode.db` is in a non-default location.
@@ -92,23 +121,23 @@ intended for this project’s standard checkout layout.
 
 ### Private HTTPS on your network
 
-For remote browsers use HTTPS, not the plain HTTP LAN mode. Install the updated requirements, then generate a private CA and server certificate once. Replace the IP if your server's address is different:
+Start the default server once first to create `.tls/`. Its certificate covers localhost and loopback addresses. For remote browsers, generate a separate certificate for the actual server IP in a new directory (the generator never overwrites existing files). Replace the IP if your server's address is different:
 
 ```powershell
 $python = ".\.venv\Scripts\python"
 & $python -m pip install -r requirements.txt
-& $python scripts/create_tls.py --ip 192.168.0.102
+& $python scripts/create_tls.py --ip 192.168.0.102 --dir .tls/lan
 $env:OPENCODE_STATS_HOST = "0.0.0.0"
-$env:OPENCODE_STATS_TLS_CERT = "$PWD\.tls\server.crt"
-$env:OPENCODE_STATS_TLS_KEY = "$PWD\.tls\server.key"
+$env:OPENCODE_STATS_TLS_CERT = "$PWD\.tls/lan\server.crt"
+$env:OPENCODE_STATS_TLS_KEY = "$PWD\.tls/lan\server.key"
 & $python run.py
 ```
 
-Transfer **only `.tls/ca.crt`** to each device through a trusted channel and install it as a trusted CA in the device's settings; verify the certificate fingerprint through a separate trusted channel first. Android versions and Firefox settings differ: Firefox may need its own certificate trust configuration. Browser warning bypass alone may not enable Web Crypto. Then visit **https://192.168.0.102:8787**. The IP in the URL must match the certificate; reserve the address on your router. Initial owner setup remains local-only: use `https://127.0.0.1:8787` on the host after trusting the same CA there, or complete setup on loopback HTTP before starting HTTPS.
+Transfer **only `.tls/lan/ca.crt`** to each device through a trusted channel and install it as a trusted CA in the device's settings; verify the certificate fingerprint through a separate trusted channel first. Android versions and Firefox settings differ: Firefox may need its own certificate trust configuration. Browser warning bypass alone may not enable Web Crypto. Then visit **https://192.168.0.102:8787**. The IP in the URL must match the certificate; reserve the address on your router. Initial owner setup remains local-only: use `https://127.0.0.1:8787` on the host after trusting the same CA there.
 
-The `.tls` directory holds **private keys**, including the CA key. Never share, serve, or commit them. On Windows the generator removes inherited permissions and grants access to the generating account and SYSTEM; existing explicit permissions, administrators, owner rights and a compromised host may also allow access. Verify permissions and back them up securely. Trusting this CA allows it to issue certificates for other sites too; remove its trust on each device if compromised. The server certificate expires after 825 days; this generator does not yet renew it while preserving the CA, so regeneration requires devices to trust a new CA. It refuses to overwrite an existing directory.
+The certificate directories hold **private keys**, including the CA key. Never share, serve, or commit them. On Windows the generator removes inherited permissions and grants access to the generating account and SYSTEM; existing explicit permissions, administrators, owner rights and a compromised host may also allow access. Verify permissions and back them up securely. Trusting this CA allows it to issue certificates for other sites too; remove its trust on each device if compromised. The server certificate expires after 825 days; this generator does not yet renew it while preserving the CA, so regeneration requires devices to trust a new CA. It refuses to overwrite an existing directory.
 
-The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPENCODE_STATS_EXPOSE_LAN=1` but is unsafe and remote browsers may not offer Web Crypto on it. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely; losing the key makes app settings unreadable. A stolen password verifier can impersonate the owner. See [security limitations](docs/architecture.md#security-boundary).
+The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely; losing the key makes app settings unreadable. A stolen password verifier can impersonate the owner. See [security limitations](docs/architecture.md#security-boundary).
 
 ## Explore
 
@@ -116,7 +145,50 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 - **Activity calendar**: hover for messages and token totals; select a day for its session preview. The grid opens pinned to the newest days and keeps following them across refreshes until you scroll back to browse history. Underneath, a personalised 31-day recap estimates the words you sent, the tokens it generated (in 300-page books), sessions, your busiest day, messages exchanged and cached context. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
-- **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
+- **LLM servers**: create and manage local `llama-server` processes, save
+  llama.cpp arguments, and start, stop, restart, disable or remove a definition.
+  The form has help tips, paired context/reasoning-budget sliders, and dedicated
+  controls for offload, caching, CORS, sampling and idle-sleep options; extra
+  arguments and environment variables remain available. The executable field
+  reuses a saved path or checks PATH and a few common local install folders
+  without a full-disk search. Hugging Face model IDs launch with `-hf`.
+  **Downloaded models:** Choose a model library folder on the computer running
+  the dashboard (type an absolute path or use **Browse…**), select **Find models**
+  and pick a GGUF. Hugging Face snapshot folders and complete multi-file GGUFs
+  appear as single model choices; select an optional mmproj projector for
+  multimodal models. A local GGUF starts from disk without a download. For a new
+  model, switch the source to **Hugging Face ID**, enter `org/repo:quant`, select
+  the destination folder and explicitly check **Allow this server to download**.
+  Its `LLAMA_CACHE` is set only for that child process; if no folder is chosen,
+  the form suggests a nearby existing `AI_MODELS` folder or this installation's
+  `AI_MODELS` subfolder. Older HF definitions require a one-time edit to opt in;
+  they will not silently download on restart. Choosing a new folder does not
+  move previous downloads or remove anything from your old cache.
+  The watchdog retries a desired-running server after launch failure and the
+  page shows its bounded console output. Existing local/private provider
+  `baseURL` endpoints (root or `/v1`) remain monitored; public/credential-
+  bearing endpoints are not imported. Checks run every five minutes with
+  manual ping and encrypted 24-hour response history. To convert existing
+  PowerShell launch scripts without executing them, run:
+  `python scripts/import_llama_ps1.py path\to\start.ps1 path\to\another.ps1`.
+  Then import the generated `data/llama-servers-import.json` in the LLM Servers
+  page. Imports start disabled so you can review settings and enable models
+  individually rather than unexpectedly loading several into memory at once.
+  Set a ready-model limit and choose **Native sleep** (llama.cpp releases model
+  memory after idle time and reloads on the next request) or **Dashboard switch**
+  (an idle process is stopped before another starts). A process with an in-flight
+  request is never selected for automatic switching. **Collect speed stats**
+  enables llama.cpp's local `/metrics` endpoint and shows its average prompt
+  processing and generation tokens/second; unsupported older builds show no
+  rates. The ready-model limit applies to processes managed here; it does not
+  control unrelated llama-server processes you start outside the dashboard.
+- **Configuration → Auto-start**: on Windows, the checked setting installs a
+  per-user Task Scheduler entry triggered at sign-in and repeated every five
+  minutes. It checks the local status endpoint and starts `run.py` only if this
+  installation is not answering. Uncheck it and save to remove the task.
+- **Account menu → Change password**: verify the current password and set a new
+  one (minimum 12 characters). Settings and active tab sessions are re-encrypted
+  for the new verifier; other signed-in tabs remain active.
 - **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Open tabs stay signed in across a restart and reload automatically into the new build. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 - **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
 
