@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/static/css/monitor.css?v={{ assets['css/monitor.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/llm-servers.css?v={{ assets['css/llm-servers.css']|default(version, true) }}">
   <script defer src="/static/js/site.js?v={{ assets['js/site.js']|default(version, true) }}"></script>
+  <script defer src="/static/js/snow.js?v={{ assets['js/snow.js']|default(version, true) }}"></script>
 </head>
 <body>
   <div id="loading-screen" class="loading-screen" role="status" aria-live="polite" aria-label="Loading OpenCode Stats">
@@ -31,7 +32,6 @@
   <div class="ambient" aria-hidden="true"></div>
   <main id="auth" class="auth-shell">
     <section class="auth-story">
-      <div class="brand-mark"><span class="mark">⌁</span> <strong>OpenCode<span class="accent-text"> / </span>Stats</strong></div>
       <div class="story-copy">
         <div class="eyebrow"><span class="live-dot"></span> PRIVATE WORKSPACE INTELLIGENCE</div>
         <h1>See the shape<br>of your <em>work.</em></h1>
@@ -41,7 +41,7 @@
       <div class="story-foot">LOCAL FIRST <span>✦</span> NO CLOUD ACCOUNT <span>✦</span> YOUR DATA STAYS YOURS</div>
     </section>
     <section class="auth-side">
-      <div class="auth-top">A QUIETER VIEW OF EVERYTHING YOU DO <span>✧</span></div>
+      <div class="auth-brand"><img src="/static/favicon.svg?v={{ assets['favicon.svg']|default(version, true) }}" alt="" width="42" height="42"><strong>OpenCode Stats</strong><span class="auth-brand-version">version: <b>{{ version }}</b></span></div>
       <div class="auth-card">
         <div class="shield-icon">✳</div>
         <div class="eyebrow">SECURE ACCESS <span class="line"></span> 001</div>
