@@ -182,52 +182,68 @@
         <button id="llm-dialog-close" type="button" aria-label="Close dialog">×</button>
       </div>
       <div class="llm-dialog-body">
-        <label for="llm-name">SERVER NAME</label>
+        <div class="llm-label-line"><label for="llm-name">SERVER NAME</label><button type="button" class="llm-help" data-tip="A display name for this managed process." aria-label="Server name: A display name for this managed process." aria-expanded="false">(?)</button></div>
         <input id="llm-name" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="e.g. Qwen4 local" required>
-        <label for="llm-executable">LLAMA-SERVER EXECUTABLE</label>
+        <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-label="Executable: Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-expanded="false">(?)</button></div>
         <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
-        <label for="llm-model">MODEL FILE PATH OR HUGGING FACE ID</label>
+        <div class="llm-label-line"><label for="llm-model">MODEL FILE PATH OR HUGGING FACE ID</label><button type="button" class="llm-help" data-tip="Local GGUF path or Hugging Face org/repo:quant; the latter launches with -hf." aria-label="Model: Local GGUF path or Hugging Face org/repo:quant; the latter launches with -hf." aria-expanded="false">(?)</button></div>
         <input id="llm-model" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Path to a .gguf file, or org/model for Hugging Face" required>
-        <label for="llm-host">HOST</label>
+        <div class="llm-label-line"><label for="llm-host">HOST</label><button type="button" class="llm-help" data-tip="Network address to bind. Keep 127.0.0.1 for local-only access." aria-label="Host: Network address to bind. Keep 127.0.0.1 for local-only access." aria-expanded="false">(?)</button></div>
         <input id="llm-host" type="text" maxlength="253" spellcheck="false" autocomplete="off" placeholder="127.0.0.1" value="127.0.0.1" required>
         <div class="llm-field-split">
           <div>
-            <label for="llm-ctx-slider">CONTEXT WINDOW · <span id="llm-ctx-value" class="llm-ctx-value">64K</span></label>
+            <div class="llm-label-line"><label for="llm-ctx-slider">CONTEXT WINDOW · <span id="llm-ctx-value" class="llm-ctx-value">64K</span></label><button type="button" class="llm-help" data-tip="Maximum context tokens (-c). Larger values use more memory." aria-label="Context window: Maximum context tokens (-c). Larger values use more memory." aria-expanded="false">(?)</button></div>
             <input id="llm-ctx-slider" class="llm-slider" type="range" min="0" max="7" step="1" value="3" aria-describedby="llm-ctx-ticks">
             <div id="llm-ctx-ticks" class="llm-slider-ticks" aria-hidden="true"><span>8K</span><span>64K</span><span>1024K</span></div>
           </div>
           <div>
-            <label for="llm-effort">REASONING EFFORT</label>
-            <select id="llm-effort"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+            <div class="llm-label-line"><label for="llm-budget-slider">REASONING BUDGET · <span id="llm-budget-value" class="llm-ctx-value">16K</span></label><button type="button" class="llm-help" data-tip="Maximum thinking tokens. Use 0 to disable the budget; type an exact number below if needed." aria-label="Reasoning budget: Maximum thinking tokens. Use 0 to disable the budget; type an exact number below if needed." aria-expanded="false">(?)</button></div>
+            <input id="llm-budget-slider" class="llm-slider" type="range" min="0" max="131072" step="1024" value="16384" aria-describedby="llm-budget-ticks">
+            <div id="llm-budget-ticks" class="llm-slider-ticks" aria-hidden="true"><span>0</span><span>64K</span><span>128K</span></div>
           </div>
         </div>
-        <label for="llm-budget">REASONING BUDGET (TOKENS)</label>
-        <input id="llm-budget" type="number" min="0" step="1024" value="16384" inputmode="numeric" required>
-        <div class="llm-field-split">
-          <div><label for="llm-port">PORT <span class="llm-required">· REQUIRED</span></label><input id="llm-port" type="number" min="1" max="65535" step="1" value="8080" inputmode="numeric" required></div>
-          <div><label for="llm-parallel">PARALLEL SLOTS <span class="llm-required">· REQUIRED</span></label><input id="llm-parallel" type="number" min="1" max="1024" step="1" value="1" inputmode="numeric" required></div>
+        <div class="llm-field-split llm-after-sliders">
+          <div><div class="llm-label-line"><label for="llm-effort">REASONING EFFORT</label><button type="button" class="llm-help" data-tip="Requested thinking intensity: auto, low, medium or high." aria-label="Reasoning effort: Requested thinking intensity: auto, low, medium or high." aria-expanded="false">(?)</button></div><select id="llm-effort"><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+          <div><div class="llm-label-line"><label for="llm-budget">EXACT BUDGET (TOKENS)</label><button type="button" class="llm-help" data-tip="Set a precise reasoning budget; the slider uses 1K steps but this field keeps any whole-number value." aria-label="Exact budget: Set a precise reasoning budget; the slider uses 1K steps but this field keeps any whole-number value." aria-expanded="false">(?)</button></div><input id="llm-budget" type="number" min="0" step="1" value="16384" inputmode="numeric" required></div>
         </div>
         <div class="llm-field-split">
-          <div><label for="llm-temp">TEMPERATURE</label><input id="llm-temp" type="number" min="0" max="2" step="0.05" value="0.8"></div>
-          <div><label for="llm-top-k">TOP-K</label><input id="llm-top-k" type="number" step="1" value="40" inputmode="numeric"></div>
+          <div><div class="llm-label-line"><label for="llm-port">PORT <span class="llm-required">· REQUIRED</span></label><button type="button" class="llm-help" data-tip="TCP port used by this server; each running instance needs its own port." aria-label="Port: TCP port used by this server; each running instance needs its own port." aria-expanded="false">(?)</button></div><input id="llm-port" type="number" min="1" max="65535" step="1" value="8080" inputmode="numeric" required></div>
+          <div><div class="llm-label-line"><label for="llm-parallel">PARALLEL SLOTS <span class="llm-required">· REQUIRED</span></label><button type="button" class="llm-help" data-tip="Number of concurrent request slots (-np)." aria-label="Parallel slots: Number of concurrent request slots (-np)." aria-expanded="false">(?)</button></div><input id="llm-parallel" type="number" min="1" max="1024" step="1" value="1" inputmode="numeric" required></div>
         </div>
-        <label for="llm-top-p">TOP-P</label>
-        <input id="llm-top-p" type="number" min="0" max="1" step="0.01" value="0.95">
+        <div class="llm-field-split">
+          <div><div class="llm-label-line"><label for="llm-temp">TEMPERATURE</label><button type="button" class="llm-help" data-tip="Controls sampling randomness: lower values are more predictable." aria-label="Temperature: Controls sampling randomness; lower values are more predictable." aria-expanded="false">(?)</button></div><input id="llm-temp" type="number" min="0" max="2" step="any" value="0.8"></div>
+          <div><div class="llm-label-line"><label for="llm-top-k">TOP-K</label><button type="button" class="llm-help" data-tip="Limits the candidate tokens considered at each sampling step." aria-label="Top-k: Limits candidate tokens considered at each sampling step." aria-expanded="false">(?)</button></div><input id="llm-top-k" type="number" min="0" step="1" value="40" inputmode="numeric"></div>
+        </div>
+        <div class="llm-label-line"><label for="llm-top-p">TOP-P</label><button type="button" class="llm-help" data-tip="Nucleus sampling probability threshold; smaller values narrow the candidates." aria-label="Top-p: Nucleus sampling probability threshold; smaller values narrow the candidates." aria-expanded="false">(?)</button></div>
+        <input id="llm-top-p" type="number" min="0" max="1" step="any" value="0.95">
         <button id="llm-advanced-toggle" class="llm-advanced-toggle" type="button" aria-expanded="false" aria-controls="llm-advanced">▸ &nbsp;Show advanced settings</button>
         <div id="llm-advanced" class="llm-advanced hidden">
-          <label for="llm-n-gpu">GPU LAYERS (--n-gpu-layers)</label>
+          <div class="llm-label-line"><label for="llm-n-gpu">GPU LAYERS (-ngl)</label><button type="button" class="llm-help" data-tip="How many model layers to place on the GPU; blank leaves llama-server's default." aria-label="GPU layers: How many model layers to place on the GPU; blank leaves llama-server's default." aria-expanded="false">(?)</button></div>
           <input id="llm-n-gpu" type="number" min="0" step="1" placeholder="llama.cpp default" inputmode="numeric">
+          <div class="llm-field-split">
+            <div><div class="llm-label-line"><label for="llm-cors">CORS ORIGINS</label><button type="button" class="llm-help" data-tip="Allowed browser origins. 'localhost' restricts access to the server's own UI." aria-label="CORS origins: Allowed browser origins. localhost restricts access to the server's own UI." aria-expanded="false">(?)</button></div><input id="llm-cors" type="text" placeholder="e.g. localhost"></div>
+            <div><div class="llm-label-line"><label for="llm-load-mode">LOAD MODE</label><button type="button" class="llm-help" data-tip="Model loading strategy; mmap maps the model from disk." aria-label="Load mode: Model loading strategy; mmap maps the model from disk." aria-expanded="false">(?)</button></div><input id="llm-load-mode" type="text" placeholder="e.g. mmap"></div>
+            <div><div class="llm-label-line"><label for="llm-lazy-mode">LAZY MODE</label><button type="button" class="llm-help" data-tip="Read selected large tensors from disk on demand; on requires mmap." aria-label="Lazy mode: Read selected large tensors from disk on demand; on requires mmap." aria-expanded="false">(?)</button></div><select id="llm-lazy-mode"><option value="">Default</option><option value="on">On</option><option value="auto">Auto</option><option value="off">Off</option></select></div>
+            <div><div class="llm-label-line"><label for="llm-override-tensor">TENSOR OVERRIDE (-ot)</label><button type="button" class="llm-help" data-tip="Place matching tensors on a device, e.g. per_layer_token_embd=CPU." aria-label="Tensor override: Place matching tensors on a device, e.g. per_layer_token_embd=CPU." aria-expanded="false">(?)</button></div><input id="llm-override-tensor" type="text" placeholder="per_layer_token_embd=CPU"></div>
+            <div><div class="llm-label-line"><label for="llm-n-cpu-moe">CPU MOE LAYERS</label><button type="button" class="llm-help" data-tip="Keep expert weights of the first N MoE layers on the CPU." aria-label="CPU MoE layers: Keep expert weights of the first N MoE layers on the CPU." aria-expanded="false">(?)</button></div><input id="llm-n-cpu-moe" type="number" min="0" step="1" placeholder="Default"></div>
+            <div><div class="llm-label-line"><label for="llm-flash-attn">FLASH ATTENTION (-fa)</label><button type="button" class="llm-help" data-tip="Flash Attention mode: on, off, or automatic." aria-label="Flash Attention: Flash Attention mode: on, off, or automatic." aria-expanded="false">(?)</button></div><select id="llm-flash-attn"><option value="">Default</option><option value="on">On</option><option value="auto">Auto</option><option value="off">Off</option></select></div>
+            <div><div class="llm-label-line"><label for="llm-cache-k">KEY CACHE TYPE (-ctk)</label><button type="button" class="llm-help" data-tip="Precision or quantization used to store key KV-cache data, e.g. q8_0." aria-label="Key cache type: Precision or quantization used to store key KV-cache data." aria-expanded="false">(?)</button></div><input id="llm-cache-k" type="text" placeholder="e.g. q8_0"></div>
+            <div><div class="llm-label-line"><label for="llm-cache-v">VALUE CACHE TYPE (-ctv)</label><button type="button" class="llm-help" data-tip="Precision or quantization used to store value KV-cache data, e.g. q8_0." aria-label="Value cache type: Precision or quantization used to store value KV-cache data." aria-expanded="false">(?)</button></div><input id="llm-cache-v" type="text" placeholder="e.g. q8_0"></div>
+            <div><div class="llm-label-line"><label for="llm-min-p">MIN-P</label><button type="button" class="llm-help" data-tip="Minimum relative token probability used during sampling; 0 disables filtering." aria-label="Min-p: Minimum relative token probability used during sampling; 0 disables filtering." aria-expanded="false">(?)</button></div><input id="llm-min-p" type="number" min="0" max="1" step="any" placeholder="Default"></div>
+            <div><div class="llm-label-line"><label for="llm-sleep-idle">SLEEP IDLE SECONDS</label><button type="button" class="llm-help" data-tip="Seconds of inactivity before the server sleeps; -1 disables it, blank uses its default." aria-label="Sleep idle seconds: Seconds of inactivity before the server sleeps; -1 disables it, blank uses its default." aria-expanded="false">(?)</button></div><input id="llm-sleep-idle" type="number" min="-1" step="1" placeholder="Default"></div>
+          </div>
+          <div class="llm-check-row"><label class="llm-check" for="llm-no-mmproj-offload"><input id="llm-no-mmproj-offload" type="checkbox"> Keep multimodal projector off GPU</label><button type="button" class="llm-help" data-tip="Add --no-mmproj-offload to keep the projector on CPU." aria-label="Projector offload: Add --no-mmproj-offload to keep the projector on CPU." aria-expanded="false">(?)</button></div>
           <div class="llm-arg-block">
-            <div class="llm-arg-head"><span class="micro-label">EXTRA ARGUMENTS</span><button id="llm-add-arg" class="text-link" type="button">+ ADD ARGUMENT</button></div>
+            <div class="llm-arg-head"><span class="micro-label">EXTRA ARGUMENTS <button type="button" class="llm-help" data-tip="For options without a dedicated field. Enter the long option name without leading dashes and its value; true adds a flag." aria-label="Extra arguments: For options without a dedicated field. Enter the long option name without leading dashes and its value; true adds a flag." aria-expanded="false">(?)</button></span><button id="llm-add-arg" class="text-link" type="button">+ ADD ARGUMENT</button></div>
             <small class="llm-hint">Use <code>true</code> or <code>false</code> for flag-only switches; leave the value blank to omit an option.</small>
             <div id="llm-extra-args"></div>
           </div>
           <div class="llm-arg-block">
-            <div class="llm-arg-head"><span class="micro-label">ENVIRONMENT VARIABLES</span><button id="llm-add-env" class="text-link" type="button">+ ADD VARIABLE</button></div>
+            <div class="llm-arg-head"><span class="micro-label">ENVIRONMENT VARIABLES <button type="button" class="llm-help" data-tip="Name/value pairs passed only to the llama-server child process." aria-label="Environment variables: Name/value pairs passed only to the llama-server child process." aria-expanded="false">(?)</button></span><button id="llm-add-env" class="text-link" type="button">+ ADD VARIABLE</button></div>
             <div id="llm-env-vars"></div>
           </div>
-          <label class="llm-check" for="llm-enabled"><input id="llm-enabled" type="checkbox" checked> Enabled <small>· managed by the dashboard</small></label>
-          <label class="llm-check" for="llm-desired"><input id="llm-desired" type="checkbox" checked> Keep running <small>· (re)start automatically when possible</small></label>
+          <div class="llm-check-row"><label class="llm-check" for="llm-enabled"><input id="llm-enabled" type="checkbox" checked> Enabled <small>· managed by the dashboard</small></label><button type="button" class="llm-help" data-tip="Disabled definitions remain saved but their processes are stopped." aria-label="Enabled: Disabled definitions remain saved but their processes are stopped." aria-expanded="false">(?)</button></div>
+          <div class="llm-check-row"><label class="llm-check" for="llm-desired"><input id="llm-desired" type="checkbox" checked> Keep running <small>· (re)start automatically when possible</small></label><button type="button" class="llm-help" data-tip="When enabled, automatically start and retry this process after it exits." aria-label="Keep running: When enabled, automatically start and retry this process after it exits." aria-expanded="false">(?)</button></div>
         </div>
         <p id="llm-form-error" class="form-error" role="alert"></p>
       </div>
