@@ -60,6 +60,17 @@ def unb64(value: str, limit: int = 2048) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
+def github_json(url: str):
+    """Fetch a public GitHub API URL; only ever called with constants built in-app."""
+    req = Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "OpenCode-Stats-update-check",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with build_opener(ProxyHandler({})).open(req, timeout=8) as response:
+        return json.loads(response.read(1_000_001))
+
+
 def default_database() -> str:
     return str(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
 
@@ -592,15 +603,6 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.get("/api/updates")
     def updates():
         """Return public GitHub release notes, including commits since the previous release."""
-        def github_json(url):
-            req = Request(url, headers={
-                "Accept": "application/vnd.github+json",
-                "User-Agent": "OpenCode-Stats-update-check",
-                "X-GitHub-Api-Version": "2022-11-28",
-            })
-            with build_opener(ProxyHandler({})).open(req, timeout=8) as response:
-                return json.loads(response.read(1_000_001))
-
         try:
             releases = github_json(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20")
             releases = [r for r in releases if not r.get("draft") and not r.get("prerelease")]
@@ -649,6 +651,40 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         except (OSError, ValueError, KeyError, TypeError) as exc:
             app.logger.info("GitHub release check unavailable: %s", exc)
             return jsonify({"current": app_version, "available": False, "error": "Release check unavailable."}), 503
+
+    @app.get("/api/changelog")
+    def changelog_feed():
+        """Return one page of the public GitHub release history for the in-app changelog.
+
+        The browser never calls GitHub directly (CSP connect-src 'self'); this is
+        the same trusted, read-only source the update check already uses.
+        """
+        try:
+            page = int(request.args.get("page", 1))
+            per_page = int(request.args.get("per_page", 5))
+        except ValueError:
+            return fail("Invalid pagination.", 400)
+        page = max(1, min(page, 100))
+        per_page = max(1, min(per_page, 20))
+        try:
+            batch = github_json(
+                f"https://api.github.com/repos/{GITHUB_REPO}/releases"
+                f"?per_page={per_page}&page={page}")
+            if not isinstance(batch, list):
+                raise ValueError("Unexpected GitHub response.")
+            releases = [{
+                "tag": str(item.get("tag_name") or ""),
+                "url": str(item.get("html_url") or ""),
+                "date": str(item.get("published_at") or item.get("created_at") or ""),
+                "body": str(item.get("body") or "")[:8000],
+            } for item in batch if not item.get("draft") and not item.get("prerelease")]
+            # has_more follows the raw batch size: filtering drafts/prereleases
+            # must not make pagination stop early.
+            return jsonify({"page": page, "per_page": per_page,
+                            "has_more": len(batch) == per_page, "releases": releases})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            app.logger.info("Changelog feed unavailable: %s", exc)
+            return jsonify({"error": "Changelog unavailable."}), 503
 
     @app.post("/api/updates/acknowledge")
     def update_acknowledge():

@@ -78,7 +78,9 @@ the default is 12 hours. **Check Now** performs an immediate check regardless of
 the automatic schedule. A newer release shows the top update banner and enables
 **Download & Install Update**. If already current, Check Now shows a small
 theme-aware toast. Release notes and the commits since the previous published
-release are shown in the animated changelog. The updater preserves local data
+release are shown in the animated changelog; its **Full Changelog** compare link
+opens GitHub, and the sidebar **Changelog** page lists the complete history.
+The updater preserves local data
 and TLS files, restarts `run.py`, then refreshes the browser after the new
 version responds.
 
@@ -109,11 +111,12 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 ## Explore
 
 - **Overview**: daily token trend with toggleable series and an automatically scaled axis; the trend window shortens to the earliest available day when there is less than 90 days of history. Last 365 days of sessions, busiest hours (UTC), leading projects. Select a point on the trend for its token totals.
-- **Activity calendar**: hover for messages and token totals; select a day for its session preview. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
+- **Activity calendar**: hover for messages and token totals; select a day for its session preview. The grid opens pinned to the newest days and keeps following them across refreshes until you scroll back to browse history. Underneath, a personalised 31-day recap estimates the words you sent, the tokens it generated (in 300-page books), sessions, your busiest day, messages exchanged and cached context. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
 - **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
 - **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Both sign out every open tab. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
+- **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
 
 Read [the architecture and data guide](docs/architecture.md) and [the product brief](docs/brief.md) before extending the app.
 

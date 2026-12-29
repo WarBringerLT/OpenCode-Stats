@@ -58,6 +58,7 @@
         <div class="nav-heading side-label">SYSTEM</div>
         <button class="nav-item" data-view="servers"><span>◉</span><span class="side-label">LLM servers</span></button>
         <button class="nav-item" data-view="config"><span>⚙</span><span class="side-label">Configuration</span></button>
+        <button class="nav-item" data-view="changelog"><span>📜</span><span class="side-label">Changelog</span></button>
       </nav>
       <div class="sidebar-bottom">
         <div class="side-status"><span class="live-dot"></span><button id="version-link" class="version-link side-label" type="button" aria-label="Open release notes">Version: <span id="app-version"></span></button></div>
@@ -101,7 +102,7 @@
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">THE RHYTHM</div><h2>Your peak hours</h2></div><span class="panel-symbol">◷</span></div><p class="panel-description">When new sessions tend to begin · UTC</p><div id="hours-chart" class="hours-chart" role="img" aria-label="Sessions started by hour of day"></div><div class="hours-axis" aria-hidden="true"><span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span></div><div id="peak-label" class="peak-label">—</div><div id="rhythm-insights" class="rhythm-insights"></div></article>
           </div>
           <div class="grid-two lower-grid">
-            <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">CONSISTENCY IS A SUPERPOWER</div><h2>365 days of making</h2></div><span id="calendar-total" class="cal-total">— SESSIONS</span></div><p class="calendar-help">Hover for a quick look · select a day to explore its sessions</p><div class="calendar-scroll"><div id="calendar" class="calendar" role="group" aria-label="Session activity for the last 365 days"></div></div><div class="calendar-footer"><span>LESS</span><div class="swatches"><i></i><i></i><i></i><i></i><i></i></div><span>MORE</span><span id="active-days" class="active-days">— ACTIVE DAYS</span></div></article>
+            <article class="panel panel-wide"><div class="panel-head"><div><div class="eyebrow">CONSISTENCY IS A SUPERPOWER</div><h2>365 days of making</h2></div><span id="calendar-total" class="cal-total">— SESSIONS</span></div><p class="calendar-help">Hover for a quick look · select a day to explore its sessions</p><div class="calendar-scroll"><div id="calendar" class="calendar" role="group" aria-label="Session activity for the last 365 days"></div></div><div class="calendar-footer"><span>LESS</span><div class="swatches"><i></i><i></i><i></i><i></i><i></i></div><span>MORE</span><span id="active-days" class="active-days">— ACTIVE DAYS</span></div><div id="calendar-facts" class="calendar-facts"></div></article>
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">WHERE YOUR ENERGY GOES</div><h2>Active projects</h2></div><button class="text-link" data-view="projects">VIEW ALL ↗</button></div><p class="panel-description">Ranked by sessions in the last 30 days</p><div id="project-preview" class="project-list"></div></article>
           </div>
           <div class="bottom-caption">BUILT FOR THE LONG RUN <span>✳</span> LAST REFRESHED <time id="updated-at">—</time></div>
@@ -125,6 +126,12 @@
            <article class="panel"><div class="panel-head"><div><div class="eyebrow">05 / SOFTWARE</div><h2>Automatic update check</h2></div><span class="panel-symbol">↻</span></div><p class="panel-description">Check the public GitHub releases for a newer version. Checks only contact GitHub; no dashboard data is sent.</p><div id="update-check-options" class="update-check-options" role="group" aria-label="Automatic update check frequency"><button type="button" data-update-frequency="never" aria-pressed="false">Never</button><button type="button" data-update-frequency="12h" aria-pressed="false">12H</button><button type="button" data-update-frequency="24h" aria-pressed="false">24H</button></div><div class="update-settings-actions"><button id="check-updates-now" class="secondary" type="button">Check Now</button><button id="install-update" class="primary hidden" type="button">Download &amp; Install Update</button></div><small id="update-check-status" class="update-check-status" role="status">Automatic checks are set to every 12 hours.</small></article>
           <article class="panel"><div class="panel-head"><div><div class="eyebrow">06 / SERVICE</div><h2>Power control</h2></div><span class="panel-symbol">⏻</span></div><p class="panel-description">Restart relaunches the dashboard in a few seconds; shutdown stops it until you start it again. Both end every open session, so tabs ask you to sign in again.</p><div class="service-actions"><button id="service-restart" class="secondary" type="button">↻ &nbsp; Restart service</button><button id="service-shutdown" class="danger" type="button">⏻ &nbsp; Shutdown service</button></div><small id="service-message" class="service-message" role="status"></small></article>
           </div><div class="settings-actions"><span id="settings-message" role="status"></span><button id="save-config" class="primary">Save configuration ↗</button></div>
+        </section>
+        <section id="view-changelog" class="view hidden">
+          <div class="page-heading"><div><div class="eyebrow">SYSTEM / RELEASE HISTORY</div><h1>Every release, <em>in order.</em></h1><p>The full public changelog of OpenCode Stats — pulled live from GitHub, newest first. Scroll and more releases load as you go.</p></div></div>
+          <div id="changelog-feed" class="changelog-feed"></div>
+          <div id="changelog-status" class="changelog-status hidden" role="status"></div>
+          <div id="changelog-sentinel" class="changelog-sentinel" aria-hidden="true"></div>
         </section>
       </main>
     </div>
