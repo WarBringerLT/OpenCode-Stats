@@ -412,7 +412,10 @@ class DashboardTests(unittest.TestCase):
         legacy_root.mkdir()
         legacy_notice = legacy_root / "update-notice.txt"
         legacy_notice.write_text("1.2.4", encoding="utf-8")
-        with patch("app.__file__", str(legacy_root / "app.py")):
+        # The release check stays mocked here too: the legacy-path assertion must
+        # not depend on live GitHub availability or rate limits.
+        with patch("app.__file__", str(legacy_root / "app.py")), \
+                patch("app.build_opener", return_value=opener):
             status, result = session.get("/api/updates")
             self.assertEqual(status, 200, result)
             self.assertEqual(result["updated_to"], "1.2.4")
