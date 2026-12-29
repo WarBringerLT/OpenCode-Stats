@@ -380,6 +380,8 @@ class DashboardTests(unittest.TestCase):
             {"sha": "a" * 40, "commit": {"message": "Add setting\n\nDetails"}},
             {"sha": "b" * 40, "commit": {"message": "Fix release workflow"}},
         ]}
+        data_notice = self.folder / "app" / "update-notice.txt"
+        data_notice.write_text("1.2.4", encoding="utf-8")
         opener = type("FakeOpener", (), {
             "open": lambda _self, request, timeout: Response(
                 releases if "/releases?" in request.full_url else comparison
@@ -397,6 +399,20 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result["commits"][0]["url"],
                          f"https://github.com/WarBringerLT/OpenCode-Stats/commit/{'a' * 40}")
         self.assertEqual(result["asset_url"], releases[0]["assets"][0]["browser_download_url"])
+        self.assertEqual(result["updated_to"], "1.2.4")
+        self.assertEqual(session.post("/api/updates/acknowledge")[0], 200)
+        self.assertFalse(data_notice.exists())
+
+        legacy_root = self.folder / "legacy-install"
+        legacy_root.mkdir()
+        legacy_notice = legacy_root / "update-notice.txt"
+        legacy_notice.write_text("1.2.4", encoding="utf-8")
+        with patch("app.__file__", str(legacy_root / "app.py")):
+            status, result = session.get("/api/updates")
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["updated_to"], "1.2.4")
+            self.assertEqual(session.post("/api/updates/acknowledge")[0], 200)
+        self.assertFalse(legacy_notice.exists())
 
     def test_update_apply_stages_release_from_successful_check_response(self):
         class Response:
@@ -443,6 +459,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 202, result)
         self.assertEqual(result["ok"], True)
         popen.assert_called_once()
+        self.assertEqual(Path(popen.call_args.args[0][5]), self.folder / "app")
         archive_path = Path(popen.call_args.args[0][2])
         self.addCleanup(archive_path.unlink, missing_ok=True)
         self.assertTrue(archive_path.is_file())

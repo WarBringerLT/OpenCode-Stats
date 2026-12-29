@@ -682,6 +682,15 @@ function showChangelog(info, heading) {
   }
   dialog.showModal();
 }
+async function openVersionChangelog() {
+  try {
+    if (!releaseInfo) releaseInfo = await api("/api/updates");
+    const version = releaseInfo.updated_to || releaseInfo.latest || releaseInfo.current;
+    showChangelog(releaseInfo, `What’s new in ${version}`);
+  } catch (_) {
+    showToast("Couldn’t load release notes. Please try again.", "error");
+  }
+}
 function showToast(message, kind="") {
   const toast=$("#toast");
   toast.textContent=message;
@@ -1225,6 +1234,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#probe-refresh").addEventListener("click",()=>loadServers(true));
   $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
+  $("#version-link").addEventListener("click",openVersionChangelog);
   const closeChangelog=async()=>{
     $("#changelog-dialog").close();
     if(releaseInfo?.updated_to) {
@@ -1257,6 +1267,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#logout").addEventListener("click",signOut);
   try {
     const status=await api("/api/status");
+    text($("#app-version"),status.version);
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
     $("#recovery-group").classList.toggle("hidden",!recoveryMode);
