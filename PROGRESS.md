@@ -2,37 +2,35 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — contributor docs and the default codebase-memory workflow are in place; awaiting an owner smoke test of the newly published update.
+active — diagnosed and fixed the release-staging response handling bug; regression tests pass locally, awaiting review and manual merge.
 
 ## Goal
-- **Objective:** Give future agents a compact, reliable repo map, PR/release process, active roadmap and codebase-memory-first lookup workflow.
-- **Verify:** Documentation matches current GitHub state; index is ready and watched; release tag/asset exists; local app responds at its installed version.
-- **Scope:** Docs and progress tracking only on `docs/agent-guide-roadmap-codebase-index`; no merge, install, or service changes in this task.
+- **Objective:** Make the dashboard reliably stage a published GitHub release from Settings without breaking the service or touching local data/TLS.
+- **Verify:** A synthetic authenticated install request downloads/stages a valid release response and schedules restart; full local and hosted checks pass.
+- **Scope:** Fix `POST /api/updates/apply` on `fix/update-staging-response`; do not install or restart the live service before the user merges and a fixed release is published.
 
 ## Decisions
-- `AGENTS.md` stays concise and routes to `docs/agent-workflow.md` for repeatable contributor/release steps; `docs/architecture.md` remains the technical/security contract.
-- `TASKS.md` is explicitly historical; `PROGRESS.md` follows the canonical template as the active checkpoint, with no speculative roadmap.
-- Codebase-memory is used through the MCP index (no generated graph artifact in Git); graph findings remain discovery aids and source files are authoritative.
-- The merged update pipeline published `v1.2.1`; the running server remains on `1.2.0` until the owner chooses to install it.
+- Reuse the release-check response correctly whether it is a Flask `Response` or a `(Response, status)` error tuple.
+- Keep the existing archive validation, protected-path handling, and separate-process installer unchanged.
+- GitHub currently has release `v1.2.2`; the live local service still runs `1.2.0`. The fix will become a subsequent release only after a manual merge and passing CI.
 
 ## Key files / sources
-- `AGENTS.md` — core safety rules, compact structure map and agent defaults.
-- `docs/agent-workflow.md` — codebase-memory, test, branch/PR and release procedures.
-- `docs/architecture.md`, `docs/brief.md`, `README.md` — implementation contract, product scope and user guide.
-- `TASKS.md` — historical checklist only.
-- Codebase-memory project: `E-HomeVault-AI-Projects-OpenCode-Stats`.
+- `app.py:create_app.update_apply` — release check and staging endpoint.
+- `scripts/apply_update.py` — validated staged installation and restart helper.
+- `tests/test_app.py` — authenticated API/update regression coverage.
+- `tests/test_release.py` — archive safety and helper behavior.
+- `.github/workflows/ci-release.yml` — PR checks and post-merge release.
 
 ## Done (verified)
-- [x] PR #1 merged; GitHub Actions release run `52428349411` succeeded and published `v1.2.1` with `OpenCode-Stats_1.2.1.zip` (91,254 bytes).
-- [x] Local HTTPS service responds at `/api/status` with installed version `1.2.0`.
-- [x] Codebase-memory full index is ready and watched: 33 files, 408 nodes, 1,474 edges; no graph artifact written into the repository.
-- [x] Python/frontend code from the merged PR passed local checks and hosted CI before merge.
-- [x] Stale product and historical-task documentation clarified; contributor workflow and release lifecycle documented.
+- [x] PR #2 merge workflow `52432016757` passed and published `v1.2.2` with `OpenCode-Stats_1.2.2.zip`.
+- [x] Confirmed local `/api/status` reports installed version `1.2.0`.
+- [x] Diagnosed the live error from server logs: `'Response' object is not subscriptable` at the staging endpoint’s handling of a successful release check.
+- [x] Added a regression test for a successful authenticated release-stage request; all 24 Python tests, compileall, JavaScript syntax/chart checks, and `git diff --check` pass.
 
 ## Failed / blocked (do not repeat)
-- Full in-app download/install against the published asset has not been exercised yet. It is intentionally waiting for the owner to use the running dashboard.
-- Index is best-effort: `templates/index.html` has partial parse ranges 56–57, 71 and 113; 11 unresolved calls remain. Read those source ranges directly when relevant. Private data/TLS and `static/favicon.svg` are intentionally not indexed.
+- The live app’s staging attempts returned “Could not stage the update” because the endpoint indexed a successful Flask response as a tuple. Do not retry the old live installer; it cannot be fixed without a new merged release.
+- The install/restart path has not yet been exercised against an actually running updated service; the regression test mocks download and process restart safely.
 
 ## Next
-1. Sign in to the running v1.2.0 dashboard and use **Settings → Check Now** to confirm it reports v1.2.1.
-2. If desired, use **Download & Install Update** and confirm restart plus the one-time changelog overlay. Record the observed result before closing this checkpoint.
+1. Commit/push the fix and open a PR; wait for CI and the user’s manual merge.
+2. After CI publishes the fixed release, verify **Check Now** and the install/restart path against that release.

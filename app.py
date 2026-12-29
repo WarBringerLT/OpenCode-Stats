@@ -652,8 +652,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         archive_path = None
         try:
             check = updates()
-            payload = check[0].get_json()
-            if check[1] != 200 or not payload.get("available"):
+            if isinstance(check, tuple):
+                check_response, check_status = check
+            else:
+                check_response, check_status = check, 200
+            payload = check_response.get_json()
+            if check_status != 200 or not payload.get("available"):
                 return fail("No update is currently available.", 409)
             asset_url = payload.get("asset_url")
             if not isinstance(asset_url, str) or not asset_url.startswith(
