@@ -76,15 +76,18 @@ const latencyHistory=[
 assert.equal(JSON.stringify(run(`latencyPlot(${JSON.stringify(latencyHistory)}).map(s=>s.plot_ms)`)),"[95,95,95,110]");
 assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{status:503,latency_ms:80}]).map(s=>s.plot_ms)")),"[80,80]");
 assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{status:null,latency_ms:2000}]).map(s=>s.plot_ms)")),"[0,0]");
-assert.equal(JSON.stringify(run(`latencyScale(${JSON.stringify(latencyHistory)}).ticks`)),"[0,10,100]");
-// Y axis remains in milliseconds; outliers are compressed rather than flattening normal checks.
-assert.equal(JSON.stringify(run("latencyScale([{latency_ms:100},{latency_ms:1500}]).ticks")),"[0,10,100,1000]");
-assert.equal(JSON.stringify(run("latencyScale([{latency_ms:2500}]).ticks")),"[0,10,100,1000]");
-assert.equal(JSON.stringify(run("latencyScale([{latency_ms:1000000}]).ticks")),"[0,10,100,1000,5000]");
-assert.equal(run("latencyScale([{latency_ms:1500}]).position(0)"),0);
-assert.ok(run("latencyScale([{latency_ms:1500}]).position(100)") > .5);
-assert.ok(run("latencyScale([{latency_ms:1500}]).position(1500)") < 1);
-assert.equal(run("latencyScale([{latency_ms:1000000}]).position(1000000)"),1);
+assert.equal(run(`latencyScale(${JSON.stringify(latencyHistory)}).position(102.5)`),.5);
+assert.equal(JSON.stringify(run(`latencyScale(${JSON.stringify(latencyHistory)}).ticks.map(t=>t.label)`)),
+  '["90ms","AVG 103ms","115ms"]');
+// Typical response times sit around the middle, while a rare spike still remains visible.
+const centeredHistory=Array.from({length:40},(_,i)=>({status:200,latency_ms:95+i%11}));
+centeredHistory.push({status:200,latency_ms:1500},{status:null,latency_ms:2000});
+assert.equal(run(`latencyScale(${JSON.stringify(centeredHistory)}).position(${centeredHistory.slice(0,-2).reduce((sum,s)=>sum+s.latency_ms,1500)/41})`),.5);
+assert.ok(run(`latencyScale(${JSON.stringify(centeredHistory)}).position(100)`) > .2);
+assert.ok(run(`latencyScale(${JSON.stringify(centeredHistory)}).position(1500)`) < 1);
+assert.ok(run(`latencyScale(${JSON.stringify(centeredHistory)}).position(1500)`) > .9);
+assert.equal(JSON.stringify(run("latencyScale([{status:null,latency_ms:2000}]).ticks.map(t=>t.label)")),
+  '["0ms","10ms","100ms"]');
 // Nearest-sample lookup drives the latency chart's hover/pinned tooltip.
 assert.equal(run("nearestSample([{at:10},{at:50},{at:90}],46).at"),50);
 assert.equal(run("nearestSample([{at:10},{at:50},{at:90}],40).at"),50);
