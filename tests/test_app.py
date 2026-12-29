@@ -360,12 +360,16 @@ class DashboardTests(unittest.TestCase):
         class Response:
             def __init__(self, value):
                 self.data = value if isinstance(value, bytes) else json.dumps(value).encode()
+                self.offset = 0
+                self.headers = {"Content-Length": str(len(self.data))}
             def __enter__(self):
                 return self
             def __exit__(self, *_):
                 return False
-            def read(self, _limit):
-                return self.data
+            def read(self, limit):
+                chunk = self.data[self.offset:self.offset + limit]
+                self.offset += len(chunk)
+                return chunk
 
         releases = [
             {"tag_name": "v1.2.5", "draft": False, "prerelease": False,
@@ -418,12 +422,16 @@ class DashboardTests(unittest.TestCase):
         class Response:
             def __init__(self, value):
                 self.data = value if isinstance(value, bytes) else json.dumps(value).encode()
+                self.offset = 0
+                self.headers = {"Content-Length": str(len(self.data))}
             def __enter__(self):
                 return self
             def __exit__(self, *_):
                 return False
-            def read(self, _limit):
-                return self.data
+            def read(self, limit):
+                chunk = self.data[self.offset:self.offset + limit]
+                self.offset += len(chunk)
+                return chunk
 
         releases = [
             {"tag_name": "v1.2.5", "draft": False, "prerelease": False,
@@ -458,6 +466,11 @@ class DashboardTests(unittest.TestCase):
 
         self.assertEqual(status, 202, result)
         self.assertEqual(result["ok"], True)
+        progress_status, progress = session.get("/api/updates/progress")
+        self.assertEqual(progress_status, 200, progress)
+        self.assertEqual(progress["stage"], "installing")
+        self.assertEqual(progress["downloaded"], len(package))
+        self.assertEqual(progress["total"], len(package))
         popen.assert_called_once()
         self.assertEqual(Path(popen.call_args.args[0][5]), self.folder / "app")
         archive_path = Path(popen.call_args.args[0][2])

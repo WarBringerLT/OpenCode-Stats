@@ -735,12 +735,14 @@ async function checkForUpdates({manual=false}={}) {
       text($("#update-current"), releaseInfo.current);
       text($("#update-latest"), releaseInfo.latest);
       $("#update-banner").classList.remove("hidden");
-      $("#update-now").disabled=!hasPackage;
-      $("#update-now").title=hasPackage?"Download and install this release":"This release does not have a ZIP asset yet.";
+      $("#update-now").disabled=false;
+      $("#update-now").title=hasPackage?"Download and install this release":"Release package is not available yet.";
     } else {
       $("#update-banner").classList.add("hidden");
+      $("#update-now").disabled=true;
     }
-    $("#install-update").classList.toggle("hidden",!hasPackage);
+    $("#install-update").classList.toggle("hidden",!releaseInfo.available);
+    $("#install-update").disabled=!releaseInfo.available;
     $("#update-check-status").textContent=releaseInfo.available?
       `Version ${releaseInfo.latest} is available.`:`You’re up to date · version ${releaseInfo.current}.`;
     const pending = releaseInfo.updated_to;
@@ -759,29 +761,86 @@ async function checkForUpdates({manual=false}={}) {
 }
 async function installUpdate() {
   if(!releaseInfo?.available||!releaseInfo.asset_url) {
-    showToast("No downloadable update is available yet.");
+    showToast(releaseInfo?.available?"This release does not have a downloadable ZIP yet.":"No downloadable update is available.");
     return;
   }
   const buttons=[$("#update-now"),$("#install-update")];
   buttons.forEach(button=>{button.disabled=true;});
   $("#update-now").textContent="Preparing update…";
   $("#install-update").textContent="Preparing update…";
+  const progress=$("#update-progress");
+  const downloadProgress=$("#update-download-progress");
+  const installProgress=$("#update-install-progress");
+  const progressBar=$("#update-progress-bar");
+  const progressSize=$("#update-progress-size");
+  const progressMessage=$("#update-progress-message");
+  progress.classList.remove("hidden");
+  downloadProgress.classList.remove("hidden");
+  installProgress.classList.add("hidden");
+  progressSize.textContent="Preparing download…";
+  progressBar.removeAttribute("value");
+  let requestAccepted=false;
+  let requestError=null;
+  api("/api/updates/apply",{method:"POST",body:"{}"})
+    .then(()=>{requestAccepted=true;})
+    .catch(error=>{requestError=error;});
   try {
-    await api("/api/updates/apply",{method:"POST",body:"{}"});
-    $("#update-check-status").textContent="Update staged. Waiting for the dashboard to restart…";
-    for(let attempt=0;attempt<120;attempt++) {
-      await new Promise(resolve=>setTimeout(resolve,1500));
+    for(let attempt=0;attempt<300;attempt++) {
+      if(requestError) throw requestError;
+      let state=null;
+      try {
+        state=await api("/api/updates/progress");
+      } catch(error) {
+        if(!(error instanceof TypeError) && !/^Request failed \((?:502|503|504)\)$/.test(error.message)) throw error;
+      }
+      if(state?.stage==="error") throw Error(state.error||"The update download failed.");
+      if(state) {
+        if(state.stage==="downloading") {
+          downloadProgress.classList.remove("hidden");
+          installProgress.classList.add("hidden");
+          const downloaded=Number(state.downloaded)||0;
+          const total=Number(state.total)||0;
+          progressSize.textContent=total?
+            `${(downloaded/1_000_000).toFixed(2)} MB / ${(total/1_000_000).toFixed(2)} MB`:
+            `${(downloaded/1_000_000).toFixed(2)} MB downloaded`;
+          if(total) progressBar.value=Math.min(100,downloaded/total*100);
+          else progressBar.removeAttribute("value");
+        } else if(state.stage==="preparing") {
+          progressSize.textContent="Preparing download…";
+          progressBar.removeAttribute("value");
+        } else if(state.stage==="installing") {
+          downloadProgress.classList.add("hidden");
+          installProgress.classList.remove("hidden");
+          progressMessage.textContent="Installing update…";
+        }
+      }
+      if(requestError) throw requestError;
       try {
         const response=await fetch("/api/status",{cache:"no-store",credentials:"omit"});
         const status=await response.json();
-        if(response.ok && status.version===releaseInfo.latest) { location.reload(); return; }
-      } catch (_) { /* Wait for the replacement server to start. */ }
+        if(response.ok && status.version===releaseInfo.latest) {
+          downloadProgress.classList.add("hidden");
+          installProgress.classList.remove("hidden");
+          progressMessage.textContent="✅ Updated! Restarting...";
+          $("#update-check-status").textContent="✅ Updated! Restarting...";
+          await new Promise(resolve=>setTimeout(resolve,900));
+          location.reload();
+          return;
+        }
+      } catch (_) { /* The dashboard is restarting. */ }
+      if(requestAccepted && !$("#update-progress").classList.contains("hidden")) {
+        downloadProgress.classList.add("hidden");
+        installProgress.classList.remove("hidden");
+        progressMessage.textContent="Installing update…";
+      }
+      await new Promise(resolve=>setTimeout(resolve,350));
     }
     throw Error("The update did not come back online. Restart the dashboard manually.");
   } catch(error) {
     buttons.forEach(button=>{button.disabled=false;});
     $("#update-now").textContent="Update Now";
     $("#install-update").textContent="Download & Install Update";
+    progress.classList.add("hidden");
     $("#update-check-status").textContent=error.message;
     showToast(error.message,"error");
   }

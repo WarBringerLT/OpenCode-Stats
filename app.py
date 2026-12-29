@@ -228,6 +228,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     # token -> {"expiry": monotonic seconds, "key": 32-byte AES-256-GCM session key}
     sessions: dict[str, dict] = {}
     attempts: dict[str, deque] = defaultdict(deque)
+    update_progress_lock = threading.Lock()
+    update_progress = {"stage": "idle", "downloaded": 0, "total": 0, "error": ""}
+
+    def set_update_progress(stage: str, downloaded: int = 0, total: int = 0, error: str = "") -> None:
+        with update_progress_lock:
+            update_progress.update(stage=stage, downloaded=downloaded, total=total, error=error)
 
     @contextmanager
     def connect():
@@ -650,10 +656,16 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         (Path(__file__).resolve().parent / "update-notice.txt").unlink(missing_ok=True)
         return jsonify({"ok": True})
 
+    @app.get("/api/updates/progress")
+    def update_progress_get():
+        with update_progress_lock:
+            return jsonify(dict(update_progress))
+
     @app.post("/api/updates/apply")
     def update_apply():
         """Stage the latest public release, then let a helper replace files on exit."""
         archive_path = None
+        set_update_progress("preparing")
         try:
             check = updates()
             if isinstance(check, tuple):
@@ -662,16 +674,36 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 check_response, check_status = check, 200
             payload = check_response.get_json()
             if check_status != 200 or not payload.get("available"):
+                set_update_progress("error", error="No update is currently available.")
                 return fail("No update is currently available.", 409)
             asset_url = payload.get("asset_url")
             if not isinstance(asset_url, str) or not asset_url.startswith(
                 f"https://github.com/{GITHUB_REPO}/releases/download/"
             ) or not asset_url.endswith(".zip"):
+                set_update_progress("error", error="This release does not include a supported update package.")
                 return fail("This release does not include a supported update package.", 409)
             req = Request(asset_url, headers={"User-Agent": "OpenCode-Stats-updater"})
+            content_parts = []
+            downloaded = 0
             with build_opener(ProxyHandler({})).open(req, timeout=30) as response:
-                content = response.read(100_000_001)
-            if len(content) > 100_000_000 or not content.startswith(b"PK"):
+                try:
+                    total = int(response.headers.get("Content-Length", "0") or 0)
+                except (AttributeError, TypeError, ValueError):
+                    total = 0
+                set_update_progress("downloading", total=total)
+                while True:
+                    chunk = response.read(64 * 1024)
+                    if not chunk:
+                        break
+                    downloaded += len(chunk)
+                    if downloaded > 100_000_000:
+                        set_update_progress("error", downloaded, total, "Release package is too large.")
+                        return fail("The release package is invalid or too large.", 502)
+                    content_parts.append(chunk)
+                    set_update_progress("downloading", downloaded, total)
+            content = b"".join(content_parts)
+            if not content.startswith(b"PK"):
+                set_update_progress("error", downloaded, total, "Release package is invalid.")
                 return fail("The release package is invalid or too large.", 502)
             with tempfile.NamedTemporaryFile(prefix="opencode-stats-update-", suffix=".zip",
                                              delete=False) as package:
@@ -682,6 +714,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             kwargs = {"cwd": str(install_root), "close_fds": True, "start_new_session": True}
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            set_update_progress("installing", downloaded, total)
             subprocess.Popen([sys.executable, str(helper), archive_path, str(install_root),
                              str(os.getpid()), str(root)],
                              **kwargs)
@@ -692,6 +725,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             threading.Timer(1.5, os._exit, args=(0,)).start()
             return jsonify({"ok": True, "message": "Update staged. The dashboard will restart shortly."}), 202
         except (OSError, ValueError, TypeError, KeyError) as exc:
+            set_update_progress("error", error="Could not stage the update. Please try again later.")
             if archive_path:
                 Path(archive_path).unlink(missing_ok=True)
             app.logger.warning("Could not stage release update: %s", exc)

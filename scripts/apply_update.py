@@ -11,12 +11,50 @@ import time
 import zipfile
 
 
+def process_running(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        open_process.restype = wintypes.HANDLE
+        wait_for_single_object = kernel32.WaitForSingleObject
+        wait_for_single_object.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        wait_for_single_object.restype = wintypes.DWORD
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+
+        handle = open_process(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if not handle:
+            # Invalid PIDs mean the server exited. Other failures are treated
+            # as still running so an access issue cannot cause an unsafe copy.
+            return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER
+        try:
+            state = wait_for_single_object(handle, 0)
+            if state == 0:  # WAIT_OBJECT_0
+                return False
+            if state == 258:  # WAIT_TIMEOUT
+                return True
+            raise OSError(ctypes.get_last_error(), "Could not check updater parent process.")
+        finally:
+            close_handle(handle)
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def apply(archive_path: Path, root: Path, parent_pid: int, data_dir: Path) -> None:
     # The parent is allowed a short grace period to finish its encrypted response.
     for _ in range(120):
-        try:
-            os.kill(parent_pid, 0)
-        except OSError:
+        if not process_running(parent_pid):
             break
         time.sleep(0.25)
     else:

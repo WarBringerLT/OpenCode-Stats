@@ -73,6 +73,16 @@
       <div id="update-banner" class="update-banner hidden" role="status">
         <div><strong>Update Available!</strong> Current version: <b id="update-current" class="update-current"></b>,
           New Update version: <b id="update-latest" class="update-latest"></b></div>
+        <div id="update-progress" class="update-progress hidden" aria-live="polite">
+          <div id="update-download-progress">
+            <div class="update-progress-label"><span>Downloading update…</span><span id="update-progress-size">0.00 MB / 0.00 MB</span></div>
+            <progress id="update-progress-bar" max="100" value="0" aria-label="Update download progress"></progress>
+          </div>
+          <div id="update-install-progress" class="update-install-progress hidden">
+            <svg class="update-spinner" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle></svg>
+            <span id="update-progress-message">Installing update…</span>
+          </div>
+        </div>
         <button id="update-now" class="primary" type="button">Update Now</button>
       </div>
       <main class="content">
