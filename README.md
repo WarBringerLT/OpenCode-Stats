@@ -43,7 +43,7 @@ python -m venv .venv
 .\.venv\Scripts\python run.py
 ```
 
-Visit **http://127.0.0.1:8787**. Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
+Visit **http://localhost:8787** for the default HTTP setup. If you have configured TLS, use HTTPS with a hostname or IP covered by your certificate instead; see [Private HTTPS on your network](#private-https-on-your-network). Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
@@ -70,7 +70,7 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 ## First launch
 
 1. Install Python and create the virtual environment using the commands above.
-2. Start `run.py`, then open `http://127.0.0.1:8787`.
+2. Start `run.py`, then open `http://localhost:8787`.
 3. Create the local owner account with a unique password of at least 12
    characters. Initial account setup is restricted to loopback.
 4. Check **Configuration** if your `opencode.db` is in a non-default location.
