@@ -148,11 +148,18 @@ function expireSession(result) {
   clearStoredSession();
   lockTab();
   if (sessionLostDialogOpen) return;
-  sessionLostDialogOpen = true;
-  text($("#session-lost-message"), inactivity
+  const message = inactivity
     ? "This session has been logged out for inactivity. Please sign in again to continue."
-    : "This session has ended. Please sign in again to continue.");
+    : "This session has ended. Please sign in again to continue.";
   const dialog = $("#session-lost-dialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    sessionLostDialogOpen = false;
+    text($("#auth-error"), message);
+    return;
+  }
+  sessionLostDialogOpen = true;
+  const messageNode = $("#session-lost-message");
+  if (messageNode) text(messageNode, message);
   if (!dialog.open) dialog.showModal();
 }
 function lockTab() {
@@ -1511,13 +1518,366 @@ async function loadServers(check=false) {
     if(check){checkingServers=false;button.disabled=false;}
   }
 }
+
+/* ---- Managed llama-server instances ---- */
+const CTX_STOPS=[8192,16384,32768,65536,131072,262144,524288,1048576];
+// Keys owned by dedicated form controls; the free-form argument editor rejects them.
+const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers"]);
+const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
+const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const LLM_STATUS={
+  running:{label:"Running",cls:"running"},
+  starting:{label:"Starting",cls:"starting"},
+  stopped:{label:"Stopped",cls:"stopped"},
+  failed:{label:"Failed",cls:"failed"},
+  disabled:{label:"Disabled",cls:"disabled"}
+};
+let managedServers=[];
+let editingServerId=null;
+
+function ctxStopLabel(value){
+  if(value>=1048576) return "1024K";
+  if(value>=1024) return (value/1024)+"K";
+  return String(value);
+}
+function managedStatus(status){
+  return LLM_STATUS[status]||{label:status||"unknown",cls:"stopped"};
+}
+async function loadManagedServers(){
+  const mount=$("#managed-servers");
+  if(!mount.childElementCount) mount.replaceChildren(make("p","llm-note","Loading managed servers…"));
+  try{
+    const result=await api("/api/llm-servers");
+    managedServers=Array.isArray(result?.servers)?result.servers:[];
+    renderManagedServers();
+  }catch(error){
+    mount.replaceChildren(make("p","llm-note llm-note-error",error.message));
+  }
+}
+function renderManagedServers(){
+  const mount=$("#managed-servers");
+  mount.replaceChildren();
+  if(!managedServers.length){
+    mount.append(make("p","llm-note","No managed servers yet. Create one with “+ Create LLM Server”, or import a JSON array of server definitions."));
+    return;
+  }
+  managedServers.forEach(server=>mount.append(renderManagedCard(server)));
+}
+function renderManagedCard(server){
+  const card=make("article","llm-card");
+  const status=managedStatus(server.status);
+  const top=make("div","llm-card-top");
+  top.append(make("strong","llm-card-name",server.name||"Unnamed server"));
+  const badge=make("span","llm-status "+status.cls);
+  badge.append(make("i",""),document.createTextNode(status.label));
+  badge.title=server.status||"unknown";
+  top.append(badge);
+  card.append(top);
+  const meta=make("dl","llm-meta");
+  const rows=[
+    ["Model",server.model_path],
+    ["Endpoint",`http://${server.host||"—"}:${server.args?.port??"?"}`],
+    ["Executable",server.executable],
+    ["Shape",`${ctxStopLabel(Number(server.args?.["ctx-size"])||0)} ctx · parallel ${server.args?.parallel??"?"} · ${server.env&&Object.keys(server.env).length?`env ${Object.keys(server.env).length}`:"no env"}`]
+  ];
+  rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
+  card.append(meta);
+  if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
+  if(server.error) card.append(make("p","llm-error",server.error));
+  const logs=Array.isArray(server.logs)?server.logs:[];
+  if(logs.length){
+    const details=make("details","llm-logs");
+    details.append(make("summary","",`Recent logs (${logs.length}) · newest first`));
+    const list=make("div","llm-log-lines");
+    [...logs].reverse().forEach(line=>list.append(make("div","",line)));
+    details.append(list);
+    card.append(details);
+  }
+  const enabled=server.enabled!==false;
+  const actions=make("div","llm-actions");
+  const addButton=(label,action,cls,disabled)=>{
+    const button=make("button","llm-btn"+(cls?" "+cls:""),label);
+    button.type="button";
+    button.disabled=Boolean(disabled);
+    button.addEventListener("click",()=>managedAction(server,action,button));
+    actions.append(button);
+  };
+  addButton("▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed"].includes(server.status));
+  addButton("■ Stop","stop","",!["running","starting"].includes(server.status));
+  addButton("↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
+  addButton(enabled?"Disable":"Enable",enabled?"disable":"enable");
+  addButton("Edit","edit");
+  addButton("Delete","delete","llm-btn-danger");
+  card.append(actions);
+  return card;
+}
+async function managedAction(server,action,button){
+  if(action==="edit"){openLlmServerDialog(server);return;}
+  if(action==="delete"&&!window.confirm(`Delete "${server.name}"? Its process will be stopped and its definition removed.`)) return;
+  const card=button.closest(".llm-card");
+  card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=true;});
+  let message;
+  try{
+    const id=encodeURIComponent(server.id);
+    if(action==="delete"){
+      await api(`/api/llm-servers/${id}`,{method:"DELETE"});
+      message=`Deleted "${server.name}".`;
+    }else{
+      await api(`/api/llm-servers/${id}/${action}`,{method:"POST",body:"{}"});
+      message=`"${server.name}": ${action} requested.`;
+    }
+  }catch(error){
+    card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=false;});
+    showToast(error.message,"error");
+    return;
+  }
+  showToast(message);
+  await loadManagedServers();
+}
+
+/* ---- Create/edit dialog ---- */
+function setLlmAdvanced(open){
+  $("#llm-advanced").classList.toggle("hidden",!open);
+  const toggle=$("#llm-advanced-toggle");
+  toggle.setAttribute("aria-expanded",String(open));
+  toggle.textContent=open?"▾  Hide advanced settings":"▸  Show advanced settings";
+}
+function updateLlmCtxLabel(){
+  text($("#llm-ctx-value"),ctxStopLabel(CTX_STOPS[Number($("#llm-ctx-slider").value)]));
+}
+function addLlmPairRow(container,key="",value="",kind="arg"){
+  const row=make("div","llm-pair-row");
+  row.dataset.kind=kind;
+  const keyInput=make("input");
+  keyInput.type="text";keyInput.value=key;keyInput.spellcheck=false;keyInput.autocomplete="off";keyInput.maxLength=64;
+  keyInput.placeholder=kind==="arg"?"argument name, e.g. n-cpu-moe":"variable name, e.g. LLAMA_CACHE";
+  const valueInput=make("input");
+  valueInput.type="text";valueInput.value=value;valueInput.spellcheck=false;valueInput.autocomplete="off";valueInput.maxLength=2048;
+  valueInput.placeholder=kind==="arg"?"value":"value";
+  const remove=make("button","llm-pair-remove","×");
+  remove.type="button";
+  remove.title="Remove "+(kind==="arg"?"argument":"variable");
+  remove.setAttribute("aria-label",remove.title);
+  remove.addEventListener("click",()=>row.remove());
+  row.append(keyInput,valueInput,remove);
+  container.append(row);
+}
+function collectLlmPairs(container){
+  const errors=[];
+  const result={};
+  [...container.children].forEach(row=>{
+    const kind=row.dataset.kind;
+    const[keyInput,valueInput]=row.children;
+    const key=keyInput.value.trim();
+    const value=valueInput.value.trim();
+    if(!key&&!value) return; // Blank rows are ignored.
+    const reject=message=>{errors.push(message);keyInput.setAttribute("aria-invalid","true");};
+    if(kind==="arg"){
+      if(!LLM_ARG_NAME.test(key)) return reject(`Argument names use lowercase letters, digits and dashes (got "${key||"blank"}").`);
+      if(LLM_MANAGED_ARGS.has(key)) return reject(`Argument "${key}" already has its own control in this form.`);
+      if(Object.hasOwn(result,key)) return reject(`Duplicate argument "${key}".`);
+      // A literal true/false keeps flag-only llama.cpp switches round-trippable.
+      result[key]=value==="true"?true:value==="false"?false:
+        value!==""&&Number.isFinite(Number(value))?Number(value):value;
+    }else{
+      if(!LLM_ENV_NAME.test(key)) return reject(`Environment variable names must start with a letter or underscore and contain only letters, digits and underscores (got "${key||"blank"}").`);
+      if(Object.hasOwn(result,key)) return reject(`Duplicate environment variable "${key}".`);
+      result[key]=value; // Env values stay strings; empty is allowed.
+    }
+  });
+  return{result,errors};
+}
+function clearLlmFormErrors(){
+  text($("#llm-form-error"),"");
+  $("#llm-server-form").querySelectorAll("[aria-invalid]").forEach(input=>input.removeAttribute("aria-invalid"));
+}
+function collectLlmServerForm(){
+  const problems=[];
+  const invalid=[];
+  const fail=(input,message)=>{problems.push(message);invalid.push(input);};
+  const name=$("#llm-name").value.trim();
+  const executable=$("#llm-executable").value.trim();
+  const modelPath=$("#llm-model").value.trim();
+  const host=$("#llm-host").value.trim();
+  if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
+  if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
+  if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
+  if(!host) fail($("#llm-host"),"Enter a host, e.g. 127.0.0.1.");
+  const portValue=$("#llm-port").value.trim();
+  const port=Number(portValue);
+  if(!portValue||!Number.isInteger(port)||port<1||port>65535) fail($("#llm-port"),"Port must be an integer from 1 to 65535.");
+  const parallelValue=$("#llm-parallel").value.trim();
+  const parallel=Number(parallelValue);
+  if(!parallelValue||!Number.isInteger(parallel)||parallel<1||parallel>1024) fail($("#llm-parallel"),"Parallel slots must be an integer from 1 to 1024.");
+  const budgetValue=$("#llm-budget").value.trim();
+  const budget=Number(budgetValue);
+  if(!budgetValue||!Number.isInteger(budget)||budget<0) fail($("#llm-budget"),"Reasoning budget must be a whole number of tokens (0 disables it).");
+  const tempValue=$("#llm-temp").value.trim();
+  const temp=Number(tempValue);
+  if(tempValue&&(!Number.isFinite(temp)||temp<0||temp>2)) fail($("#llm-temp"),"Temperature must be a number between 0 and 2.");
+  const topKValue=$("#llm-top-k").value.trim();
+  const topK=Number(topKValue);
+  if(topKValue&&(!Number.isInteger(topK)||topK<0)) fail($("#llm-top-k"),"Top-k must be a whole number of 0 or more.");
+  const topPValue=$("#llm-top-p").value.trim();
+  const topP=Number(topPValue);
+  if(topPValue&&(!Number.isFinite(topP)||topP<0||topP>1)) fail($("#llm-top-p"),"Top-p must be a number between 0 and 1.");
+  const nGpuValue=$("#llm-n-gpu").value.trim();
+  const nGpu=Number(nGpuValue);
+  if(nGpuValue&&(!Number.isInteger(nGpu)||nGpu<0)) fail($("#llm-n-gpu"),"GPU layers must be a whole number (blank leaves the llama.cpp default).");
+  const args={
+    "ctx-size":CTX_STOPS[Number($("#llm-ctx-slider").value)],
+    port,parallel,
+    "reasoning-effort":$("#llm-effort").value,
+    "reasoning-budget":budget
+  };
+  if(tempValue) args.temp=temp;
+  if(topKValue) args["top-k"]=topK;
+  if(topPValue) args["top-p"]=topP;
+  if(nGpuValue) args["n-gpu-layers"]=nGpu;
+  const extra=collectLlmPairs($("#llm-extra-args"));
+  const env=collectLlmPairs($("#llm-env-vars"));
+  problems.push(...extra.errors,...env.errors);
+  if(problems.length){
+    invalid.forEach(input=>input.setAttribute("aria-invalid","true"));
+    throw Error(problems.join("\n"));
+  }
+  return{name,executable,model_path:modelPath,host,args:{...args,...extra.result},env:env.result,
+    enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
+}
+function openLlmServerDialog(server=null){
+  editingServerId=server?.id||null;
+  const form=$("#llm-server-form");
+  form.reset();
+  clearLlmFormErrors();
+  $("#llm-extra-args").replaceChildren();
+  $("#llm-env-vars").replaceChildren();
+  text($("#llm-dialog-title"),server?`Edit "${server.name}"`:"Create a new LLM Server");
+  text($("#llm-dialog-subtitle"),server?
+    "Changes apply when the server is next started or restarted.":
+    "The dashboard launches this process and supervises it locally.");
+  const args=server?.args||{};
+  $("#llm-name").value=server?.name||"";
+  $("#llm-executable").value=server?.executable||"";
+  $("#llm-model").value=server?.model_path||"";
+  $("#llm-host").value=server?.host||"127.0.0.1";
+  const ctxValue=Number(args["ctx-size"]);
+  let ctxIndex=CTX_STOPS.indexOf(ctxValue);
+  if(ctxIndex<0){
+    ctxIndex=3; // Default 64K when the stored value is not a slider stop.
+    CTX_STOPS.forEach((stop,index)=>{if(Math.abs(stop-ctxValue)<Math.abs(CTX_STOPS[ctxIndex]-ctxValue)) ctxIndex=index;});
+  }
+  $("#llm-ctx-slider").value=String(ctxIndex);
+  updateLlmCtxLabel();
+  const effort=String(args["reasoning-effort"]??"").toLowerCase();
+  $("#llm-effort").value=server?(["auto","low","medium","high"].includes(effort)?effort:"auto"):"low";
+  $("#llm-budget").value=args["reasoning-budget"]??16384;
+  $("#llm-port").value=args.port??8080;
+  $("#llm-parallel").value=args.parallel??1;
+  $("#llm-temp").value=args.temp??0.8;
+  $("#llm-top-k").value=args["top-k"]??40;
+  $("#llm-top-p").value=args["top-p"]??0.95;
+  $("#llm-n-gpu").value=args["n-gpu-layers"]??"";
+  $("#llm-enabled").checked=server?server.enabled!==false:true;
+  $("#llm-desired").checked=server?server.desired_running!==false:true;
+  Object.entries(args).forEach(([key,value])=>{
+    if(!LLM_MANAGED_ARGS.has(key)) addLlmPairRow($("#llm-extra-args"),key,String(value),"arg");
+  });
+  Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
+  setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key))||Object.keys(server?.env||{}).length>0);
+  $("#llm-server-dialog").showModal();
+  $("#llm-name").focus();
+}
+async function submitLlmServerForm(event){
+  event.preventDefault();
+  clearLlmFormErrors();
+  let payload;
+  try{
+    payload=collectLlmServerForm();
+  }catch(error){
+    text($("#llm-form-error"),error.message);
+    return;
+  }
+  const submit=$("#llm-save");
+  submit.disabled=true;
+  try{
+    const editing=Boolean(editingServerId);
+    const result=await api(editing?`/api/llm-servers/${encodeURIComponent(editingServerId)}`:"/api/llm-servers",
+      {method:editing?"PUT":"POST",body:JSON.stringify(payload)});
+    const name=result?.server?.name||payload.name;
+    $("#llm-server-dialog").close();
+    showToast(editing?`Saved "${name}".`:`Created "${name}".`);
+    await loadManagedServers();
+  }catch(error){
+    text($("#llm-form-error"),error.message);
+  }finally{
+    submit.disabled=false;
+  }
+}
+
+/* ---- One-time JSON import (converter output) ---- */
+async function importServerJson(file){
+  const status=$("#import-json-status");
+  const button=$("#import-json-button");
+  if(!file) return;
+  status.classList.remove("llm-import-error");
+  let definitions;
+  try{
+    definitions=JSON.parse(await file.text());
+  }catch(_){
+    status.classList.add("llm-import-error");
+    text(status,`Could not read ${file.name}: the file is not valid JSON.`);
+    return;
+  }
+  if(!Array.isArray(definitions)){
+    status.classList.add("llm-import-error");
+    text(status,`${file.name}: expected a JSON array of server definitions.`);
+    return;
+  }
+  if(!definitions.length){
+    text(status,`${file.name} is empty — nothing to import.`);
+    return;
+  }
+  button.disabled=true;
+  const failures=[];
+  let imported=0;
+  for(let index=0;index<definitions.length;index++){
+    const entry=definitions[index];
+    const label=entry&&typeof entry==="object"&&!Array.isArray(entry)&&entry.name?`"${entry.name}"`:`entry ${index+1}`;
+    text(status,`Importing ${label} (${index+1}/${definitions.length})…`);
+    if(!entry||typeof entry!=="object"||Array.isArray(entry)){
+      failures.push(`${label}: not a JSON object`);
+      continue;
+    }
+    try{
+      // Only runtime fields are stripped. enabled/desired_running/env pass through
+      // unchanged, so imported memory-heavy servers stay disabled until started
+      // individually and their environment (e.g. $env:LLAMA_CACHE) is preserved.
+      const{id,status:_status,pid:_pid,logs:_logs,error:_error,...definition}=entry;
+      await api("/api/llm-servers",{method:"POST",body:JSON.stringify(definition)});
+      imported++;
+      text(status,`Imported ${label} (${imported}/${definitions.length})`);
+    }catch(error){
+      failures.push(`${label}: ${error.message}`);
+    }
+  }
+  button.disabled=false;
+  if(failures.length){
+    status.classList.add("llm-import-error");
+    text(status,`Imported ${imported} of ${definitions.length}. Failed — ${failures.join(" · ")}`);
+  }else{
+    status.classList.remove("llm-import-error");
+    text(status,`Imported ${imported} of ${definitions.length} server definition${definitions.length===1?"":"s"} from ${file.name}.`);
+  }
+  await loadManagedServers();
+}
+
 function view(name) {
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
-  if(name==="servers") loadServers(true);
+  if(name==="servers"){ loadServers(true); loadManagedServers(); }
   if(name==="changelog") ensureChangelogFeed();
   if(name==="dashboard") syncCalendarScroll();
   window.scrollTo({top:0,behavior:"smooth"});
@@ -1644,6 +2004,24 @@ document.addEventListener("DOMContentLoaded",async()=>{
     refreshCycle();
   });
   $("#probe-refresh").addEventListener("click",()=>loadServers(true));
+  // Managed llama-server dialog and JSON import.
+  $("#create-llm-server").addEventListener("click",()=>openLlmServerDialog());
+  $("#llm-server-form").addEventListener("submit",submitLlmServerForm);
+  $("#llm-cancel").addEventListener("click",()=>$("#llm-server-dialog").close());
+  $("#llm-dialog-close").addEventListener("click",()=>$("#llm-server-dialog").close());
+  $("#llm-server-dialog").addEventListener("click",event=>{
+    if(event.target===event.currentTarget) event.currentTarget.close();
+  });
+  $("#llm-advanced-toggle").addEventListener("click",()=>setLlmAdvanced($("#llm-advanced").classList.contains("hidden")));
+  $("#llm-ctx-slider").addEventListener("input",updateLlmCtxLabel);
+  $("#llm-add-arg").addEventListener("click",()=>addLlmPairRow($("#llm-extra-args")));
+  $("#llm-add-env").addEventListener("click",()=>addLlmPairRow($("#llm-env-vars")));
+  $("#import-json-button").addEventListener("click",()=>$("#import-json-file").click());
+  $("#import-json-file").addEventListener("change",async event=>{
+    const file=event.target.files?.[0];
+    try { await importServerJson(file); }
+    finally { event.target.value=""; } // Allow re-selecting the same file.
+  });
   $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
   $("#version-link").addEventListener("click",openVersionChangelog);
   const closeChangelog=async()=>{
@@ -1659,9 +2037,12 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   // The signed-out notice is deliberate: it closes only via its Ok button.
   const sessionLostDialog=$("#session-lost-dialog");
-  sessionLostDialog.addEventListener("cancel",event=>event.preventDefault());
-  $("#session-lost-ok").addEventListener("click",()=>sessionLostDialog.close());
-  sessionLostDialog.addEventListener("close",()=>{sessionLostDialogOpen=false;});
+  if(sessionLostDialog) {
+    sessionLostDialog.addEventListener("cancel",event=>event.preventDefault());
+    const sessionLostOk=$("#session-lost-ok");
+    if(sessionLostOk) sessionLostOk.addEventListener("click",()=>sessionLostDialog.close());
+    sessionLostDialog.addEventListener("close",()=>{sessionLostDialogOpen=false;});
+  }
   $("#update-now").addEventListener("click",installUpdate);
   $("#install-update").addEventListener("click",installUpdate);
   $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
@@ -1678,7 +2059,11 @@ document.addEventListener("DOMContentLoaded",async()=>{
     if(event.target===event.currentTarget) event.currentTarget.close();
   });
   window.setInterval(()=>{
-    if(token && !$("#view-servers").classList.contains("hidden") && !checkingServers) loadServers();
+    if(token && !$("#view-servers").classList.contains("hidden")){
+      if(!checkingServers) loadServers();
+      // Managed statuses move on their own (starting → running/failed), so poll them too.
+      loadManagedServers();
+    }
   },60_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);

@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
+from llama_server_controller import LlamaServerController, validate_server
 from recovery import RECOVERY_AAD
 
 
@@ -247,6 +248,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     attempts: dict[str, deque] = defaultdict(deque)
     update_progress_lock = threading.Lock()
     update_progress = {"stage": "idle", "downloaded": 0, "total": 0, "error": ""}
+    llama_controller = LlamaServerController(app.logger)
+    app.extensions["llama_server_controller"] = llama_controller
 
     def set_update_progress(stage: str, downloaded: int = 0, total: int = 0, error: str = "") -> None:
         with update_progress_lock:
@@ -385,6 +388,20 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             config["history"] = {url: samples for url, samples in history.items() if url in active}
             save_config(acc[3], config)
             return server_snapshot(config)
+
+    def llama_server_snapshot(config: dict) -> list[dict]:
+        return [llama_controller.snapshot(server) for server in config.get("llama_servers", [])]
+
+    def llama_watchdog_loop():
+        while True:
+            try:
+                with lock:
+                    acc = account()
+                    configured = list(get_config(acc[3]).get("llama_servers", [])) if acc else []
+                llama_controller.reconcile(configured)
+            except Exception:
+                app.logger.exception("LLM server watchdog cycle failed")
+            time.sleep(5)
 
     def monitor_loop():
         # Runs once at launch, then at five-minute intervals while Waitress runs.
@@ -998,5 +1015,114 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     if enable_monitor:
         threading.Thread(target=monitor_loop, daemon=True, name="opencode-stats-monitor").start()
+        threading.Thread(target=llama_watchdog_loop, daemon=True, name="llama-server-watchdog").start()
+
+    @app.get("/api/llm-servers")
+    def llama_servers_get():
+        return jsonify({"servers": llama_server_snapshot(get_config(account()[3]))})
+
+    @app.post("/api/llm-servers")
+    def llama_servers_create():
+        body = g.payload
+        try:
+            clean = validate_server(body)
+        except (ValueError, TypeError) as exc:
+            return fail(str(exc), 400)
+        clean["id"] = secrets.token_urlsafe(12)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            if len(servers) >= 32:
+                return fail("You can configure up to 32 LLM servers.", 400)
+            if any(item["name"].casefold() == clean["name"].casefold() for item in servers):
+                return fail("An LLM server with that name already exists.", 400)
+            servers.append(clean)
+            save_config(acc[3], {**config, "llama_servers": servers})
+        result = llama_controller.start(clean) if clean["enabled"] and clean["desired_running"] else llama_controller.snapshot(clean)
+        return jsonify({"server": result}), 201
+
+    @app.put("/api/llm-servers/<server_id>")
+    def llama_servers_update(server_id: str):
+        body = g.payload
+        try:
+            clean = validate_server({**body, "id": server_id})
+        except (ValueError, TypeError) as exc:
+            return fail(str(exc), 400)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            index = next((i for i, item in enumerate(servers) if item["id"] == server_id), None)
+            if index is None:
+                return fail("LLM server not found.", 404)
+            if any(i != index and item["name"].casefold() == clean["name"].casefold()
+                   for i, item in enumerate(servers)):
+                return fail("An LLM server with that name already exists.", 400)
+            previous = servers[index]
+            servers[index] = clean
+            save_config(acc[3], {**config, "llama_servers": servers})
+        if clean["enabled"] and clean["desired_running"]:
+            result = llama_controller.restart(clean) if previous != clean else llama_controller.start(clean)
+        else:
+            llama_controller.stop(previous)
+            result = llama_controller.snapshot(clean)
+        return jsonify({"server": result})
+
+    def llama_server_action(server_id: str, action: str):
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            index = next((i for i, item in enumerate(servers) if item["id"] == server_id), None)
+            if index is None:
+                return fail("LLM server not found.", 404)
+            server = dict(servers[index])
+            if action in {"start", "restart", "enable"}:
+                server["enabled"] = True
+                server["desired_running"] = True
+            elif action == "stop":
+                server["desired_running"] = False
+            elif action == "disable":
+                server["enabled"] = False
+                server["desired_running"] = False
+            servers[index] = server
+            save_config(acc[3], {**config, "llama_servers": servers})
+        if action == "restart":
+            result = llama_controller.restart(server)
+        elif action in {"start", "enable"}:
+            result = llama_controller.start(server)
+        elif action in {"stop", "disable"}:
+            llama_controller.stop(server)
+            result = llama_controller.snapshot(server)
+        else:
+            return fail("Unsupported LLM server action.", 400)
+        return jsonify({"server": result})
+
+    for action_name in ("start", "stop", "restart", "enable", "disable"):
+        def bind_llama_action(action):
+            def endpoint(server_id):
+                return llama_server_action(server_id, action)
+            endpoint.__name__ = f"llama_server_{action}"
+            return endpoint
+        app.add_url_rule(
+            f"/api/llm-servers/<server_id>/{action_name}", endpoint=f"llama_server_{action_name}",
+            view_func=bind_llama_action(action_name), methods=["POST"],
+        )
+
+    @app.delete("/api/llm-servers/<server_id>")
+    def llama_servers_delete(server_id: str):
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            server = next((item for item in servers if item["id"] == server_id), None)
+            if server is None:
+                return fail("LLM server not found.", 404)
+            remaining = [item for item in servers if item["id"] != server_id]
+            save_config(acc[3], {**config, "llama_servers": remaining})
+        llama_controller.stop(server)
+        llama_controller.forget(server_id)
+        return jsonify({"ok": True})
 
     return app

@@ -35,8 +35,10 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
   fresh input, cached context, output and estimated user-written text.
 - **Activity calendar and trends** — a year of session starts, daily token
   momentum and UTC peak-hour patterns.
-- **Private server monitoring** — response history for explicitly configured
-  localhost/private endpoints; public endpoints and credentials are rejected.
+- **LLM server management and monitoring** — configure llama-server processes,
+  edit arguments, start/stop/relaunch or disable/delete definitions, with
+  watchdog recovery and visible console errors. Keep the existing private
+  endpoint ping and encrypted response-history monitor.
 - **Personal appearance** — dark, AMOLED and light themes, eight accent choices,
   plus a responsive layout for smaller screens.
 
@@ -116,7 +118,18 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
 - **Activity calendar**: hover for messages and token totals; select a day for its session preview. The grid opens pinned to the newest days and keeps following them across refreshes until you scroll back to browse history. Underneath, a personalised 31-day recap estimates the words you sent, the tokens it generated (in 300-page books), sessions, your busiest day, messages exchanged and cached context. On narrow screens, tap a day for a tooltip and choose **show more details** to open its preview.
 - **Projects & sessions**: directory-grouped activity and largest chats.
 - **Models & tokens**: recorded token counters, model grouping and estimated user text volume. Display names are imported from `~/.config/opencode/opencode.json` (`providers` or `provider`) and retained in the encrypted app settings after deletion from the config. Usage still depends on OpenCode's recorded messages; entries without model IDs are unattributed, and missing message history cannot be reconstructed.
-- **LLM servers**: imports local/private provider `baseURL` endpoints (root or `/v1`) from that same config, alongside manually configured servers. Public/credential-bearing endpoints are not monitored automatically. A heartbeat accompanies each ping; checks run every five minutes, with manual checks and encrypted 24-hour response-time history.
+- **LLM servers**: create and manage local `llama-server` processes, save
+  llama.cpp arguments, and start, stop, restart, disable or remove a definition.
+  The watchdog retries a desired-running server after launch failure and the
+  page shows its bounded console output. Existing local/private provider
+  `baseURL` endpoints (root or `/v1`) remain monitored; public/credential-
+  bearing endpoints are not imported. Checks run every five minutes with
+  manual ping and encrypted 24-hour response history. To convert existing
+  PowerShell launch scripts without executing them, run:
+  `python scripts/import_llama_ps1.py path\to\start.ps1 path\to\another.ps1`.
+  Then import the generated `data/llama-servers-import.json` in the LLM Servers
+  page. Imports start disabled so you can review settings and enable models
+  individually rather than unexpectedly loading several into memory at once.
 - **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Open tabs stay signed in across a restart and reload automatically into the new build. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 - **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
 

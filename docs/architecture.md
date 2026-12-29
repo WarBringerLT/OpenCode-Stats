@@ -51,6 +51,30 @@ The server probes configured local/private endpoints at launch and every five mi
 The site requires a bearer token for every private API. No cookie implies no ambient-auth CSRF; write requests also reject mismatched `Origin`, and responses have a restrictive same-origin CSP. No prompts or session body text leave the source database; user text is counted by length only. Configured probe URLs reject credentials, arbitrary paths, public IPs and redirects and cap timeouts to 2.5 seconds. Only literal local/private IPs or `localhost` are accepted; `localhost` resolution depends on host configuration. Monitoring a private server is still a network request from the web service—configure only trusted endpoints.
 Health probes ignore ambient `HTTP_PROXY`/`HTTPS_PROXY` settings so private URLs cannot accidentally be sent through a configured proxy.
 
+### Managed llama-server processes
+
+The LLM Servers page also manages llama.cpp `llama-server` child processes.
+Definitions (display name, executable, model source, host, argument map,
+environment variables, enabled state and desired-running state) are stored in the same encrypted application
+configuration as the rest of the settings; process handles and the newest 200
+console lines are memory-only. Authenticated CRUD and lifecycle endpoints are
+handled by `llama_server_controller.py`. It builds an argv list and never uses a
+shell. Model sources may be local GGUF files or Hugging Face repository IDs;
+bad paths, invalid arguments and launch/runtime failures are shown with captured
+console output. The watchdog reconciles desired state every five seconds and
+retries failed launches after a 30-second backoff. Disabling or deleting a
+definition stops its child process but never removes a model file or download.
+Only create servers you trust: their executable and model run with the same OS
+permissions as the dashboard process, and choosing a non-loopback host can
+expose inference to the network.
+
+`scripts/import_llama_ps1.py` is an optional static converter for existing
+PowerShell launch commands. It reads simple assignments and llama-server
+arguments and simple `$env:` assignments but never executes PowerShell. Its JSON output is local-only and can
+be imported from the LLM Servers page. Imported definitions start disabled so
+multiple memory-heavy models are not launched at once; review executable/model
+paths and arguments before enabling them.
+
 ## Troubleshooting and extension
 
 - If the dashboard shows “could not read database,” visit Configuration, check the absolute path and source database permissions. The app accepts `.db`, `.sqlite`, `.sqlite3`.
