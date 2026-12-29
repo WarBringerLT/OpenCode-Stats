@@ -2409,7 +2409,10 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#auth-form").addEventListener("submit",authenticate);
   const trustHelp = $("#trust-help");
-  const setTrustHelp = open => trustHelp.setAttribute("aria-expanded",String(open));
+  const setTrustHelp = open => {
+    trustHelp.setAttribute("aria-expanded",String(open));
+    $("#trust-option").classList.toggle("help-open",open);
+  };
   trustHelp.addEventListener("click",event=>{
     event.stopPropagation();
     setTrustHelp(trustHelp.getAttribute("aria-expanded") !== "true");
