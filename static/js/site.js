@@ -1402,6 +1402,10 @@ function healthLabel(sample) {
   return !sample ? "Awaiting first check" : sample.healthy ? "Healthy" :
     sample.status === null ? "No response" : `HTTP ${sample.status}`;
 }
+function serverResponseValue(sample) {
+  return !sample ? "—" : sample.status === null || sample._timed_out ?
+    "Unavailable" : `${fmt(sample.latency_ms)} ms`;
+}
 function svgElement(name, attributes={}) {
   const node=document.createElementNS("http://www.w3.org/2000/svg",name);
   Object.entries(attributes).forEach(([key,value])=>node.setAttribute(key,String(value)));
@@ -1561,7 +1565,7 @@ function renderServers(entries, pingFinished=false) {
     if(server.providers?.length) copy.append(make("small","",`Providers: ${server.providers.join(", ")}`));
     if(server.models?.length) copy.append(make("small","",`Models: ${server.models.join(", ")}`));
     const right=make("span","server-row-right");
-    right.append(make("strong","",state==="unknown"?"—":`${fmt(current.latency_ms)} ms`),
+    right.append(make("strong","",serverResponseValue(current)),
       make("small",state,healthLabel(current)));
     row.append(led,copy,right);
     row.addEventListener("click",()=>{selectedServer=server.url;renderServers(entries);});
