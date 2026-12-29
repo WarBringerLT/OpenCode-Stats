@@ -43,6 +43,32 @@ let sessionLostDialogOpen = false;
 const lastCheckTimes = new Map();
 const $ = (selector) => document.querySelector(selector);
 const text = (node, value) => { node.textContent = String(value); return node; };
+let loadingStarted = 0;
+function loadingStage(message, percent) {
+  text($("#loading-message"), message);
+  $("#loading-fill").style.width = `${percent}%`;
+  $(".loading-track").setAttribute("aria-valuenow", String(percent));
+}
+function showLoading(message = "Loading interface…", percent = 12) {
+  const screen = $("#loading-screen");
+  screen.hidden = false;
+  screen.classList.remove("loading-done");
+  loadingStarted = performance.now();
+  loadingStage(message, percent);
+}
+async function finishLoading({waitForPage = false, minimum = 550} = {}) {
+  if (waitForPage && document.readyState !== "complete") {
+    await new Promise(resolve => window.addEventListener("load", resolve, {once:true}));
+  }
+  await new Promise(resolve => setTimeout(resolve,
+    Math.max(0, minimum - (performance.now() - loadingStarted)) + (waitForPage ? 300 : 200)));
+  loadingStage("Interface ready", 100);
+  await new Promise(resolve => setTimeout(resolve, 120));
+  const screen = $("#loading-screen");
+  screen.classList.add("loading-done");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  screen.hidden = true;
+}
 const encoder = new TextEncoder();
 const accents = {
   orange:"#fa8c52", lime:"#addd76", red:"#ed6868", blue:"#72aefa",
@@ -225,11 +251,16 @@ async function authenticate(event) {
   const submit = $("#auth-submit");
   submit.disabled = true;
   $("#auth-error").textContent = "";
+  let loading = false;
+  let authenticated = false;
   try {
     const username = $("#username").value.trim();
     const password = $("#password").value;
     if (password.length < 12) throw Error("Use at least 12 characters.");
+    showLoading("Checking credentials…", 22);
+    loading = true;
     const challenge = await api("/api/challenge", {method:"POST", body:"{}"});
+    loadingStage("Establishing encrypted connection…", 48);
     const credentials = await makeCredentialProof(challenge, username, password);
     encPrivate = credentials.encPrivate;
     const body = credentials.body;
@@ -247,6 +278,7 @@ async function authenticate(event) {
     sessionKey = derived.key;
     sessionKeyRaw = derived.raw;
     storeSession();
+    loadingStage("Loading workspace…", 76);
     $("#password").value = "";
     $("#recovery-code").value = "";
     $("#auth").classList.add("hidden");
@@ -254,11 +286,15 @@ async function authenticate(event) {
     await loadDashboard();
     await startRefreshLoop();
     startDbAgeTimer();
+    authenticated = true;
   } catch (error) {
     encPrivate = null; sessionKey = null; sessionKeyRaw = null;
     clearStoredSession();
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
-  } finally { submit.disabled = false; }
+  } finally {
+    if (loading) await finishLoading({minimum:authenticated ? 550 : 0});
+    submit.disabled = false;
+  }
 }
 async function makeCredentialProof(challenge, username, password) {
   const hashInput = new Uint8Array([...bytes(challenge.username_salt), ...encoder.encode(username)]);
@@ -2291,6 +2327,7 @@ function ensureChartControls() {
   });
 }
 document.addEventListener("DOMContentLoaded",async()=>{
+  showLoading("Loading interface…", 22);
   ensureChartControls();
   appearance();
   $("#theme-choice").addEventListener("change",event=>{
@@ -2498,9 +2535,11 @@ document.addEventListener("DOMContentLoaded",async()=>{
   // reset, unknown) is reported by expireSession(); network errors fall back
   // to the sign-in page.
   if (await restoreStoredSession()) {
+    loadingStage("Restoring encrypted session…", 48);
     $("#auth").classList.add("hidden");
     $("#app").classList.remove("hidden");
     try {
+      loadingStage("Loading workspace…", 72);
       await loadDashboard();
       await startRefreshLoop();
       startDbAgeTimer();
@@ -2511,6 +2550,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
       }
     }
   }
+  loadingStage("Checking workspace status…", 90);
   try {
     const status=await api("/api/status");
     text($("#app-version"),status.version);
@@ -2526,4 +2566,5 @@ document.addEventListener("DOMContentLoaded",async()=>{
       "Sign in to your private dashboard. This tab is a fresh session.";
     $("#auth-submit").firstElementChild.textContent=recoveryMode?"Restore workspace":setupMode?"Create workspace":"Unlock dashboard";
   } catch (error) { $("#auth-error").textContent=error.message; }
+  await finishLoading({waitForPage:true});
 });
