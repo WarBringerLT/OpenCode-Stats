@@ -7,6 +7,7 @@
   <title>OpenCode Stats — Your work, in focus</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/css/site.css">
+  <link rel="stylesheet" href="/static/css/update-settings.css">
   <link rel="stylesheet" href="/static/css/monitor.css">
   <script defer src="/static/js/site.js"></script>
 </head>
@@ -69,6 +70,11 @@
         <div class="breadcrumb"><button id="mobile-menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><span>WORKSPACE</span><span class="slash">/</span><strong id="breadcrumb">Overview</strong></div>
         <div class="header-actions"><span class="secure-label">◈ &nbsp; LOCAL & SECURE</span><span class="top-divider"></span><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
       </header>
+      <div id="update-banner" class="update-banner hidden" role="status">
+        <div><strong>Update Available!</strong> Current version: <b id="update-current" class="update-current"></b>,
+          New Update version: <b id="update-latest" class="update-latest"></b></div>
+        <button id="update-now" class="primary" type="button">Update Now</button>
+      </div>
       <main class="content">
         <section id="view-dashboard" class="view">
           <div class="page-heading"><div><div class="eyebrow">YOUR WORKSPACE <span class="tiny-line"></span> LIVE PULSE</div><h1>Your work, <em>in focus.</em></h1><p>A clearer picture of what you've been building.</p></div><div class="heading-aside"><span class="live-dot" id="db-health"></span><div class="heading-aside-copy"><span>READING DIRECTLY FROM OPENCODE</span><small id="db-check-age">Awaiting first .db check…</small></div></div></div>
@@ -105,7 +111,8 @@
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">01 / DATA SOURCE</div><h2>OpenCode database</h2></div><span class="panel-symbol">▤</span></div><p class="panel-description">An existing OpenCode V2 SQLite file. It is opened read-only, including its live WAL.</p><label class="field-label" for="db-path">ABSOLUTE DATABASE PATH</label><input id="db-path" type="text" spellcheck="false" placeholder="Path to opencode.db"></article>
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">02 / CONNECTIVITY</div><h2>LLM servers</h2></div><span class="panel-symbol">◉</span></div><p class="panel-description">Local/private endpoints in ~/.config/opencode/opencode.json are imported automatically. Add others manually; only private addresses and localhost are accepted. Imported endpoints reappear while present in the config.</p><div id="server-fields"></div><button id="add-server" class="secondary">+ Add a server</button></article>
             <article class="panel"><div class="panel-head"><div><div class="eyebrow">03 / APPEARANCE</div><h2>Look & feel</h2></div><span class="panel-symbol">◐</span></div><p class="panel-description">Preferences stay in this browser; credentials and session tokens never do.</p><label class="field-label" for="theme-choice">THEME</label><select id="theme-choice"><option value="dark">Dark / default</option><option value="light">Light</option><option value="amoled">AMOLED / true black</option></select><label class="field-label">ACCENT COLOUR</label><div id="accent-picker" class="accent-picker"></div></article>
-            <article class="panel"><div class="panel-head"><div><div class="eyebrow">04 / AUTO-REFRESH</div><h2>Live updates</h2></div><span class="panel-symbol">⟳</span></div><p class="panel-description">The dashboard watches the OpenCode database file and refreshes automatically when it changes.</p><label class="field-label" for="refresh-interval">CHECK INTERVAL</label><select id="refresh-interval"><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="45">Every 45 seconds</option><option value="60">Every minute</option><option value="90">Every 90 seconds</option><option value="120">Every 2 minutes</option></select></article>
+           <article class="panel"><div class="panel-head"><div><div class="eyebrow">04 / AUTO-REFRESH</div><h2>Live updates</h2></div><span class="panel-symbol">⟳</span></div><p class="panel-description">The dashboard watches the OpenCode database file and refreshes automatically when it changes.</p><label class="field-label" for="refresh-interval">CHECK INTERVAL</label><select id="refresh-interval"><option value="15">Every 15 seconds</option><option value="30">Every 30 seconds</option><option value="45">Every 45 seconds</option><option value="60">Every minute</option><option value="90">Every 90 seconds</option><option value="120">Every 2 minutes</option></select></article>
+           <article class="panel"><div class="panel-head"><div><div class="eyebrow">05 / SOFTWARE</div><h2>Automatic update check</h2></div><span class="panel-symbol">↻</span></div><p class="panel-description">Check the public GitHub releases for a newer version. Checks only contact GitHub; no dashboard data is sent.</p><div id="update-check-options" class="update-check-options" role="group" aria-label="Automatic update check frequency"><button type="button" data-update-frequency="never" aria-pressed="false">Never</button><button type="button" data-update-frequency="12h" aria-pressed="false">12H</button><button type="button" data-update-frequency="24h" aria-pressed="false">24H</button></div><div class="update-settings-actions"><button id="check-updates-now" class="secondary" type="button">Check Now</button><button id="install-update" class="primary hidden" type="button">Download &amp; Install Update</button></div><small id="update-check-status" class="update-check-status" role="status">Automatic checks are set to every 12 hours.</small></article>
           </div><div class="settings-actions"><span id="settings-message" role="status"></span><button id="save-config" class="primary">Save configuration ↗</button></div>
         </section>
       </main>
@@ -116,5 +123,11 @@
     <div class="day-dialog-head"><div><div class="eyebrow">DAY IN REVIEW / UTC</div><h2 id="day-title">Activity</h2></div><button id="day-close" type="button" aria-label="Close day preview">×</button></div>
     <div id="day-stats" class="day-stats"></div><div class="eyebrow day-section-label">SESSIONS STARTED</div><div id="day-sessions" class="day-sessions"></div>
   </dialog>
+  <dialog id="changelog-dialog" class="changelog-dialog" aria-labelledby="changelog-title">
+    <div class="changelog-head"><div><div class="eyebrow">RELEASE NOTES / OPEN CODE STATS</div><h2 id="changelog-title">What’s new</h2><p id="changelog-subtitle"></p></div><button id="changelog-close" type="button" aria-label="Close release notes">×</button></div>
+    <div id="changelog-content" class="changelog-content"></div>
+    <div class="changelog-foot"><span>BUILT WITH CARE <i>✳</i></span><button id="changelog-done" class="primary" type="button">Continue to dashboard</button></div>
+  </dialog>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>
 </html>

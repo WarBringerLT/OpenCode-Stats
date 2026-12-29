@@ -13,6 +13,9 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from urllib.error import URLError, HTTPError
@@ -38,6 +41,7 @@ AAD = b"opencode-stats-config-v1"
 REFRESH_INTERVAL = 60
 REFRESH_MIN = 15
 REFRESH_MAX = 120
+GITHUB_REPO = "WarBringerLT/OpenCode-Stats"
 # Per-session transport encryption: every login performs a fresh ECDH exchange;
 # the derived AES-256-GCM key lives only in server memory for that session.
 SESSION_KDF_SALT = b"opencode-stats-salt-v1"
@@ -202,6 +206,10 @@ def probe(url: str) -> dict:
 
 def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
+    try:
+        app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        app_version = "0.1.0"
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
     root.mkdir(parents=True, exist_ok=True)
     db_path = root / "stats.sqlite3"
@@ -262,13 +270,18 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             with connect() as conn:
                 row = conn.execute("SELECT nonce, ciphertext FROM encrypted_config WHERE id=1").fetchone()
             if row is None:
-                value = {"database": default_database(), "servers": [], "refresh_interval": REFRESH_INTERVAL}
+                value = {"database": default_database(), "servers": [],
+                         "refresh_interval": REFRESH_INTERVAL, "update_check": "12h"}
             else:
                 value = json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
             interval = value.get("refresh_interval", REFRESH_INTERVAL)
             if isinstance(interval, bool) or not isinstance(interval, int) or not REFRESH_MIN <= interval <= REFRESH_MAX:
                 interval = REFRESH_INTERVAL
             value["refresh_interval"] = interval
+            update_check = value.get("update_check", "12h")
+            if not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}:
+                update_check = "12h"
+            value["update_check"] = update_check
             catalog = import_provider_catalog(opencode_config_path())
             if catalog is not None:
                 providers, models = catalog
@@ -445,7 +458,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.get("/api/status")
     def status():
         return jsonify({"setup": account() is not None,
-                        "recovery": recovery_row() is not None, "iterations": ITERATIONS})
+                        "recovery": recovery_row() is not None, "iterations": ITERATIONS,
+                        "version": app_version})
 
     @app.post("/api/challenge")
     def challenge():
@@ -525,7 +539,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     new_config = json.loads(preserved)
                 else:
                     new_config = {"database": default_database(), "servers": [], "history": {},
-                                  "refresh_interval": REFRESH_INTERVAL}
+                                  "refresh_interval": REFRESH_INTERVAL, "update_check": "12h"}
                 nonce = secrets.token_bytes(12)
                 ciphertext = AESGCM(config_key(verifier)).encrypt(
                     nonce, json.dumps(new_config, separators=(",", ":")).encode(), AAD
@@ -569,11 +583,118 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             sessions.pop(request.headers["Authorization"].removeprefix("Bearer "), None)
         return jsonify({"ok": True})
 
+    @app.get("/api/updates")
+    def updates():
+        """Return public GitHub release notes, including commits since the previous release."""
+        def github_json(url):
+            req = Request(url, headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "OpenCode-Stats-update-check",
+                "X-GitHub-Api-Version": "2022-11-28",
+            })
+            with build_opener(ProxyHandler({})).open(req, timeout=8) as response:
+                return json.loads(response.read(1_000_001))
+
+        try:
+            releases = github_json(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20")
+            releases = [r for r in releases if not r.get("draft") and not r.get("prerelease")]
+            if not releases:
+                return jsonify({"current": app_version, "latest": app_version, "available": False,
+                                "commits": [], "release_url": ""})
+            latest = releases[0]
+            previous = releases[1]["tag_name"] if len(releases) > 1 else None
+            commits = []
+            if previous:
+                page = 1
+                while True:
+                    comparison = github_json(
+                        f"https://api.github.com/repos/{GITHUB_REPO}/compare/"
+                        f"{previous}...{latest['tag_name']}?per_page=100&page={page}"
+                    )
+                    batch = comparison.get("commits", [])
+                    commits.extend(
+                        {"sha": item["sha"][:7],
+                         "message": item["commit"]["message"].splitlines()[0][:180]}
+                        for item in batch
+                    )
+                    if len(batch) < 100:
+                        break
+                    page += 1
+            asset = next((a for a in latest.get("assets", [])
+                          if a.get("name") == f"OpenCode-Stats_{latest['tag_name'].removeprefix('v')}.zip"), None)
+            return jsonify({
+                "current": app_version,
+                "latest": latest["tag_name"].removeprefix("v"),
+                "available": latest["tag_name"].removeprefix("v") != app_version,
+                "updated_to": (
+                    (root / "update-notice.txt").read_text(encoding="utf-8").strip()
+                    if (root / "update-notice.txt").is_file()
+                    else None
+                ),
+                "release_url": latest.get("html_url", ""),
+                "body": latest.get("body", "")[:12000],
+                "commits": commits,
+                "asset_url": asset.get("browser_download_url") if asset else None,
+            })
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            app.logger.info("GitHub release check unavailable: %s", exc)
+            return jsonify({"current": app_version, "available": False, "error": "Release check unavailable."}), 503
+
+    @app.post("/api/updates/acknowledge")
+    def update_acknowledge():
+        marker = root / "update-notice.txt"
+        marker.unlink(missing_ok=True)
+        return jsonify({"ok": True})
+
+    @app.post("/api/updates/apply")
+    def update_apply():
+        """Stage the latest public release, then let a helper replace files on exit."""
+        archive_path = None
+        try:
+            check = updates()
+            payload = check[0].get_json()
+            if check[1] != 200 or not payload.get("available"):
+                return fail("No update is currently available.", 409)
+            asset_url = payload.get("asset_url")
+            if not isinstance(asset_url, str) or not asset_url.startswith(
+                f"https://github.com/{GITHUB_REPO}/releases/download/"
+            ) or not asset_url.endswith(".zip"):
+                return fail("This release does not include a supported update package.", 409)
+            req = Request(asset_url, headers={"User-Agent": "OpenCode-Stats-updater"})
+            with build_opener(ProxyHandler({})).open(req, timeout=30) as response:
+                content = response.read(100_000_001)
+            if len(content) > 100_000_000 or not content.startswith(b"PK"):
+                return fail("The release package is invalid or too large.", 502)
+            with tempfile.NamedTemporaryFile(prefix="opencode-stats-update-", suffix=".zip",
+                                             delete=False) as package:
+                package.write(content)
+                archive_path = package.name
+            root = Path(__file__).resolve().parent
+            helper = root / "scripts" / "apply_update.py"
+            kwargs = {"cwd": str(root), "close_fds": True, "start_new_session": True}
+            if os.name == "nt":
+                kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen([sys.executable, str(helper), archive_path, str(Path(__file__).resolve().parent),
+                             str(os.getpid()), str(root)],
+                             **kwargs)
+            # This endpoint runs under both Waitress and Hypercorn, neither of
+            # which exposes a portable in-request shutdown hook. Give the
+            # encrypted 202 response time to flush, then exit so the helper can
+            # replace the currently running files and relaunch run.py.
+            threading.Timer(1.5, os._exit, args=(0,)).start()
+            return jsonify({"ok": True, "message": "Update staged. The dashboard will restart shortly."}), 202
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            if archive_path:
+                Path(archive_path).unlink(missing_ok=True)
+            app.logger.warning("Could not stage release update: %s", exc)
+            return fail("Could not stage the update. Please try again later.", 502)
+
     @app.get("/api/config")
     def config_get():
         current = get_config(account()[3])
         return jsonify({"database": current["database"], "servers": current["servers"],
-                        "refresh_interval": current["refresh_interval"]})
+                        "refresh_interval": current["refresh_interval"],
+                        "update_check": current["update_check"]})
 
     @app.put("/api/config")
     def config_put():
@@ -590,6 +711,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             or not REFRESH_MIN <= provided <= REFRESH_MAX
         ):
             return fail(f"Refresh interval must be an integer between {REFRESH_MIN} and {REFRESH_MAX} seconds.", 400)
+        update_check = body.get("update_check")
+        if update_check is not None and (
+            not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}
+        ):
+            return fail("Automatic update check must be never, 12h or 24h.", 400)
         clean = []
         try:
             for server in servers:
@@ -606,7 +732,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             history = {url: samples for url, samples in current.get("history", {}).items() if url in keep}
             interval = provided if provided is not None else current["refresh_interval"]
             save_config(acc[3], {**current, "database": path, "servers": clean, "history": history,
-                                 "refresh_interval": interval})
+                                 "refresh_interval": interval,
+                                 "update_check": update_check or current["update_check"]})
         return jsonify({"ok": True})
 
     @app.get("/api/stats")

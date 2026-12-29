@@ -17,6 +17,9 @@ const trendVisible = {input:true, output:true, cache:true};
 let mobileDay = null;
 let trendPinned = false;
 let latencyPinned = false;
+let releaseInfo = null;
+let releaseCheckTimer = null;
+let toastTimer = null;
 // Per-login transport encryption: a fresh ECDH pair per login, derived AES-256-GCM
 // key held only in this tab's JS heap. Never written to cookies or storage.
 let encPrivate = null;
@@ -119,6 +122,7 @@ function lockTab() {
   lastHash = null;
   dbLastCheckAt = null;
   clearTimeout(refreshTimer); refreshTimer = null;
+  clearTimeout(releaseCheckTimer); releaseCheckTimer = null;
   clearInterval(dbAgeTimer); dbAgeTimer = null;
   renderDbAge();
   closeAccountPanel(); closeSidebar();
@@ -551,6 +555,136 @@ async function loadDashboard() {
     alert.textContent = error.message + " Open Configuration to set the database path.";
     alert.classList.remove("hidden");
     try { config = await api("/api/config"); renderConfig(config); } catch (_) { /* Already reported */ }
+  } finally { if(token) await checkForUpdates(); }
+}
+function showChangelog(info, heading) {
+  const dialog = $("#changelog-dialog");
+  text($("#changelog-title"), heading || `What’s new in ${info.latest}`);
+  text($("#changelog-subtitle"), `Version ${info.latest} · ${info.commits?.length || 0} commits since the previous release`);
+  const content = $("#changelog-content");
+  content.replaceChildren();
+  if (info.body?.trim()) {
+    const description = document.createElement("p");
+    description.className = "release-description";
+    description.textContent = info.body.trim();
+    content.append(description);
+  }
+  if (info.commits?.length) {
+    const list = document.createElement("ol");
+    list.className = "changelog-list";
+    for (const commit of info.commits) {
+      const item = document.createElement("li");
+      const marker = document.createElement("i");
+      marker.textContent = "✳";
+      const copy = document.createElement("span");
+      copy.textContent = commit.message;
+      const sha = document.createElement("code");
+      sha.textContent = commit.sha;
+      item.append(marker, copy, sha);
+      list.append(item);
+    }
+    content.append(list);
+  } else if (!info.body?.trim()) {
+    const empty = document.createElement("p");
+    empty.className = "release-description";
+    empty.textContent = "A fresh release, ready for your next session.";
+    content.append(empty);
+  }
+  dialog.showModal();
+}
+function showToast(message, kind="") {
+  const toast=$("#toast");
+  toast.textContent=message;
+  toast.classList.toggle("toast-error",kind==="error");
+  toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>toast.classList.add("hidden"),4200);
+}
+function setUpdateFrequency(value) {
+  const valid=["never","12h","24h"].includes(value)?value:"12h";
+  document.querySelectorAll("[data-update-frequency]").forEach(button=>{
+    button.setAttribute("aria-pressed",String(button.dataset.updateFrequency===valid));
+  });
+  const labels={never:"Automatic update checks are off.", "12h":"Automatic checks are set to every 12 hours.",
+    "24h":"Automatic checks are set to every 24 hours."};
+  $("#update-check-status").textContent=labels[valid];
+}
+function scheduleUpdateCheck() {
+  clearTimeout(releaseCheckTimer);
+  const frequency=config?.update_check||"12h";
+  const hours=frequency==="12h"?12:frequency==="24h"?24:0;
+  if(!token||!hours) return;
+  const waitForVisible=()=>{
+    if(!token) return;
+    if(document.visibilityState==="visible") checkForUpdates();
+    else releaseCheckTimer=setTimeout(waitForVisible,60*1000);
+  };
+  releaseCheckTimer=setTimeout(waitForVisible,hours*60*60*1000);
+}
+async function checkForUpdates({manual=false}={}) {
+  if(!manual && config?.update_check==="never") {
+    $("#update-check-status").textContent="Automatic update checks are off. Use Check Now to request one manually.";
+    clearTimeout(releaseCheckTimer);
+    return;
+  }
+  $("#update-check-status").textContent=manual?"Checking GitHub releases…":
+    `Checking GitHub releases · every ${config?.update_check||"12h"}…`;
+  try {
+    releaseInfo = await api("/api/updates");
+    const hasPackage=Boolean(releaseInfo.available&&releaseInfo.asset_url);
+    if (releaseInfo.available) {
+      text($("#update-current"), releaseInfo.current);
+      text($("#update-latest"), releaseInfo.latest);
+      $("#update-banner").classList.remove("hidden");
+      $("#update-now").disabled=!hasPackage;
+      $("#update-now").title=hasPackage?"Download and install this release":"This release does not have a ZIP asset yet.";
+    } else {
+      $("#update-banner").classList.add("hidden");
+    }
+    $("#install-update").classList.toggle("hidden",!hasPackage);
+    $("#update-check-status").textContent=releaseInfo.available?
+      `Version ${releaseInfo.latest} is available.`:`You’re up to date · version ${releaseInfo.current}.`;
+    const pending = releaseInfo.updated_to;
+    const initialKey = `opencode-stats-welcome-${releaseInfo.latest}`;
+    if (pending) {
+      showChangelog({...releaseInfo, latest:pending}, `Updated to ${pending}`);
+    } else if (setupMode && !localStorage.getItem(initialKey)) {
+      showChangelog(releaseInfo, `Welcome · version ${releaseInfo.current}`);
+      localStorage.setItem(initialKey, "seen");
+    }
+    if(manual&&!releaseInfo.available) showToast("Already on latest software version!");
+  } catch (_) {
+    $("#update-check-status").textContent="Couldn’t reach GitHub releases. You can try again.";
+    if(manual) showToast("Couldn’t check GitHub releases. Please try again.", "error");
+  } finally { scheduleUpdateCheck(); }
+}
+async function installUpdate() {
+  if(!releaseInfo?.available||!releaseInfo.asset_url) {
+    showToast("No downloadable update is available yet.");
+    return;
+  }
+  const buttons=[$("#update-now"),$("#install-update")];
+  buttons.forEach(button=>{button.disabled=true;});
+  $("#update-now").textContent="Preparing update…";
+  $("#install-update").textContent="Preparing update…";
+  try {
+    await api("/api/updates/apply",{method:"POST",body:"{}"});
+    $("#update-check-status").textContent="Update staged. Waiting for the dashboard to restart…";
+    for(let attempt=0;attempt<120;attempt++) {
+      await new Promise(resolve=>setTimeout(resolve,1500));
+      try {
+        const response=await fetch("/api/status",{cache:"no-store",credentials:"omit"});
+        const status=await response.json();
+        if(response.ok && status.version===releaseInfo.latest) { location.reload(); return; }
+      } catch (_) { /* Wait for the replacement server to start. */ }
+    }
+    throw Error("The update did not come back online. Restart the dashboard manually.");
+  } catch(error) {
+    buttons.forEach(button=>{button.disabled=false;});
+    $("#update-now").textContent="Update Now";
+    $("#install-update").textContent="Download & Install Update";
+    $("#update-check-status").textContent=error.message;
+    showToast(error.message,"error");
   }
 }
 async function syncHash() {
@@ -660,6 +794,7 @@ function renderConfig(settings) {
   const intervals=[...$("#refresh-interval").options].map(option=>Number(option.value));
   const interval=intervals.includes(Number(settings.refresh_interval))?Number(settings.refresh_interval):60;
   $("#refresh-interval").value=String(interval);
+  setUpdateFrequency(settings.update_check);
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -668,7 +803,11 @@ async function saveConfig() {
     name:row.children[0].value.trim(),url:row.children[1].value.trim()
   }));
   try {
-    await api("/api/config",{method:"PUT",body:JSON.stringify({database:$("#db-path").value.trim(),servers,refresh_interval:Number($("#refresh-interval").value)})});
+    const selectedUpdateCheck=document.querySelector("[data-update-frequency][aria-pressed=true]")?.dataset.updateFrequency||"12h";
+    await api("/api/config",{method:"PUT",body:JSON.stringify({
+      database:$("#db-path").value.trim(),servers,
+      refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck
+    })});
     $("#settings-message").textContent="Configuration saved securely.";
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
@@ -996,6 +1135,27 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#probe-refresh").addEventListener("click",()=>loadServers(true));
   $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
+  const closeChangelog=async()=>{
+    $("#changelog-dialog").close();
+    if(releaseInfo?.updated_to) {
+      try { await api("/api/updates/acknowledge",{method:"POST",body:"{}"}); } catch (_) { /* Retry next visit. */ }
+    }
+  };
+  $("#changelog-close").addEventListener("click",closeChangelog);
+  $("#changelog-done").addEventListener("click",closeChangelog);
+  $("#changelog-dialog").addEventListener("click",event=>{
+    if(event.target===event.currentTarget) closeChangelog();
+  });
+  $("#update-now").addEventListener("click",installUpdate);
+  $("#install-update").addEventListener("click",installUpdate);
+  $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
+  document.querySelectorAll("[data-update-frequency]").forEach(button=>{
+    button.addEventListener("click",()=>{
+      setUpdateFrequency(button.dataset.updateFrequency);
+      config.update_check=button.dataset.updateFrequency;
+      scheduleUpdateCheck();
+    });
+  });
   $("#day-dialog").addEventListener("click",event=>{
     if(event.target===event.currentTarget) event.currentTarget.close();
   });

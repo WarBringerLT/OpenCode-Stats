@@ -2,33 +2,33 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-complete — DB read-liveness indicator and Momentum log-scale chart fix implemented and verified.
+active — adding selectable automatic update checks, deterministic release automation, and a PR-first workflow.
 
 ## Goal
-- **Objective:** Header shows time since the server last read/hashed opencode.db (client count-up) with a green/yellow/red health bubble; fix the Momentum chart collapsing all token series onto each other.
-- **Verify:** Python unittest suite, node chart tests, `node --check`, real-data read-only reproduction evidence, scoped diff.
-- **Scope:** Preserve all concurrent uncommitted work (HTTPS, provider-catalog feature from a separate session); no service restart; never write the OpenCode source DB.
+- **Objective:** Add Never/12H/24H update scheduling, manual checks and install controls; publish releases only after merged PRs pass CI.
+- **Verify:** Full Python tests, compileall, JavaScript checks, version rollover tests, workflow/static validation, service restart and post-restart response.
+- **Scope:** Work on `feat/update-check-settings-release-pipeline`; do not merge PR or publish a release before user merge; preserve local `data/` and `.tls/`.
 
 ## Decisions
-- Liveness uses the client's receive time as source of truth; server `checked_at` on `/api/stats/fingerprint` is informational — clock skew can never make the count-up negative.
-- Health thresholds in pure `dbHealth()`: good ≤ interval+3s (network grace), warn ≤ 3·interval+3s, bad beyond; unit-tested at both 60s and 15s intervals.
-- Momentum chart: unstacked per-series overlay on a log10 axis. Linear stacking was rejected: cache is ~95% of daily totals and input/output sit ~2 orders of magnitude below cache, so linear crests collapsed to 1–2px bands even unstacked. Verified on real 90-day data (read-only): input/output crests now ~12–15px apart.
-- Concurrent "provider catalog" workstream was preserved; both efforts coexist in the tree and all tests pass together.
+- Baseline is `1.2.0`; each passing merge to `master` publishes the next decimal odometer version. `VERSION` in release ZIPs carries the generated release version.
+- Default update schedule is 12 hours; “Never” disables automatic checks but leaves Check Now usable.
+- GitHub Actions tests PRs and releases only from merged `master`; `Build-Release.bat` is the manual clean-master fallback.
+- Repository is public by user choice. Current local server is PID 35904 on port 8787; `/api/status` returned an empty reply, so restart/health verification remains required.
 
 ## Key files / sources
-- `app.py` — fingerprint `checked_at` stamp.
-- `static/js/site.js` — liveness state/rendering (`dbHealth`, `markDbCheck`, `renderDbAge`) and chart (`trendScale`, `chart`).
-- `templates/index.html`, `static/css/site.css` — header bubble markup + health colors (light-theme variants included).
-- `tests/test_app.py`, `tests/test_charts.js` — coverage for both changes.
+- `app.py`, `templates/index.html`, `static/js/site.js`, `static/css/update-settings.css` — persisted update frequency, controls, toast, and update flow.
+- `.github/workflows/ci-release.yml`, `scripts/next_version.py`, `scripts/release.py`, `Build-Release.bat` — CI, versioning, release automation and fallback.
+- `AGENTS.md`, `README.md`, `docs/architecture.md` — PR/release policy and operation docs.
+- `tests/test_app.py`, `tests/test_release.py` — preference, release and update-safety coverage.
 
 ## Done (verified)
-- [x] Fingerprint endpoint stamps `checked_at` on every successful DB read (stat-cache hit or full re-hash); auth/422 behavior unchanged.
-- [x] Header bubble repurposed: neon-lime + glow healthy, yellow degraded, red stale; "Time since last .db check: N second(s)/minute(s) ago" counts up every second; neutral pre-check; reset on lock/logout.
-- [x] Momentum chart redrawn: each visible series drawn from the axis floor to its own value on log10 gridlines; axis matches plotted data; legend toggles and tooltip preserved.
-- [x] Orchestrator independently re-ran: `python -m unittest discover -s tests` (15 OK), `node tests/test_charts.js`, `node --check static/js/site.js`; throwaway diagnostic scripts confirmed deleted; DB only opened `mode=ro`.
+- [x] First implementation test pass: `python -m unittest discover -s tests -v` (22 OK), compileall, `node --check`, and chart tests.
+- [x] New feature branch created; no PR or release published yet.
 
 ## Failed / blocked (do not repeat)
-- None. Service was restarted on user approval (new PID, same TLS/LAN config, 0.0.0.0:8787) and verified serving the new template/site.js; account and encrypted config intact (setup=true, 1 account row). User should hard-refresh the browser.
+- `http://127.0.0.1:8787/api/status` returned an empty reply while PID 35904 still held the listener; restart it once the branch work is ready.
 
 ## Next
-None — complete. User to eyeball the liveness bubble and Momentum chart in the browser after restart/hard refresh.
+1. Finish reviewing workflow/settings behavior and rerun checks.
+2. Restart PID 35904 with this branch and verify `/api/status` plus app response.
+3. Commit/push this branch, open PR, verify GitHub CI; leave it for the user to merge.

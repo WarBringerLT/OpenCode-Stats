@@ -330,12 +330,67 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn(b"Local llama", raw)
         self.assertNotIn(str(self.source).encode(), raw)
         self.assertEqual(session.get("/api/config")[1],
-                         {**payload, "refresh_interval": 60})
+                         {**payload, "refresh_interval": 60, "update_check": "12h"})
         payload["servers"][0]["url"] = "http://8.8.8.8"
         self.assertEqual(session.put("/api/config", payload)[0], 400)
         self.assertEqual(self.client.put("/api/config", json=payload, headers={
             "Authorization": "Bearer " + session.token,
             "Origin": "https://attacker.invalid"}).status_code, 403)
+
+    def test_automatic_update_check_preference_is_validated_and_persisted(self):
+        session = self.setup()[0]
+        status, config = session.get("/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["update_check"], "12h")
+        for choice in ("never", "12h", "24h"):
+            status, result = session.put("/api/config", {
+                "database": str(self.source), "servers": [], "update_check": choice,
+            })
+            self.assertEqual(status, 200, result)
+            self.assertEqual(session.get("/api/config")[1]["update_check"], choice)
+        status, result = session.put("/api/config", {
+            "database": str(self.source), "servers": [], "update_check": {"invalid": True},
+        })
+        self.assertEqual(status, 400, result)
+
+    def test_release_check_returns_previous_release_commit_range(self):
+        class Response:
+            def __init__(self, value):
+                self.data = json.dumps(value).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return False
+            def read(self, _limit):
+                return self.data
+
+        releases = [
+            {"tag_name": "v1.2.5", "draft": False, "prerelease": False,
+             "html_url": "https://github.com/WarBringerLT/OpenCode-Stats/releases/tag/v1.2.5",
+             "body": "Highlights", "assets": [{
+                 "name": "OpenCode-Stats_1.2.5.zip",
+                 "browser_download_url": "https://github.com/WarBringerLT/OpenCode-Stats/releases/download/v1.2.5/OpenCode-Stats_1.2.5.zip",
+             }]},
+            {"tag_name": "v1.2.3", "draft": False, "prerelease": False, "assets": []},
+        ]
+        comparison = {"commits": [
+            {"sha": "abcdef123456", "commit": {"message": "Add setting\n\nDetails"}},
+            {"sha": "123456abcdef", "commit": {"message": "Fix release workflow"}},
+        ]}
+        opener = type("FakeOpener", (), {
+            "open": lambda _self, request, timeout: Response(
+                releases if "/releases?" in request.full_url else comparison
+            )
+        })()
+        session = self.setup()[0]
+        with patch("app.build_opener", return_value=opener):
+            status, result = session.get("/api/updates")
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["current"], result["latest"], result["available"]),
+                         ("1.2.0", "1.2.5", True))
+        self.assertEqual([item["message"] for item in result["commits"]],
+                         ["Add setting", "Fix release workflow"])
+        self.assertEqual(result["asset_url"], releases[0]["assets"][0]["browser_download_url"])
 
     def test_endpoint_restrictions(self):
         for value in ("http://example.com", "http://8.8.8.8", "http://127.0.0.1/private",
@@ -393,7 +448,8 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.json)
         self.assertFalse(code_file.exists())
         recovered = SessionClient(client, response.json["token"], enc_private, response.json["enc_pub"])
-        self.assertEqual(recovered.get("/api/config")[1], {**payload, "refresh_interval": 60})
+        self.assertEqual(recovered.get("/api/config")[1],
+                         {**payload, "refresh_interval": 60, "update_check": "12h"})
         self.assertFalse(client.get("/api/status").json["recovery"])
 
     def test_stats_fingerprint_requires_auth_and_detects_changes(self):
