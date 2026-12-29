@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -38,6 +39,7 @@ class SessionClient:
     def __init__(self, client, token, enc_private, enc_pub):
         self.client = client
         self.token = token
+        self.enc_private = enc_private
         self.enc_pub = enc_pub
         server_public = ec.EllipticCurvePublicKey.from_encoded_point(
             ec.SECP256R1(), b"\x04" + unb64(enc_pub["x"]) + unb64(enc_pub["y"]))
@@ -324,6 +326,53 @@ class DashboardTests(unittest.TestCase):
         second.post("/api/logout")
         self.assertEqual(second.get("/api/config")[0], 401)
         self.assertEqual(first.get("/api/config")[0], 200)
+
+    def test_session_survives_restart_but_not_logout_or_expiry(self):
+        # A fresh app over the same data dir simulates a service restart.
+        def restarted():
+            app = create_app(self.folder / "app", enable_monitor=False)
+            app.testing = True
+            return app.test_client()
+
+        first = self.setup()[0]
+        # Survives a restart: the same token/key is restored from the vault.
+        revived = SessionClient(restarted(), first.token, first.enc_private, first.enc_pub)
+        self.assertEqual(revived.get("/api/config")[0], 200)
+        # Logout revokes the persisted session for good.
+        self.assertEqual(revived.post("/api/logout")[0], 200)
+        self.assertEqual(revived.get("/api/config")[0], 401)
+        self.assertEqual(SessionClient(restarted(), first.token,
+                                       first.enc_private, first.enc_pub).get("/api/config")[0], 401)
+        # An expired session is not restored even though its row exists.
+        second = self.login()
+        db_path = self.folder / "app" / "stats.sqlite3"
+        with closing(sqlite3.connect(db_path)) as db, db:
+            db.execute("UPDATE sessions SET expiry=?", (time.time() - 1,))
+        stale = SessionClient(restarted(), second.token, second.enc_private, second.enc_pub)
+        self.assertEqual(stale.get("/api/config")[0], 401)
+
+    def test_persisted_session_key_is_encrypted_at_rest(self):
+        session = self.setup()[0]
+        raw = (self.folder / "app" / "stats.sqlite3").read_bytes()
+        self.assertNotIn(session.token.encode(), raw)
+        self.assertNotIn(session.key, raw)
+
+    def test_unknown_token_returns_session_expired_code(self):
+        response = self.client.get("/api/config",
+                                   headers={"Authorization": "Bearer " + "x" * 43})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json["code"], "session_expired")
+
+    def test_fingerprint_reports_version_and_index_versions_assets(self):
+        session = self.setup()[0]
+        self.assertEqual(session.put("/api/config", {
+            "database": str(self.source), "servers": []})[0], 200)
+        status, result = session.get("/api/stats/fingerprint")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["version"], self.client.get("/api/status").json["version"])
+        body = self.client.get("/").get_data(as_text=True)
+        self.assertIn("/static/js/site.js?v=", body)
+        self.assertIn("/static/css/site.css?v=", body)
 
     def test_settings_encrypted_and_unsafe_probes_refused(self):
         session = self.setup()[0]

@@ -33,3 +33,13 @@
 /* In-app changelog page: lazy-loaded GitHub release history. */
 .changelog-feed{display:flex;flex-direction:column;gap:16px;max-width:920px}.changelog-release{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:22px 26px}.changelog-release-head{display:flex;align-items:baseline;gap:14px;margin-bottom:14px;padding-bottom:13px;border-bottom:1px solid var(--line)}.changelog-release-tag{font-size:17px;font-weight:750;letter-spacing:-.3px;color:var(--accent);text-decoration:none}.changelog-release-tag:hover,.changelog-release-tag:focus-visible{text-decoration:underline}.changelog-release-tag[aria-disabled=true]{opacity:.7;cursor:default;text-decoration:none}.changelog-release-date{margin-left:auto;font-size:10px;font-weight:700;letter-spacing:1.2px;color:var(--faint);white-space:nowrap}.changelog-release-body{font-size:13px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}.changelog-release-body>:first-child{margin-top:0}.changelog-release-body>h3,.changelog-release-body>h4,.changelog-release-body>h5{margin:18px 0 8px;font-size:13px;letter-spacing:.4px;color:var(--text)}.changelog-status{max-width:920px;margin-top:16px;font-size:11px;font-weight:650;letter-spacing:.6px;color:var(--faint)}.changelog-status .text-link{margin-left:6px}.changelog-sentinel{height:1px}
 @media(max-width:600px){.changelog-release{padding:18px}.changelog-release-head{flex-wrap:wrap}.changelog-release-date{margin-left:0}}
+/* Signed-out notice: shown when the server reports the session as expired. */
+.session-lost-dialog{width:min(440px,calc(100vw - 32px));padding:0;color:var(--text);background:var(--surface);border:1px solid rgba(var(--accent-rgb),.3);border-radius:22px;box-shadow:0 35px 120px rgba(0,0,0,.65)}
+.session-lost-dialog[open]{animation:changelog-in .5s cubic-bezier(.18,.8,.25,1) both}
+.session-lost-dialog::backdrop{background:rgba(4,5,8,.76);backdrop-filter:blur(9px);animation:veil-in .3s ease both}
+.session-lost-head{padding:26px 30px 0;background:radial-gradient(ellipse at 0 0,rgba(var(--accent-rgb),.1),transparent 70%);border-radius:22px 22px 0 0}
+.session-lost-head h2{font-size:27px;letter-spacing:-1.1px;margin:10px 0 0}
+.session-lost-message{padding:16px 30px 4px;color:var(--muted);font-size:14px;line-height:1.65;margin:0}
+.session-lost-foot{display:flex;justify-content:flex-end;padding:18px 30px 26px}
+.session-lost-foot .primary{padding:11px 28px}
+@media(max-width:600px){.session-lost-head{padding:22px 22px 0}.session-lost-message{padding:14px 22px 2px}.session-lost-foot{padding:16px 22px 22px}}
