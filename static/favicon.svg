@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="17" fill="#15161a"/>
-  <path d="M12 37c12-1 12-19 22-20-2 17 8 25 18 10" fill="none" stroke="#fa8c52" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <title>OpenCode Stats</title>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="#131918" stroke="#34433b" stroke-width="2"/>
+  <path d="M24 20 13 32l11 12" fill="none" stroke="#bcff4f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="30" y="35" width="6" height="11" rx="2" fill="#bcff4f"/>
+  <rect x="40" y="27" width="6" height="19" rx="2" fill="#bcff4f"/>
+  <rect x="50" y="18" width="6" height="28" rx="2" fill="#bcff4f"/>
 </svg>
