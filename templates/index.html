@@ -60,15 +60,15 @@
         <button class="nav-item" data-view="config"><span>⚙</span><span class="side-label">Configuration</span></button>
       </nav>
       <div class="sidebar-bottom">
-        <div class="side-status"><span class="live-dot"></span><span class="side-label">Private · local connection</span></div>
-        <button id="logout" class="nav-item"><span>↪</span><span class="side-label">Lock this tab</span></button>
+        <div class="side-status"><span class="live-dot"></span><button id="version-link" class="version-link side-label" type="button" aria-label="Open release notes">Version: <span id="app-version"></span></button></div>
+        <button id="logout" class="nav-item"><span aria-hidden="true">🔐</span><span class="side-label">Log out</span></button>
       </div>
     </aside>
     <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
     <div class="main-frame">
       <header class="topbar">
         <div class="breadcrumb"><button id="mobile-menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><span>WORKSPACE</span><span class="slash">/</span><strong id="breadcrumb">Overview</strong></div>
-        <div class="header-actions"><span class="secure-label">◈ &nbsp; LOCAL & SECURE</span><span class="top-divider"></span><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
+        <div class="header-actions"><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
       </header>
       <div id="update-banner" class="update-banner hidden" role="status">
         <div><strong>Update Available!</strong> Current version: <b id="update-current" class="update-current"></b>,
@@ -77,7 +77,7 @@
       </div>
       <main class="content">
         <section id="view-dashboard" class="view">
-          <div class="page-heading"><div><div class="eyebrow">YOUR WORKSPACE <span class="tiny-line"></span> LIVE PULSE</div><h1>Your work, <em>in focus.</em></h1><p>A clearer picture of what you've been building.</p></div><div class="heading-aside"><span class="live-dot" id="db-health"></span><div class="heading-aside-copy"><span>READING DIRECTLY FROM OPENCODE</span><small id="db-check-age">Awaiting first .db check…</small></div></div></div>
+          <div class="page-heading"><div><div class="eyebrow">YOUR WORKSPACE <span class="tiny-line"></span> LIVE PULSE</div><h1>Your work, <em>in focus.</em></h1><p>A clearer picture of what you've been building.</p></div><div class="heading-aside"><span class="live-dot" id="db-health"></span><div class="heading-aside-copy"><small id="db-check-age">Awaiting first .db check…</small></div></div></div>
           <div id="db-alert" class="notice hidden"></div>
           <div class="stat-grid">
             <article class="stat-card"><div class="stat-top"><span>ALL-TIME SESSIONS</span><span class="stat-icon">◫</span></div><strong id="stat-sessions">—</strong><div class="stat-foot"><span class="sparkline">▂▃▅▄▆▅▇</span> Every conversation started</div></article>

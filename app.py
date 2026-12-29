@@ -623,13 +623,16 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     page += 1
             asset = next((a for a in latest.get("assets", [])
                           if a.get("name") == f"OpenCode-Stats_{latest['tag_name'].removeprefix('v')}.zip"), None)
+            update_notice = root / "update-notice.txt"
+            legacy_notice = Path(__file__).resolve().parent / "update-notice.txt"
+            notice_path = update_notice if update_notice.is_file() else legacy_notice
             return jsonify({
                 "current": app_version,
                 "latest": latest["tag_name"].removeprefix("v"),
                 "available": latest["tag_name"].removeprefix("v") != app_version,
                 "updated_to": (
-                    (root / "update-notice.txt").read_text(encoding="utf-8").strip()
-                    if (root / "update-notice.txt").is_file()
+                    notice_path.read_text(encoding="utf-8").strip()
+                    if notice_path.is_file()
                     else None
                 ),
                 "release_url": latest.get("html_url", ""),
@@ -643,8 +646,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     @app.post("/api/updates/acknowledge")
     def update_acknowledge():
-        marker = root / "update-notice.txt"
-        marker.unlink(missing_ok=True)
+        (root / "update-notice.txt").unlink(missing_ok=True)
+        (Path(__file__).resolve().parent / "update-notice.txt").unlink(missing_ok=True)
         return jsonify({"ok": True})
 
     @app.post("/api/updates/apply")
@@ -674,12 +677,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                                              delete=False) as package:
                 package.write(content)
                 archive_path = package.name
-            root = Path(__file__).resolve().parent
-            helper = root / "scripts" / "apply_update.py"
-            kwargs = {"cwd": str(root), "close_fds": True, "start_new_session": True}
+            install_root = Path(__file__).resolve().parent
+            helper = install_root / "scripts" / "apply_update.py"
+            kwargs = {"cwd": str(install_root), "close_fds": True, "start_new_session": True}
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-            subprocess.Popen([sys.executable, str(helper), archive_path, str(Path(__file__).resolve().parent),
+            subprocess.Popen([sys.executable, str(helper), archive_path, str(install_root),
                              str(os.getpid()), str(root)],
                              **kwargs)
             # This endpoint runs under both Waitress and Hypercorn, neither of
