@@ -1417,6 +1417,27 @@ function latencyX(at, start, end, left, right) {
 function latencyColor(state) {
   return state==="good" ? "var(--accent)" : state==="warn" ? "#eab95d" : "#f06b70";
 }
+function latencyTime(at) {
+  const date=new Date(at);
+  return `${String(date.getHours()).padStart(2,"0")}:${String(date.getMinutes()).padStart(2,"0")}`;
+}
+function latencyPlot(samples) {
+  // A failed probe has no measured response time. Keep its red segment level
+  // with the last actual response (or the first following one for leading failures).
+  let last=samples.find(sample=>sample.status!==null && Number.isFinite(sample.latency_ms))?.latency_ms ?? 0;
+  return samples.map(sample=>{
+    if(sample.status!==null && Number.isFinite(sample.latency_ms)) last=sample.latency_ms;
+    return {...sample,plot_ms:last};
+  });
+}
+function latencyScale(samples) {
+  const maximum=Math.max(100,...samples.map(sample=>sample.status!==null && Number.isFinite(sample.latency_ms) ? sample.latency_ms : 0));
+  const ceiling=Math.min(5000,maximum*1.15);
+  return {
+    ticks:[0,10,100,1000,5000].filter(value=>value<=ceiling),
+    position:(ms)=>Math.log1p(Math.min(ceiling,Math.max(0,ms||0)))/Math.log1p(ceiling)
+  };
+}
 function nearestSample(samples, at) {
   let best = null;
   samples.forEach(sample => {
@@ -1448,16 +1469,14 @@ function renderLatency(server) {
     return;
   }
   const width=720,height=220,left=3,right=717,top=12,bottom=20;
-  const max=Math.max(100,...samples.map(s=>s.latency_ms||0))*1.18;
-  // Cap max at 2000 for chart to avoid extreme scaling
-  const cappedMax = Math.min(max, 2000);
+  const plotted=latencyPlot(samples);
+  const scale=latencyScale(samples);
   const start=samples[0].at, end=samples[samples.length-1].at;
   const x=(at)=>latencyX(at,start,end,left,right);
-  const axisTime=at=>new Date(at).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
-  text($("#latency-start"),axisTime(start));
-  text($("#latency-middle"),end===start?"":axisTime((start+end)/2));
-  text($("#latency-end"),end===start?"":axisTime(end));
-  const y=(ms)=>height-bottom-(Math.min(ms, cappedMax)/cappedMax)*(height-top-bottom);
+  text($("#latency-start"),latencyTime(start));
+  text($("#latency-middle"),end===start?"":latencyTime((start+end)/2));
+  text($("#latency-end"),end===start?"":latencyTime(end));
+  const y=(ms)=>height-bottom-scale.position(ms)*(height-top-bottom);
   // The y-axis lives in HTML, not inside the stretched SVG: preserveAspectRatio="none"
   // would squeeze SVG text on narrow screens.
   const body=make("div","latency-chart-body");
@@ -1465,25 +1484,24 @@ function renderLatency(server) {
   yAxis.setAttribute("aria-hidden","true");
   const svg=svgElement("svg",{viewBox:`0 0 ${width} ${height}`,preserveAspectRatio:"none",role:"img",
     "aria-label":`${server.name}: ${samples.length} health checks and latency in milliseconds in the last 24 hours`});
-  for(let i=0;i<4;i++){
-    const value=Math.round(max*i/3);
+  for(const value of scale.ticks){
     const yy=y(value);
     svg.append(svgElement("line",{x1:left,x2:right,y1:yy,y2:yy,stroke:"var(--line)","stroke-dasharray":"3 6"}));
-    const label=make("span","",compact(value));
+    const label=make("span","",`${value}ms`);
     label.style.top=(yy/height*100)+"%";
     yAxis.append(label);
   }
   for(const fraction of [0,.5,1]){
-    const xx=left+(width-left-right)*fraction;
+    const xx=left+(right-left)*fraction;
     svg.append(svgElement("line",{x1:xx,x2:xx,y1:top,y2:height-bottom,stroke:"var(--line)","stroke-dasharray":"2 8"}));
   }
   // One continuous colored line; per-sample bubbles were removed because dense
   // check intervals clustered them into an unreadable band.
-  samples.forEach((sample,index)=>{
+  plotted.forEach((sample,index)=>{
     if(index===0) return;
-    const before=samples[index-1];
+    const before=plotted[index-1];
     const state=healthState(sample);
-    svg.append(svgElement("line",{x1:x(before.at),y1:y(before.latency_ms||0),x2:x(sample.at),y2:y(sample.latency_ms||0),
+    svg.append(svgElement("line",{x1:x(before.at),y1:y(before.plot_ms),x2:x(sample.at),y2:y(sample.plot_ms),
       stroke:latencyColor(state),"stroke-width":2.2,"vector-effect":"non-scaling-stroke",opacity:.75}));
   });
   const guide=svgElement("line",{x1:0,x2:0,y1:top,y2:height-bottom,stroke:"var(--muted)","stroke-width":1,"stroke-dasharray":"3 4",opacity:0});
@@ -1499,18 +1517,20 @@ function renderLatency(server) {
     if(!rect.width) return;
     const svgX=(event.clientX-rect.left)/rect.width*width;
     const at=start+Math.max(0,Math.min(1,(svgX-left)/(right-left)))*(end-start);
-    const sample=nearestSample(samples,at);
+    const sample=nearestSample(plotted,at);
     if(!sample) return;
     const xx=x(sample.at);
     guide.setAttribute("x1",xx);guide.setAttribute("x2",xx);guide.setAttribute("opacity",1);
     const state=healthState(sample);
     dot.setAttribute("cx",xx);
-    dot.setAttribute("cy",y(sample.latency_ms||0));
+    dot.setAttribute("cy",y(sample.plot_ms));
     dot.setAttribute("fill",latencyColor(state));
     dot.setAttribute("opacity",1);
     showTip([
       make("strong","",new Date(sample.at).toLocaleString()),
-      tipRow("Ping","tip-"+state,sample.latency_ms,"ms", sample._timed_out ? "Timed Out (2s)" : undefined),
+      tipRow("Ping","tip-"+state,sample.latency_ms,"ms",
+        sample.status===null ? (sample._timed_out ? "Timed Out (2s)" : "No response") :
+          sample._timed_out ? "Timed Out (2s)" : undefined),
       make("small","",healthLabel(sample))
     ],event);
   };

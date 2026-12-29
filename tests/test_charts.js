@@ -66,6 +66,25 @@ assert.equal(run("latencyX(20,10,20,48,782)"),782);
 assert.equal(run("latencyX(10,10,10,48,782)"),415);
 assert.equal(run("latencySamples([{at:1},{at:90000000},{at:80000000}],90000000).length"),2);
 assert.equal(run("latencySamples([{at:90000000},{at:80000000}],90000000)[0].at"),80000000);
+assert.equal(run("latencyTime(new Date(2026,0,1,9,5).getTime())"),"09:05");
+assert.equal(run("latencyTime(new Date(2026,0,1,23,59).getTime())"),"23:59");
+// Missing responses hold the prior measured value; the next actual response resumes normally.
+const latencyHistory=[
+  {at:1,status:200,latency_ms:95},{at:2,status:null,latency_ms:2000},
+  {at:3,status:null,latency_ms:2000},{at:4,status:200,latency_ms:110}
+];
+assert.equal(JSON.stringify(run(`latencyPlot(${JSON.stringify(latencyHistory)}).map(s=>s.plot_ms)`)),"[95,95,95,110]");
+assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{status:503,latency_ms:80}]).map(s=>s.plot_ms)")),"[80,80]");
+assert.equal(JSON.stringify(run("latencyPlot([{status:null,latency_ms:2000},{status:null,latency_ms:2000}]).map(s=>s.plot_ms)")),"[0,0]");
+assert.equal(JSON.stringify(run(`latencyScale(${JSON.stringify(latencyHistory)}).ticks`)),"[0,10,100]");
+// Y axis remains in milliseconds; outliers are compressed rather than flattening normal checks.
+assert.equal(JSON.stringify(run("latencyScale([{latency_ms:100},{latency_ms:1500}]).ticks")),"[0,10,100,1000]");
+assert.equal(JSON.stringify(run("latencyScale([{latency_ms:2500}]).ticks")),"[0,10,100,1000]");
+assert.equal(JSON.stringify(run("latencyScale([{latency_ms:1000000}]).ticks")),"[0,10,100,1000,5000]");
+assert.equal(run("latencyScale([{latency_ms:1500}]).position(0)"),0);
+assert.ok(run("latencyScale([{latency_ms:1500}]).position(100)") > .5);
+assert.ok(run("latencyScale([{latency_ms:1500}]).position(1500)") < 1);
+assert.equal(run("latencyScale([{latency_ms:1000000}]).position(1000000)"),1);
 // Nearest-sample lookup drives the latency chart's hover/pinned tooltip.
 assert.equal(run("nearestSample([{at:10},{at:50},{at:90}],46).at"),50);
 assert.equal(run("nearestSample([{at:10},{at:50},{at:90}],40).at"),50);
