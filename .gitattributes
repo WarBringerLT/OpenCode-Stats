@@ -1,0 +1,6 @@
+# Keep the repository LF-normalised and check text files out with LF so that
+# in-place release updates (zip archives extract with LF endings) never leave
+# phantom line-ending modifications behind on machines with core.autocrlf=true.
+* text=auto eol=lf
+# Windows batch files must keep CRLF working-tree endings for cmd.exe.
+*.bat text eol=crlf
