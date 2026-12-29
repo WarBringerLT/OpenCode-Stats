@@ -29,7 +29,10 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
+from llama_server_controller import LlamaServerController, find_llama_server_executable, validate_server
+from model_library import default_model_directory, list_folders, list_models
 from recovery import RECOVERY_AAD
+from scripts import windows_autostart
 
 
 ITERATIONS = 310_000
@@ -209,14 +212,21 @@ def probe(url: str) -> dict:
             Request(target, headers={"User-Agent": "OpenCode-Stats/1"}), timeout=2.5
         ) as response:
             status = response.status
+        latency = round((time.monotonic() - started) * 1000)
+        # Cap at 2000ms for display - anything over is "Timed Out"
+        display_latency = min(latency, 2000)
         return {"healthy": 200 <= status < 300, "status": status,
-                "latency_ms": round((time.monotonic() - started) * 1000)}
+                "latency_ms": display_latency, "_timed_out": latency > 2000}
     except HTTPError as exc:
+        latency = round((time.monotonic() - started) * 1000)
+        display_latency = min(latency, 2000)
         return {"healthy": False, "status": exc.code,
-                "latency_ms": round((time.monotonic() - started) * 1000)}
+                "latency_ms": display_latency, "_timed_out": latency > 2000}
     except (URLError, OSError, ValueError) as exc:
+        latency = round((time.monotonic() - started) * 1000)
+        display_latency = min(latency, 2000)
         return {"healthy": False, "status": None,
-                "latency_ms": round((time.monotonic() - started) * 1000),
+                "latency_ms": display_latency, "_timed_out": latency > 2000,
                 "error": type(exc).__name__}
 
 
@@ -247,6 +257,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     attempts: dict[str, deque] = defaultdict(deque)
     update_progress_lock = threading.Lock()
     update_progress = {"stage": "idle", "downloaded": 0, "total": 0, "error": ""}
+    llama_controller = LlamaServerController(app.logger)
+    app.extensions["llama_server_controller"] = llama_controller
 
     def set_update_progress(stage: str, downloaded: int = 0, total: int = 0, error: str = "") -> None:
         with update_progress_lock:
@@ -297,7 +309,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 row = conn.execute("SELECT nonce, ciphertext FROM encrypted_config WHERE id=1").fetchone()
             if row is None:
                 value = {"database": default_database(), "servers": [],
-                         "refresh_interval": REFRESH_INTERVAL, "update_check": "12h"}
+                         "refresh_interval": REFRESH_INTERVAL, "update_check": "12h",
+                         "autostart": os.name == "nt",
+                         "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}}
             else:
                 value = json.loads(AESGCM(config_key(verifier)).decrypt(row[0], row[1], AAD))
             interval = value.get("refresh_interval", REFRESH_INTERVAL)
@@ -308,6 +322,21 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}:
                 update_check = "12h"
             value["update_check"] = update_check
+            autostart = value.get("autostart", os.name == "nt")
+            value["autostart"] = autostart if isinstance(autostart, bool) else False
+            manager = value.get("llm_manager", {})
+            if not isinstance(manager, dict):
+                manager = {}
+            max_active = manager.get("max_active", 1)
+            if isinstance(max_active, bool) or not isinstance(max_active, int) or not 1 <= max_active <= 32:
+                max_active = 1
+            mode = manager.get("mode", "native")
+            if mode not in {"native", "switch"}:
+                mode = "native"
+            idle_seconds = manager.get("idle_seconds", 60)
+            if isinstance(idle_seconds, bool) or not isinstance(idle_seconds, int) or not 5 <= idle_seconds <= 3600:
+                idle_seconds = 60
+            value["llm_manager"] = {"max_active": max_active, "mode": mode, "idle_seconds": idle_seconds}
             catalog = import_provider_catalog(opencode_config_path())
             if catalog is not None:
                 providers, models = catalog
@@ -385,6 +414,23 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             config["history"] = {url: samples for url, samples in history.items() if url in active}
             save_config(acc[3], config)
             return server_snapshot(config)
+
+    def llama_server_snapshot(config: dict) -> list[dict]:
+        return [llama_controller.snapshot(server) for server in config.get("llama_servers", [])]
+
+    def llama_watchdog_loop():
+        while True:
+            try:
+                with lock:
+                    acc = account()
+                    configured = list(get_config(acc[3]).get("llama_servers", [])) if acc else []
+                    manager = get_config(acc[3]).get("llm_manager", {}) if acc else {}
+                llama_controller.reconcile(configured, manager)
+                with ThreadPoolExecutor(max_workers=8) as executor:
+                    list(executor.map(llama_controller.poll_metrics, configured))
+            except Exception:
+                app.logger.exception("LLM server watchdog cycle failed")
+            time.sleep(5)
 
     def monitor_loop():
         # Runs once at launch, then at five-minute intervals while Waitress runs.
@@ -706,6 +752,56 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             delete_session(token_hash)
         return jsonify({"ok": True})
 
+    @app.post("/api/password/change")
+    def password_change():
+        body = g.payload
+        try:
+            with lock:
+                acc = account()
+                if acc is None:
+                    return fail("Owner account is not configured.", 409)
+                username, _, _, _ = verify_payload(body, acc[3])
+                if not hmac.compare_digest(username, acc[0]):
+                    raise ValueError("Current password could not be verified.")
+                new_salt = unb64(body.get("new_password_salt", ""), 128)
+                new_verifier = unb64(body.get("new_verifier", ""), 128)
+                if len(new_salt) != 16 or len(new_verifier) != 32:
+                    raise ValueError("New password material is invalid.")
+
+                current = get_config(acc[3])
+                nonce = secrets.token_bytes(12)
+                ciphertext = AESGCM(config_key(new_verifier)).encrypt(
+                    nonce, json.dumps(current, separators=(",", ":")).encode(), AAD
+                )
+                now = time.time()
+                active_sessions = {
+                    key: entry for key, entry in sessions.items()
+                    if entry["expiry"] > now and isinstance(entry.get("key"), bytes)
+                }
+                vault = AESGCM(session_vault_key(new_verifier))
+                encrypted_sessions = []
+                for key, entry in active_sessions.items():
+                    session_nonce = secrets.token_bytes(12)
+                    encrypted_sessions.append(
+                        (key, entry["expiry"], session_nonce,
+                         vault.encrypt(session_nonce, entry["key"], key))
+                    )
+                with connect() as conn:
+                    conn.execute("UPDATE account SET password_salt=?, verifier=? WHERE id=1",
+                                 (b64(new_salt), new_verifier))
+                    conn.execute("UPDATE encrypted_config SET nonce=?, ciphertext=? WHERE id=1",
+                                 (nonce, ciphertext))
+                    conn.execute("DELETE FROM sessions")
+                    conn.executemany(
+                        "INSERT INTO sessions(token_hash,expiry,nonce,ciphertext) VALUES(?,?,?,?)",
+                        encrypted_sessions,
+                    )
+                sessions.clear()
+                sessions.update(active_sessions)
+        except Exception:
+            return fail("Current password could not be verified, or the new password was invalid.", 400)
+        return jsonify({"ok": True})
+
     @app.get("/api/updates")
     def updates():
         """Return public GitHub release notes, including commits since the previous release."""
@@ -907,7 +1003,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         current = get_config(account()[3])
         return jsonify({"database": current["database"], "servers": current["servers"],
                         "refresh_interval": current["refresh_interval"],
-                        "update_check": current["update_check"]})
+                        "update_check": current["update_check"],
+                        "autostart": current["autostart"], "autostart_supported": os.name == "nt",
+                        "llm_manager": current["llm_manager"]})
 
     @app.put("/api/config")
     def config_put():
@@ -929,6 +1027,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}
         ):
             return fail("Automatic update check must be never, 12h or 24h.", 400)
+        autostart = body.get("autostart")
+        if autostart is not None and not isinstance(autostart, bool):
+            return fail("Auto-start must be a checkbox value.", 400)
         clean = []
         try:
             for server in servers:
@@ -941,12 +1042,24 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         with lock:
             acc = account()
             current = get_config(acc[3])
+            auto_start_value = current["autostart"] if autostart is None else autostart
+            if auto_start_value and os.name != "nt":
+                return fail("Windows auto-start is only available on Windows.", 400)
+            if os.name == "nt":
+                try:
+                    if auto_start_value:
+                        windows_autostart.install_task(Path(__file__).resolve().parent)
+                    else:
+                        windows_autostart.remove_task()
+                except (OSError, RuntimeError) as exc:
+                    return fail(f"Could not update Windows auto-start: {exc}", 500)
             keep = {server["url"] for server in clean}
             history = {url: samples for url, samples in current.get("history", {}).items() if url in keep}
             interval = provided if provided is not None else current["refresh_interval"]
             save_config(acc[3], {**current, "database": path, "servers": clean, "history": history,
-                                 "refresh_interval": interval,
-                                 "update_check": update_check or current["update_check"]})
+                                  "refresh_interval": interval,
+                                  "update_check": update_check or current["update_check"],
+                                  "autostart": auto_start_value})
         return jsonify({"ok": True})
 
     @app.get("/api/stats")
@@ -998,5 +1111,173 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     if enable_monitor:
         threading.Thread(target=monitor_loop, daemon=True, name="opencode-stats-monitor").start()
+        threading.Thread(target=llama_watchdog_loop, daemon=True, name="llama-server-watchdog").start()
+
+    @app.get("/api/llm-servers")
+    def llama_servers_get():
+        config = get_config(account()[3])
+        servers = llama_server_snapshot(config)
+        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(servers),
+                        "model_directory": config.get("model_directory") or str(default_model_directory()),
+                        "manager": config["llm_manager"]})
+
+    @app.get("/api/llm-servers/metrics")
+    def llama_server_metrics_get():
+        config = get_config(account()[3])
+        return jsonify({"servers": [
+            {"id": server["id"], "status": server["status"], "metrics": server["metrics"]}
+            for server in llama_server_snapshot(config)
+        ]})
+
+    @app.put("/api/llm-manager")
+    def llama_manager_put():
+        body = g.payload
+        max_active = body.get("max_active")
+        mode = body.get("mode")
+        idle_seconds = body.get("idle_seconds")
+        if isinstance(max_active, bool) or not isinstance(max_active, int) or not 1 <= max_active <= 32:
+            return fail("Ready model limit must be an integer from 1 to 32.", 400)
+        if mode not in {"native", "switch"}:
+            return fail("Choose native sleep or dashboard switching.", 400)
+        if isinstance(idle_seconds, bool) or not isinstance(idle_seconds, int) or not 5 <= idle_seconds <= 3600:
+            return fail("Sleep delay must be an integer from 5 to 3600 seconds.", 400)
+        manager = {"max_active": max_active, "mode": mode, "idle_seconds": idle_seconds}
+        with lock:
+            acc = account()
+            current = get_config(acc[3])
+            save_config(acc[3], {**current, "llm_manager": manager})
+            servers = list(current.get("llama_servers", []))
+        llama_controller.reconcile(servers, manager)
+        return jsonify({"manager": manager})
+
+    @app.get("/api/llm-folders")
+    def llama_folders_get():
+        try:
+            return jsonify(list_folders(request.args.get("path")))
+        except (ValueError, OSError) as exc:
+            return fail(str(exc), 400)
+
+    @app.get("/api/llm-models")
+    def llama_models_get():
+        try:
+            return jsonify(list_models(request.args.get("directory")))
+        except (ValueError, OSError) as exc:
+            return fail(str(exc), 400)
+
+    @app.post("/api/llm-servers")
+    def llama_servers_create():
+        body = g.payload
+        try:
+            clean = validate_server(body)
+        except (ValueError, TypeError) as exc:
+            return fail(str(exc), 400)
+        clean["id"] = secrets.token_urlsafe(12)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            if len(servers) >= 32:
+                return fail("You can configure up to 32 LLM servers.", 400)
+            if any(item["name"].casefold() == clean["name"].casefold() for item in servers):
+                return fail("An LLM server with that name already exists.", 400)
+            servers.append(clean)
+            if body.get("model_directory"):
+                config["model_directory"] = clean["model_directory"]
+            save_config(acc[3], {**config, "llama_servers": servers})
+        if clean["enabled"] and clean["desired_running"]:
+            llama_controller.request_start(clean["id"], servers, config["llm_manager"])
+        result = llama_controller.snapshot(clean)
+        return jsonify({"server": result}), 201
+
+    @app.put("/api/llm-servers/<server_id>")
+    def llama_servers_update(server_id: str):
+        body = g.payload
+        try:
+            clean = validate_server({**body, "id": server_id})
+        except (ValueError, TypeError) as exc:
+            return fail(str(exc), 400)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            index = next((i for i, item in enumerate(servers) if item["id"] == server_id), None)
+            if index is None:
+                return fail("LLM server not found.", 404)
+            if any(i != index and item["name"].casefold() == clean["name"].casefold()
+                   for i, item in enumerate(servers)):
+                return fail("An LLM server with that name already exists.", 400)
+            previous = servers[index]
+            servers[index] = clean
+            if body.get("model_directory"):
+                config["model_directory"] = clean["model_directory"]
+            save_config(acc[3], {**config, "llama_servers": servers})
+        if clean["enabled"] and clean["desired_running"]:
+            if previous != clean:
+                llama_controller.stop(previous)
+            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            result = llama_controller.snapshot(clean)
+        else:
+            llama_controller.stop(previous)
+            result = llama_controller.snapshot(clean)
+        return jsonify({"server": result})
+
+    def llama_server_action(server_id: str, action: str):
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            index = next((i for i, item in enumerate(servers) if item["id"] == server_id), None)
+            if index is None:
+                return fail("LLM server not found.", 404)
+            server = dict(servers[index])
+            if action in {"start", "restart", "enable"}:
+                server["enabled"] = True
+                server["desired_running"] = True
+            elif action == "stop":
+                server["desired_running"] = False
+            elif action == "disable":
+                server["enabled"] = False
+                server["desired_running"] = False
+            servers[index] = server
+            save_config(acc[3], {**config, "llama_servers": servers})
+        if action == "restart":
+            llama_controller.stop(server)
+            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            result = llama_controller.snapshot(server)
+        elif action in {"start", "enable"}:
+            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            result = llama_controller.snapshot(server)
+        elif action in {"stop", "disable"}:
+            llama_controller.stop(server)
+            result = llama_controller.snapshot(server)
+        else:
+            return fail("Unsupported LLM server action.", 400)
+        return jsonify({"server": result})
+
+    for action_name in ("start", "stop", "restart", "enable", "disable"):
+        def bind_llama_action(action):
+            def endpoint(server_id):
+                return llama_server_action(server_id, action)
+            endpoint.__name__ = f"llama_server_{action}"
+            return endpoint
+        app.add_url_rule(
+            f"/api/llm-servers/<server_id>/{action_name}", endpoint=f"llama_server_{action_name}",
+            view_func=bind_llama_action(action_name), methods=["POST"],
+        )
+
+    @app.delete("/api/llm-servers/<server_id>")
+    def llama_servers_delete(server_id: str):
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            server = next((item for item in servers if item["id"] == server_id), None)
+            if server is None:
+                return fail("LLM server not found.", 404)
+            remaining = [item for item in servers if item["id"] != server_id]
+            save_config(acc[3], {**config, "llama_servers": remaining})
+        llama_controller.stop(server)
+        llama_controller.forget(server_id)
+        return jsonify({"ok": True})
 
     return app

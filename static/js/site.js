@@ -49,6 +49,9 @@ const accents = {
 };
 const fmt = (n) => new Intl.NumberFormat().format(n || 0);
 const compact = (n) => new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(n || 0);
+const compactGrowing = (n) => Math.abs(Number(n)||0) >= 1_000_000_000
+  ? new Intl.NumberFormat("en", {notation:"compact", minimumFractionDigits:5, maximumFractionDigits:5}).format(n || 0)
+  : compact(n);
 const bytes = (value) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4-value.length%4)%4)), c => c.charCodeAt(0));
 const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 function unbytes(value) {
@@ -148,11 +151,18 @@ function expireSession(result) {
   clearStoredSession();
   lockTab();
   if (sessionLostDialogOpen) return;
-  sessionLostDialogOpen = true;
-  text($("#session-lost-message"), inactivity
+  const message = inactivity
     ? "This session has been logged out for inactivity. Please sign in again to continue."
-    : "This session has ended. Please sign in again to continue.");
+    : "This session has ended. Please sign in again to continue.";
   const dialog = $("#session-lost-dialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    sessionLostDialogOpen = false;
+    text($("#auth-error"), message);
+    return;
+  }
+  sessionLostDialogOpen = true;
+  const messageNode = $("#session-lost-message");
+  if (messageNode) text(messageNode, message);
   if (!dialog.open) dialog.showModal();
 }
 function lockTab() {
@@ -219,26 +229,10 @@ async function authenticate(event) {
     const password = $("#password").value;
     if (password.length < 12) throw Error("Use at least 12 characters.");
     const challenge = await api("/api/challenge", {method:"POST", body:"{}"});
-    const hashInput = new Uint8Array([...bytes(challenge.username_salt), ...encoder.encode(username)]);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hashInput));
-    const usernameHash = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
-    const baseKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-    const verifier = await crypto.subtle.deriveBits(
-      {name:"PBKDF2", salt:bytes(challenge.password_salt), iterations:challenge.iterations, hash:"SHA-256"}, baseKey, 256
-    );
-    const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign", "verify"]);
-    const publicKey = b64(await crypto.subtle.exportKey("spki", pair.publicKey));
-    // Fresh ECDH pair for this login only; enc_key is committed into the signed
-    // message so a substituted point breaks both the HMAC proof and the signature.
-    const encPair = await generateEcdhPair();
-    encPrivate = encPair.privateKey;
-    const encKey = b64(await crypto.subtle.exportKey("raw", encPair.publicKey));
-    const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}:${encKey}`);
-    const hmacKey = await crypto.subtle.importKey("raw", verifier, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
-    const proof = b64(await crypto.subtle.sign("HMAC", hmacKey, message));
-    const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
-    const body = {nonce:challenge.nonce, username_hash:usernameHash, public_key:publicKey, enc_key:encKey, proof, signature};
-    if (challenge.setup) body.verifier = b64(verifier);
+    const credentials = await makeCredentialProof(challenge, username, password);
+    encPrivate = credentials.encPrivate;
+    const body = credentials.body;
+    if (challenge.setup) body.verifier = b64(credentials.verifier);
     if (challenge.recovery) body.recovery_code = $("#recovery-code").value.trim();
     const result = await api(challenge.setup ? "/api/setup" : "/api/login", {method:"POST", body:JSON.stringify(body)});
     token = result.token;
@@ -264,6 +258,55 @@ async function authenticate(event) {
     clearStoredSession();
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
   } finally { submit.disabled = false; }
+}
+async function makeCredentialProof(challenge, username, password) {
+  const hashInput = new Uint8Array([...bytes(challenge.username_salt), ...encoder.encode(username)]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hashInput));
+  const usernameHash = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+  const baseKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const verifier = await crypto.subtle.deriveBits(
+    {name:"PBKDF2", salt:bytes(challenge.password_salt), iterations:challenge.iterations, hash:"SHA-256"}, baseKey, 256
+  );
+  const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign", "verify"]);
+  const publicKey = b64(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const encPair = await generateEcdhPair();
+  const encKey = b64(await crypto.subtle.exportKey("raw", encPair.publicKey));
+  const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}:${encKey}`);
+  const hmacKey = await crypto.subtle.importKey("raw", verifier, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+  const proof = b64(await crypto.subtle.sign("HMAC", hmacKey, message));
+  const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
+  return {
+    verifier,
+    encPrivate:encPair.privateKey,
+    body:{nonce:challenge.nonce,username_hash:usernameHash,public_key:publicKey,
+      enc_key:encKey,proof,signature}
+  };
+}
+async function submitPasswordChange(event) {
+  event.preventDefault();
+  const errorNode=$("#password-error"),button=$("#password-save");
+  text(errorNode,"");
+  const current=$("#password-current").value;
+  const next=$("#password-new").value;
+  if(next.length<12){text(errorNode,"Use at least 12 characters for the new password.");return;}
+  if(next!==$("#password-confirm").value){text(errorNode,"The new passwords do not match.");return;}
+  button.disabled=true;
+  try{
+    const username=$("#username").value.trim();
+    const challenge=await api("/api/challenge",{method:"POST",body:"{}"});
+    const proof=await makeCredentialProof(challenge,username,current);
+    const salt=crypto.getRandomValues(new Uint8Array(16));
+    const key=await crypto.subtle.importKey("raw",encoder.encode(next),"PBKDF2",false,["deriveBits"]);
+    const verifier=await crypto.subtle.deriveBits(
+      {name:"PBKDF2",salt,iterations:challenge.iterations,hash:"SHA-256"},key,256);
+    await api("/api/password/change",{method:"POST",body:JSON.stringify({
+      ...proof.body,new_password_salt:b64(salt),new_verifier:b64(verifier)
+    })});
+    $("#password-dialog").close();
+    $("#password-form").reset();
+    showToast("Password updated. Other signed-in tabs remain active.");
+  }catch(error){text(errorNode,error.message||"Could not update password.");}
+  finally{button.disabled=false;}
 }
 
 function table(mount, headers, rows) {
@@ -433,9 +476,14 @@ function chart(daily) {
   svg.addEventListener("pointerdown",()=>{trendPinned=false;});
   mount.append(axis,svg);
 }
-function tipRow(label, cls, value, unit="") {
+function tipRow(label, cls, value, unit="", overrideMessage="") {
   const row = make("span","tip-row");
-  row.append(make("i","tip-dot " + cls), document.createTextNode(label), make("b","",fmt(value)+(unit?" "+unit:"")));
+  row.append(make("i","tip-dot " + cls), document.createTextNode(label));
+  if (overrideMessage) {
+    row.append(make("span","tip-val","",overrideMessage));
+  } else {
+    row.append(make("b","",fmt(value)+(unit?" "+unit:"")));
+  }
   return row;
 }
 function make(tag, cls, value) {
@@ -512,7 +560,7 @@ async function previewDay(date) {
     const totalOutput=data.sessions.reduce((sum,s)=>sum+s.output,0);
     const values=[
       ["SESSIONS",data.session_count],["MESSAGES",Object.values(data.messages).reduce((a,b)=>a+b,0)],
-      ["FRESH INPUT",compact(totalInput)],["OUTPUT",compact(totalOutput)]
+      ["PROMPT INPUT",compact(totalInput)],["OUTPUT",compact(totalOutput)]
     ];
     $("#day-stats").replaceChildren(...values.map(([label,value])=>{
       const box=make("div","day-stat");
@@ -633,8 +681,8 @@ function renderDashboard(data) {
   $("#db-alert").classList.add("hidden");
   const t = data.tokens;
   text($("#stat-sessions"),fmt(data.sessions));
-  text($("#stat-input"),compact(t.tokens_input + t.tokens_cache_read));
-  text($("#stat-output"),compact(t.tokens_output));
+  text($("#stat-input"),compactGrowing(t.tokens_input + t.tokens_cache_read));
+  text($("#stat-output"),compactGrowing(t.tokens_output));
   text($("#stat-user"),"~" + compact(data.user_tokens_estimate));
   text($("#stat-messages"),fmt(data.messages.user));
   text($("#updated-at"),new Date(data.updated_at).toLocaleString());
@@ -722,7 +770,7 @@ function renderDashboard(data) {
     data.top_sessions.map(s => [s.title,s.project,fmt(s.input),fmt(s.output),fmt(s.cache_read)]));
   const details = $("#token-details"); details.replaceChildren();
   const values = [
-    ["FRESH INPUT",t.tokens_input],["CACHED CONTEXT",t.tokens_cache_read],
+    ["PROMPT INPUT",t.tokens_input],["CACHED CONTEXT",t.tokens_cache_read],
     ["OUTPUT",t.tokens_output],["REASONING",t.tokens_reasoning]
   ];
   values.forEach(([label,value]) => {
@@ -1303,6 +1351,15 @@ function renderConfig(settings) {
   const interval=intervals.includes(Number(settings.refresh_interval))?Number(settings.refresh_interval):60;
   $("#refresh-interval").value=String(interval);
   setUpdateFrequency(settings.update_check);
+  $("#autostart-enabled").checked=Boolean(settings.autostart);
+  $("#autostart-enabled").disabled=settings.autostart_supported===false;
+  text($("#autostart-status"),settings.autostart_supported===false
+    ?"Windows scheduled auto-start is only available on Windows."
+    :"A per-user Windows scheduled task checks every five minutes after sign-in.");
+  const manager=settings.llm_manager||{max_active:1,mode:"native",idle_seconds:60};
+  $("#llm-max-active").value=manager.max_active||1;
+  $("#llm-manager-mode").value=manager.mode||"native";
+  $("#llm-sleep-idle").value=manager.idle_seconds||60;
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -1314,11 +1371,29 @@ async function saveConfig() {
     const selectedUpdateCheck=document.querySelector("[data-update-frequency][aria-pressed=true]")?.dataset.updateFrequency||"12h";
     await api("/api/config",{method:"PUT",body:JSON.stringify({
       database:$("#db-path").value.trim(),servers,
-      refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck
+      refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck,
+      autostart:$("#autostart-enabled").checked
     })});
     $("#settings-message").textContent="Configuration saved securely.";
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
+}
+async function saveLlmManager() {
+  const status=$("#llm-manager-status");
+  const max=Number($("#llm-max-active").value);
+  const idle=Number($("#llm-sleep-idle").value);
+  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose 1–32 ready models.");return;}
+  if(!Number.isInteger(idle)||idle<5||idle>3600){text(status,"Sleep delay must be 5–3600 seconds.");return;}
+  const button=$("#save-llm-manager");button.disabled=true;text(status,"Saving…");
+  try{
+    const result=await api("/api/llm-manager",{method:"PUT",body:JSON.stringify({
+      max_active:max,mode:$("#llm-manager-mode").value,idle_seconds:idle
+    })});
+    text(status,"Saved. The ready-model limit applies now; native sleep changes take effect when a server next starts.");
+    if(config) config.llm_manager=result.manager;
+    await loadManagedServers();
+  }catch(error){text(status,error.message);}
+  finally{button.disabled=false;}
 }
 function healthState(sample) {
   return !sample ? "unknown" : sample.healthy ? "good" : sample.status === null ? "bad" : "warn";
@@ -1357,7 +1432,7 @@ function renderLatency(server) {
   const latest=server?.latest;
   const meta=$("#server-detail-meta"); meta.replaceChildren();
   const cards=[
-    ["LAST RESPONSE",latest ? `${fmt(latest.latency_ms)} ms` : "—"],
+    ["LAST RESPONSE",latest ? (latest._timed_out ? "Timed Out" : `${fmt(latest.latency_ms)} ms`) : "—"],
     ["UPTIME / 24H",samples.length ? `${Math.round(samples.filter(s=>s.healthy).length/samples.length*100)}%` : "—"],
     ["CHECKS",fmt(samples.length)],
     ["LAST CHECK",latest ? new Date(latest.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) : "—"]
@@ -1374,13 +1449,15 @@ function renderLatency(server) {
   }
   const width=720,height=220,left=3,right=717,top=12,bottom=20;
   const max=Math.max(100,...samples.map(s=>s.latency_ms||0))*1.18;
+  // Cap max at 2000 for chart to avoid extreme scaling
+  const cappedMax = Math.min(max, 2000);
   const start=samples[0].at, end=samples[samples.length-1].at;
   const x=(at)=>latencyX(at,start,end,left,right);
   const axisTime=at=>new Date(at).toLocaleString([], {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
   text($("#latency-start"),axisTime(start));
   text($("#latency-middle"),end===start?"":axisTime((start+end)/2));
   text($("#latency-end"),end===start?"":axisTime(end));
-  const y=(ms)=>height-bottom-(ms/max)*(height-top-bottom);
+  const y=(ms)=>height-bottom-(Math.min(ms, cappedMax)/cappedMax)*(height-top-bottom);
   // The y-axis lives in HTML, not inside the stretched SVG: preserveAspectRatio="none"
   // would squeeze SVG text on narrow screens.
   const body=make("div","latency-chart-body");
@@ -1433,7 +1510,7 @@ function renderLatency(server) {
     dot.setAttribute("opacity",1);
     showTip([
       make("strong","",new Date(sample.at).toLocaleString()),
-      tipRow("Ping","tip-"+state,sample.latency_ms,"ms"),
+      tipRow("Ping","tip-"+state,sample.latency_ms,"ms", sample._timed_out ? "Timed Out (2s)" : undefined),
       make("small","",healthLabel(sample))
     ],event);
   };
@@ -1511,13 +1588,577 @@ async function loadServers(check=false) {
     if(check){checkingServers=false;button.disabled=false;}
   }
 }
+
+/* ---- Managed llama-server instances ---- */
+const CTX_STOPS=[8192,16384,32768,65536,131072,262144,524288,1048576];
+// Keys owned by dedicated form controls; the free-form argument editor rejects them.
+const LLM_ADVANCED_FIELDS={
+  "cors-origins":"llm-cors","load-mode":"llm-load-mode","lazy-mode":"llm-lazy-mode",
+  "override-tensor":"llm-override-tensor","n-cpu-moe":"llm-n-cpu-moe",
+  "flash-attn":"llm-flash-attn","cache-type-k":"llm-cache-k","cache-type-v":"llm-cache-v",
+  "min-p":"llm-min-p","sleep-idle-seconds":"llm-sleep-idle"
+};
+const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload","mmproj","metrics",...Object.keys(LLM_ADVANCED_FIELDS)]);
+const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
+const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const LLM_STATUS={
+  running:{label:"Running",cls:"running"},
+  starting:{label:"Starting",cls:"starting"},
+  stopped:{label:"Stopped",cls:"stopped"},
+  suspended:{label:"Waiting for slot",cls:"suspended"},
+  failed:{label:"Failed",cls:"failed"},
+  disabled:{label:"Disabled",cls:"disabled"}
+};
+let managedServers=[];
+let editingServerId=null;
+let suggestedLlmExecutable="";
+let suggestedModelDirectory="";
+let availableModels=[];
+let selectedModelPath="";
+
+function ctxStopLabel(value){
+  if(value>=1048576) return "1024K";
+  if(value>=1024) return (value/1024)+"K";
+  return String(value);
+}
+function managedStatus(status){
+  return LLM_STATUS[status]||{label:status||"unknown",cls:"stopped"};
+}
+async function loadManagedServers(){
+  const mount=$("#managed-servers");
+  if(!mount.childElementCount) mount.replaceChildren(make("p","llm-note","Loading managed servers…"));
+  try{
+    const result=await api("/api/llm-servers");
+    managedServers=Array.isArray(result?.servers)?result.servers:[];
+    suggestedLlmExecutable=result?.suggested_executable||"";
+    suggestedModelDirectory=result?.model_directory||"";
+    if($("#llm-server-dialog").open&&!$("#llm-model-directory").value){
+      $("#llm-model-directory").value=suggestedModelDirectory;
+      scanLocalModels();
+    }
+    renderManagedServers();
+  }catch(error){
+    mount.replaceChildren(make("p","llm-note llm-note-error",error.message));
+  }
+}
+function renderManagedServers(){
+  const mount=$("#managed-servers");
+  mount.replaceChildren();
+  if(!managedServers.length){
+    mount.append(make("p","llm-note","No managed servers yet. Create one with “+ Create LLM Server”, or import a JSON array of server definitions."));
+    return;
+  }
+  managedServers.forEach(server=>mount.append(renderManagedCard(server)));
+}
+function renderManagedCard(server){
+  const card=make("article","llm-card");
+  card.dataset.serverId=server.id;
+  const status=managedStatus(server.status);
+  const top=make("div","llm-card-top");
+  top.append(make("strong","llm-card-name",server.name||"Unnamed server"));
+  const badge=make("span","llm-status "+status.cls);
+  badge.append(make("i",""),document.createTextNode(status.label));
+  badge.title=server.status||"unknown";
+  top.append(badge);
+  card.append(top);
+  const meta=make("dl","llm-meta");
+  const rows=[
+    ["Model",server.model_path],
+    ["Endpoint",`http://${server.host||"—"}:${server.args?.port??"?"}`],
+    ["Executable",server.executable],
+    ["Shape",`${ctxStopLabel(Number(server.args?.["ctx-size"])||0)} ctx · parallel ${server.args?.parallel??"?"} · ${server.env&&Object.keys(server.env).length?`env ${Object.keys(server.env).length}`:"no env"}`]
+  ];
+  rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
+  card.append(meta);
+  if(server.metrics?.enabled){
+    const values=server.metrics.values||{};
+    const pp=Number(values.pp_tps),tg=Number(values.tg_tps);
+    const speed=make("div","llm-speed");
+    const prompt=make("span","");
+    const generation=make("span","");
+    prompt.dataset.metric="pp";
+    generation.dataset.metric="tg";
+    text(prompt,`Prompt processing ${Number.isFinite(pp)?pp.toFixed(1):"—"} tok/s`);
+    text(generation,`Generation ${Number.isFinite(tg)?tg.toFixed(1):"—"} tok/s`);
+    speed.append(prompt,generation);
+    const sampled=Number(server.metrics.sampled_at);
+    speed.title=sampled?`Latest server metrics · ${new Date(sampled).toLocaleTimeString()}`:"Waiting for metrics";
+    card.append(speed);
+  }else if(server.status==="running"){
+    card.append(make("small","llm-metrics-note","Enable speed stats when editing to show prompt and generation rates."));
+  }
+  if(server.metrics?.sleeping===true) card.append(make("small","llm-metrics-note","Sleeping · model memory released until its next request."));
+  if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
+  if(server.error) card.append(make("p","llm-error",server.error));
+  const logs=Array.isArray(server.logs)?server.logs:[];
+  if(logs.length){
+    const details=make("details","llm-logs");
+    details.append(make("summary","",`Recent logs (${logs.length}) · newest first`));
+    const list=make("div","llm-log-lines");
+    [...logs].reverse().forEach(line=>list.append(make("div","",line)));
+    details.append(list);
+    card.append(details);
+  }
+  const enabled=server.enabled!==false;
+  const actions=make("div","llm-actions");
+  const addButton=(label,action,cls,disabled)=>{
+    const button=make("button","llm-btn"+(cls?" "+cls:""),label);
+    button.type="button";
+    button.disabled=Boolean(disabled);
+    button.addEventListener("click",()=>managedAction(server,action,button));
+    actions.append(button);
+  };
+  addButton("▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed","suspended"].includes(server.status));
+  addButton("■ Stop","stop","",!["running","starting"].includes(server.status));
+  addButton("↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
+  addButton(enabled?"Disable":"Enable",enabled?"disable":"enable");
+  addButton("Edit","edit");
+  addButton("Delete","delete","llm-btn-danger");
+  card.append(actions);
+  return card;
+}
+async function loadLlmMetrics(){
+  if($("#view-servers").classList.contains("hidden")) return;
+  try{
+    const result=await api("/api/llm-servers/metrics");
+    (result.servers||[]).forEach(server=>{
+      const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
+      const values=server.metrics?.values||{};
+      if(!card) return;
+      const prompt=card.querySelector('[data-metric="pp"]');
+      const generation=card.querySelector('[data-metric="tg"]');
+      if(prompt) text(prompt,`Prompt processing ${Number.isFinite(Number(values.pp_tps))?Number(values.pp_tps).toFixed(1):"—"} tok/s`);
+      if(generation) text(generation,`Generation ${Number.isFinite(Number(values.tg_tps))?Number(values.tg_tps).toFixed(1):"—"} tok/s`);
+      const speed=card.querySelector(".llm-speed");
+      if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
+    });
+  }catch(_){/* A temporarily stopped server has no live metrics. */}
+}
+async function managedAction(server,action,button){
+  if(action==="edit"){openLlmServerDialog(server);return;}
+  if(action==="delete"&&!window.confirm(`Delete "${server.name}"? Its process will be stopped and its definition removed.`)) return;
+  const card=button.closest(".llm-card");
+  card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=true;});
+  let message;
+  try{
+    const id=encodeURIComponent(server.id);
+    if(action==="delete"){
+      await api(`/api/llm-servers/${id}`,{method:"DELETE"});
+      message=`Deleted "${server.name}".`;
+    }else{
+      await api(`/api/llm-servers/${id}/${action}`,{method:"POST",body:"{}"});
+      message=`"${server.name}": ${action} requested.`;
+    }
+  }catch(error){
+    card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=false;});
+    showToast(error.message,"error");
+    return;
+  }
+  showToast(message);
+  await loadManagedServers();
+}
+
+/* ---- Create/edit dialog ---- */
+function setLlmModelSource(){
+  const local=$("#llm-model-source").value==="local";
+  $("#llm-local-choice").classList.toggle("hidden",!local);
+  $("#llm-projector-choice").classList.toggle("hidden",!local);
+  $("#llm-download-choice").classList.toggle("hidden",local);
+  $("#llm-model").placeholder=local?"Select a GGUF above or enter its absolute path":"org/repo:quant (downloads only when allowed)";
+  if(local) scanLocalModels();
+}
+function llmOption(label,value=""){
+  const option=document.createElement("option");
+  option.value=value;
+  option.textContent=label;
+  return option;
+}
+function populateProjectors(model){
+  const select=$("#llm-mmproj"),previous=select.value;
+  select.replaceChildren(llmOption("None"));
+  (model?.projectors||[]).forEach(projector=>{
+    const option=document.createElement("option");
+    option.value=projector.path;
+    option.textContent=projector.label;
+    select.append(option);
+  });
+  const saved=select.dataset.savedPath;
+  if(saved&&![...select.options].some(item=>item.value===saved)) select.append(llmOption(saved,saved));
+  if(saved||previous&&[...select.options].some(item=>item.value===previous)) select.value=saved||previous;
+  delete select.dataset.savedPath;
+}
+async function scanLocalModels(){
+  if($("#llm-model-source").value!=="local") return;
+  const status=$("#llm-model-status"),directory=$("#llm-model-directory").value.trim();
+  status.classList.remove("llm-model-warning");
+  text(status,"Checking local GGUF files…");
+  availableModels=[];
+  $("#llm-model-select").replaceChildren(llmOption("Checking local GGUF files…"));
+  try{
+    const result=await api(`/api/llm-models?directory=${encodeURIComponent(directory)}`);
+    if(directory!==$("#llm-model-directory").value.trim()) return;
+    availableModels=result.models||[];
+    const select=$("#llm-model-select");
+    select.replaceChildren(llmOption("Choose a downloaded GGUF…"));
+    availableModels.forEach(model=>{
+      const option=document.createElement("option");
+      option.value=model.path;
+      option.textContent=model.label;
+      select.append(option);
+    });
+    const current=$("#llm-model").value.trim();
+    if(availableModels.some(item=>item.path===current)) select.value=current;
+    const model=availableModels.find(item=>item.path===select.value);
+    populateProjectors(model);
+    text(status,result.missing?"This folder does not exist yet. Switch to Hugging Face and opt in if you want to download here.":
+      `${availableModels.length} local model${availableModels.length===1?"":"s"} found${result.incomplete?` · ${result.incomplete} incomplete split model(s) hidden`:""}${result.truncated?" · scan limit reached":""}.`);
+    status.classList.toggle("llm-model-warning",Boolean(result.missing||result.incomplete||result.truncated));
+  }catch(error){
+    availableModels=[];
+    $("#llm-model-select").replaceChildren(llmOption("No models available"));
+    populateProjectors(null);
+    text(status,error.message);
+    status.classList.add("llm-model-warning");
+  }
+}
+async function loadLlmFolder(path){
+  const status=$("#llm-folder-status"),list=$("#llm-folder-list");
+  status.classList.remove("llm-model-warning");
+  text(status,"Loading folders…");
+  try{
+    const result=await api(`/api/llm-folders${path?`?path=${encodeURIComponent(path)}`:""}`);
+    $("#llm-folder-path").value=result.path;
+    list.replaceChildren();
+    if(result.parent){
+      const up=make("button","","↖  Parent folder");
+      up.type="button";
+      up.addEventListener("click",()=>loadLlmFolder(result.parent));
+      list.append(up);
+    }
+    result.folders.forEach(folder=>{
+      const button=make("button","",`▸  ${folder.name}`);
+      button.type="button";
+      button.addEventListener("click",()=>loadLlmFolder(folder.path));
+      list.append(button);
+    });
+    text(status,`${result.folders.length} subfolders${result.truncated?" (showing first 200)":""}. Type a drive or path above to navigate elsewhere.`);
+  }catch(error){
+    text(status,error.message);
+    status.classList.add("llm-model-warning");
+  }
+}
+async function openLlmFolderBrowser(){
+  $("#llm-folder-dialog").showModal();
+  const path=$("#llm-model-directory").value.trim();
+  await loadLlmFolder(path);
+  if($("#llm-folder-status").classList.contains("llm-model-warning")) await loadLlmFolder("");
+}
+function chooseLlmFolder(){
+  const path=$("#llm-folder-path").value.trim();
+  if(!path) return;
+  $("#llm-model-directory").value=path;
+  if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
+  selectedModelPath="";
+  $("#llm-folder-dialog").close();
+  scanLocalModels();
+}
+function setLlmAdvanced(open){
+  $("#llm-advanced").classList.toggle("hidden",!open);
+  const toggle=$("#llm-advanced-toggle");
+  toggle.setAttribute("aria-expanded",String(open));
+  toggle.textContent=open?"▾  Hide advanced settings":"▸  Show advanced settings";
+}
+function updateLlmCtxLabel(){
+  text($("#llm-ctx-value"),ctxStopLabel(CTX_STOPS[Number($("#llm-ctx-slider").value)]));
+}
+function updateLlmBudget(fromSlider=false){
+  const input=$("#llm-budget"),slider=$("#llm-budget-slider");
+  if(fromSlider) input.value=slider.value;
+  const budget=Number(input.value);
+  if(Number.isInteger(budget)&&budget>=0){
+    slider.max=String(Math.max(131072,Math.ceil(budget/1024)*1024));
+    slider.value=String(budget);
+    text($("#llm-budget-value"),ctxStopLabel(budget));
+  }else text($("#llm-budget-value"),"—");
+}
+function addLlmPairRow(container,key="",value="",kind="arg"){
+  const row=make("div","llm-pair-row");
+  row.dataset.kind=kind;
+  const keyInput=make("input");
+  keyInput.type="text";keyInput.value=key;keyInput.spellcheck=false;keyInput.autocomplete="off";keyInput.maxLength=64;
+  keyInput.placeholder=kind==="arg"?"argument name, e.g. n-cpu-moe":"variable name, e.g. LLAMA_CACHE";
+  const valueInput=make("input");
+  valueInput.type="text";valueInput.value=value;valueInput.spellcheck=false;valueInput.autocomplete="off";valueInput.maxLength=2048;
+  valueInput.placeholder=kind==="arg"?"value":"value";
+  const remove=make("button","llm-pair-remove","×");
+  remove.type="button";
+  remove.title="Remove "+(kind==="arg"?"argument":"variable");
+  remove.setAttribute("aria-label",remove.title);
+  remove.addEventListener("click",()=>row.remove());
+  row.append(keyInput,valueInput,remove);
+  container.append(row);
+}
+function collectLlmPairs(container){
+  const errors=[];
+  const result={};
+  [...container.children].forEach(row=>{
+    const kind=row.dataset.kind;
+    const[keyInput,valueInput]=row.children;
+    const key=keyInput.value.trim();
+    const value=valueInput.value.trim();
+    if(!key&&!value) return; // Blank rows are ignored.
+    const reject=message=>{errors.push(message);keyInput.setAttribute("aria-invalid","true");};
+    if(kind==="arg"){
+      if(!LLM_ARG_NAME.test(key)) return reject(`Argument names use lowercase letters, digits and dashes (got "${key||"blank"}").`);
+      if(LLM_MANAGED_ARGS.has(key)||["host","model","hf","hf-repo"].includes(key)) return reject(`Argument "${key}" already has its own control in this form.`);
+      if(Object.hasOwn(result,key)) return reject(`Duplicate argument "${key}".`);
+      // A literal true/false keeps flag-only llama.cpp switches round-trippable.
+      result[key]=value==="true"?true:value==="false"?false:
+        value!==""&&Number.isFinite(Number(value))?Number(value):value;
+    }else{
+      if(!LLM_ENV_NAME.test(key)) return reject(`Environment variable names must start with a letter or underscore and contain only letters, digits and underscores (got "${key||"blank"}").`);
+      if(Object.hasOwn(result,key)) return reject(`Duplicate environment variable "${key}".`);
+      result[key]=value; // Env values stay strings; empty is allowed.
+    }
+  });
+  return{result,errors};
+}
+function clearLlmFormErrors(){
+  text($("#llm-form-error"),"");
+  $("#llm-server-form").querySelectorAll("[aria-invalid]").forEach(input=>input.removeAttribute("aria-invalid"));
+}
+function collectLlmServerForm(){
+  const problems=[];
+  const invalid=[];
+  const fail=(input,message)=>{problems.push(message);invalid.push(input);};
+  const name=$("#llm-name").value.trim();
+  const executable=$("#llm-executable").value.trim();
+  const modelPath=$("#llm-model").value.trim();
+  const directory=$("#llm-model-directory").value.trim();
+  const source=$("#llm-model-source").value;
+  const host=$("#llm-host").value.trim();
+  if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
+  if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
+  if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
+  if(source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
+    fail($("#llm-model"),"Choose a local GGUF from the list or enter a local GGUF path.");
+  if(!directory) fail($("#llm-model-directory"),"Choose a model folder on the dashboard computer.");
+  if(source==="huggingface"&&!$("#llm-download-model").checked&&$("#llm-enabled").checked&&$("#llm-desired").checked)
+    fail($("#llm-download-model"),"Allow the download into the selected folder, or disable automatic startup.");
+  if(!host) fail($("#llm-host"),"Enter a host, e.g. 127.0.0.1.");
+  const portValue=$("#llm-port").value.trim();
+  const port=Number(portValue);
+  if(!portValue||!Number.isInteger(port)||port<1||port>65535) fail($("#llm-port"),"Port must be an integer from 1 to 65535.");
+  const parallelValue=$("#llm-parallel").value.trim();
+  const parallel=Number(parallelValue);
+  if(!parallelValue||!Number.isInteger(parallel)||parallel<1||parallel>1024) fail($("#llm-parallel"),"Parallel slots must be an integer from 1 to 1024.");
+  const budgetValue=$("#llm-budget").value.trim();
+  const budget=Number(budgetValue);
+  if(!budgetValue||!Number.isInteger(budget)||budget<0) fail($("#llm-budget"),"Reasoning budget must be a whole number of tokens (0 disables it).");
+  const tempValue=$("#llm-temp").value.trim();
+  const temp=Number(tempValue);
+  if(tempValue&&(!Number.isFinite(temp)||temp<0||temp>2)) fail($("#llm-temp"),"Temperature must be a number between 0 and 2.");
+  const topKValue=$("#llm-top-k").value.trim();
+  const topK=Number(topKValue);
+  if(topKValue&&(!Number.isInteger(topK)||topK<0)) fail($("#llm-top-k"),"Top-k must be a whole number of 0 or more.");
+  const topPValue=$("#llm-top-p").value.trim();
+  const topP=Number(topPValue);
+  if(topPValue&&(!Number.isFinite(topP)||topP<0||topP>1)) fail($("#llm-top-p"),"Top-p must be a number between 0 and 1.");
+  const nGpuValue=$("#llm-n-gpu").value.trim();
+  const nGpu=Number(nGpuValue);
+  if(nGpuValue&&(!Number.isInteger(nGpu)||nGpu<0)) fail($("#llm-n-gpu"),"GPU layers must be a whole number (blank leaves the llama.cpp default).");
+  const advanced={};
+  for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
+    const input=$("#"+id),value=input.value.trim();
+    if(!value) continue;
+    if(["n-cpu-moe","sleep-idle-seconds"].includes(key)){
+      if(!Number.isInteger(Number(value))||Number(value)<(key==="sleep-idle-seconds"?-1:0)) fail(input,`${key} must be a whole number${key==="sleep-idle-seconds"?" of at least -1":" of 0 or more"}.`);
+      else advanced[key]=Number(value);
+    }else if(key==="min-p"){
+      if(!Number.isFinite(Number(value))||Number(value)<0||Number(value)>1) fail(input,"Min-p must be between 0 and 1.");
+      else advanced[key]=Number(value);
+    }else advanced[key]=value;
+  }
+  const args={
+    "ctx-size":CTX_STOPS[Number($("#llm-ctx-slider").value)],
+    port,parallel,
+    "reasoning-effort":$("#llm-effort").value,
+    "reasoning-budget":budget
+  };
+  if(tempValue) args.temp=temp;
+  if(topKValue) args["top-k"]=topK;
+  if(topPValue) args["top-p"]=topP;
+  if(nGpuValue) args["n-gpu-layers"]=nGpu;
+  args.metrics=$("#llm-metrics").checked;
+  Object.assign(args,advanced);
+  if($("#llm-no-mmproj-offload").checked) args["no-mmproj-offload"]=true;
+  else if(editingServerId&&managedServers.find(server=>server.id===editingServerId)?.args?.["no-mmproj-offload"]===false) args["no-mmproj-offload"]=false;
+  const extra=collectLlmPairs($("#llm-extra-args"));
+  const env=collectLlmPairs($("#llm-env-vars"));
+  problems.push(...extra.errors,...env.errors);
+  if(problems.length){
+    invalid.forEach(input=>input.setAttribute("aria-invalid","true"));
+    throw Error(problems.join("\n"));
+  }
+  return{name,executable,model_path:modelPath,model_source:source,model_directory:directory,
+    download_model:source==="huggingface"&&$("#llm-download-model").checked,
+    mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:env.result,
+    enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
+}
+function openLlmServerDialog(server=null){
+  editingServerId=server?.id||null;
+  const form=$("#llm-server-form");
+  form.reset();
+  clearLlmFormErrors();
+  $("#llm-extra-args").replaceChildren();
+  $("#llm-env-vars").replaceChildren();
+  text($("#llm-dialog-title"),server?`Edit "${server.name}"`:"Create a new LLM Server");
+  text($("#llm-dialog-subtitle"),server?
+    "Changes apply when the server is next started or restarted.":
+    "The dashboard launches this process and supervises it locally.");
+  const args=server?.args||{};
+  $("#llm-name").value=server?.name||"";
+  $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>item.executable)?.executable||"";
+  $("#llm-model").value=server?.model_path||"";
+  $("#llm-model-directory").value=server?.model_directory||suggestedModelDirectory||"";
+  $("#llm-model-source").value=server?.model_source||(server?.model_path&&!server.model_path.toLowerCase().endsWith(".gguf")&&/^[^\\/]+\/[^\\/]+/.test(server.model_path)?"huggingface":"local");
+  $("#llm-download-model").checked=server?.download_model===true;
+  $("#llm-mmproj").dataset.savedPath=server?.mmproj_path||server?.args?.mmproj||"";
+  $("#llm-mmproj").replaceChildren(llmOption("None"));
+  selectedModelPath="";
+  $("#llm-host").value=server?.host||"127.0.0.1";
+  const ctxValue=Number(args["ctx-size"]);
+  let ctxIndex=CTX_STOPS.indexOf(ctxValue);
+  if(ctxIndex<0){
+    ctxIndex=3; // Default 64K when the stored value is not a slider stop.
+    CTX_STOPS.forEach((stop,index)=>{if(Math.abs(stop-ctxValue)<Math.abs(CTX_STOPS[ctxIndex]-ctxValue)) ctxIndex=index;});
+  }
+  $("#llm-ctx-slider").value=String(ctxIndex);
+  updateLlmCtxLabel();
+  const effort=String(args["reasoning-effort"]??"").toLowerCase();
+  $("#llm-effort").value=server?(["auto","low","medium","high"].includes(effort)?effort:"auto"):"low";
+  $("#llm-budget").value=args["reasoning-budget"]??16384;
+  updateLlmBudget();
+  $("#llm-port").value=args.port??8080;
+  $("#llm-parallel").value=args.parallel??1;
+  $("#llm-temp").value=args.temp??0.8;
+  $("#llm-top-k").value=args["top-k"]??40;
+  $("#llm-top-p").value=args["top-p"]??0.95;
+  $("#llm-n-gpu").value=args["n-gpu-layers"]??"";
+  $("#llm-metrics").checked=server?args.metrics===true:true;
+  for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
+    const input=$("#"+id),value=args[key]??"";
+    if(input.tagName==="SELECT"&&value&&!Array.from(input.options).some(option=>option.value===String(value))){
+      const option=document.createElement("option");
+      option.value=String(value);
+      option.textContent=String(value);
+      input.append(option);
+    }
+    input.value=String(value);
+  }
+  $("#llm-no-mmproj-offload").checked=args["no-mmproj-offload"]===true;
+  $("#llm-enabled").checked=server?server.enabled!==false:true;
+  $("#llm-desired").checked=server?server.desired_running!==false:true;
+  Object.entries(args).forEach(([key,value])=>{
+    if(!LLM_MANAGED_ARGS.has(key)) addLlmPairRow($("#llm-extra-args"),key,String(value),"arg");
+  });
+  Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
+  setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
+  $("#llm-server-dialog").showModal();
+  setLlmModelSource();
+  $("#llm-name").focus();
+}
+async function submitLlmServerForm(event){
+  event.preventDefault();
+  clearLlmFormErrors();
+  let payload;
+  try{
+    payload=collectLlmServerForm();
+  }catch(error){
+    text($("#llm-form-error"),error.message);
+    return;
+  }
+  const submit=$("#llm-save");
+  submit.disabled=true;
+  try{
+    const editing=Boolean(editingServerId);
+    const result=await api(editing?`/api/llm-servers/${encodeURIComponent(editingServerId)}`:"/api/llm-servers",
+      {method:editing?"PUT":"POST",body:JSON.stringify(payload)});
+    const name=result?.server?.name||payload.name;
+    $("#llm-server-dialog").close();
+    showToast(editing?`Saved "${name}".`:`Created "${name}".`);
+    await loadManagedServers();
+  }catch(error){
+    text($("#llm-form-error"),error.message);
+  }finally{
+    submit.disabled=false;
+  }
+}
+
+/* ---- One-time JSON import (converter output) ---- */
+async function importServerJson(file){
+  const status=$("#import-json-status");
+  const button=$("#import-json-button");
+  if(!file) return;
+  status.classList.remove("llm-import-error");
+  let definitions;
+  try{
+    definitions=JSON.parse(await file.text());
+  }catch(_){
+    status.classList.add("llm-import-error");
+    text(status,`Could not read ${file.name}: the file is not valid JSON.`);
+    return;
+  }
+  if(!Array.isArray(definitions)){
+    status.classList.add("llm-import-error");
+    text(status,`${file.name}: expected a JSON array of server definitions.`);
+    return;
+  }
+  if(!definitions.length){
+    text(status,`${file.name} is empty — nothing to import.`);
+    return;
+  }
+  button.disabled=true;
+  const failures=[];
+  let imported=0;
+  for(let index=0;index<definitions.length;index++){
+    const entry=definitions[index];
+    const label=entry&&typeof entry==="object"&&!Array.isArray(entry)&&entry.name?`"${entry.name}"`:`entry ${index+1}`;
+    text(status,`Importing ${label} (${index+1}/${definitions.length})…`);
+    if(!entry||typeof entry!=="object"||Array.isArray(entry)){
+      failures.push(`${label}: not a JSON object`);
+      continue;
+    }
+    try{
+      // Only runtime fields are stripped. enabled/desired_running/env pass through
+      // unchanged, so imported memory-heavy servers stay disabled until started
+      // individually and their environment (e.g. $env:LLAMA_CACHE) is preserved.
+      const{id,status:_status,pid:_pid,logs:_logs,error:_error,...definition}=entry;
+      await api("/api/llm-servers",{method:"POST",body:JSON.stringify(definition)});
+      imported++;
+      text(status,`Imported ${label} (${imported}/${definitions.length})`);
+    }catch(error){
+      failures.push(`${label}: ${error.message}`);
+    }
+  }
+  button.disabled=false;
+  if(failures.length){
+    status.classList.add("llm-import-error");
+    text(status,`Imported ${imported} of ${definitions.length}. Failed — ${failures.join(" · ")}`);
+  }else{
+    status.classList.remove("llm-import-error");
+    text(status,`Imported ${imported} of ${definitions.length} server definition${definitions.length===1?"":"s"} from ${file.name}.`);
+  }
+  await loadManagedServers();
+}
+
 function view(name) {
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
-  if(name==="servers") loadServers(true);
+  if(name==="servers"){ loadServers(true); loadManagedServers(); }
   if(name==="changelog") ensureChangelogFeed();
   if(name==="dashboard") syncCalendarScroll();
   window.scrollTo({top:0,behavior:"smooth"});
@@ -1615,7 +2256,17 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#account-menu").addEventListener("click",event=>{event.stopPropagation();toggleAccountPanel();});
   $("#account-panel").addEventListener("click",event=>event.stopPropagation());
   document.addEventListener("click",closeAccountPanel);
+  $("#account-change-password").addEventListener("click",()=>{
+    closeAccountPanel();
+    $("#password-form").reset();
+    text($("#password-error"),"");
+    $("#password-dialog").showModal();
+    $("#password-current").focus();
+  });
   $("#account-signout").addEventListener("click",signOut);
+  $("#password-form").addEventListener("submit",submitPasswordChange);
+  $("#password-close").addEventListener("click",()=>$("#password-dialog").close());
+  $("#password-cancel").addEventListener("click",()=>$("#password-dialog").close());
   document.addEventListener("keydown",event=>{
     if(event.key!=="Escape") return;
     closeAccountPanel();
@@ -1644,6 +2295,67 @@ document.addEventListener("DOMContentLoaded",async()=>{
     refreshCycle();
   });
   $("#probe-refresh").addEventListener("click",()=>loadServers(true));
+  // Managed llama-server dialog and JSON import.
+  $("#create-llm-server").addEventListener("click",()=>openLlmServerDialog());
+  $("#llm-server-form").addEventListener("submit",submitLlmServerForm);
+  $("#llm-cancel").addEventListener("click",()=>$("#llm-server-dialog").close());
+  $("#llm-dialog-close").addEventListener("click",()=>$("#llm-server-dialog").close());
+  $("#llm-server-dialog").addEventListener("click",event=>{
+    if(event.target===event.currentTarget) event.currentTarget.close();
+  });
+  $("#llm-advanced-toggle").addEventListener("click",()=>setLlmAdvanced($("#llm-advanced").classList.contains("hidden")));
+  $("#llm-model-source").addEventListener("change",setLlmModelSource);
+  $("#llm-scan-models").addEventListener("click",scanLocalModels);
+  $("#llm-model-directory").addEventListener("change",()=>{
+    if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
+    selectedModelPath="";
+    scanLocalModels();
+  });
+  $("#llm-model-select").addEventListener("change",event=>{
+    const model=availableModels.find(item=>item.path===event.target.value);
+    if(model){
+      selectedModelPath=model.path;
+      $("#llm-model").value=model.path;
+    }
+    populateProjectors(model);
+  });
+  $("#llm-model").addEventListener("input",()=>{
+    selectedModelPath="";
+    const model=availableModels.find(item=>item.path===$("#llm-model").value.trim());
+    $("#llm-model-select").value=model?.path||"";
+    populateProjectors(model);
+  });
+  $("#llm-browse-model-folder").addEventListener("click",openLlmFolderBrowser);
+  $("#llm-folder-close").addEventListener("click",()=>$("#llm-folder-dialog").close());
+  $("#llm-folder-cancel").addEventListener("click",()=>$("#llm-folder-dialog").close());
+  $("#llm-folder-use").addEventListener("click",chooseLlmFolder);
+  $("#llm-folder-open").addEventListener("click",()=>loadLlmFolder($("#llm-folder-path").value.trim()));
+  $("#llm-folder-path").addEventListener("keydown",event=>{
+    if(event.key==="Enter"){event.preventDefault();loadLlmFolder(event.currentTarget.value.trim());}
+  });
+  $("#llm-ctx-slider").addEventListener("input",updateLlmCtxLabel);
+  $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
+  $("#llm-budget").addEventListener("input",()=>updateLlmBudget());
+  $("#llm-server-form").addEventListener("click",event=>{
+    const help=event.target.closest(".llm-help");
+    const open=help&&!help.classList.contains("llm-help-open");
+    $("#llm-server-form").querySelectorAll(".llm-help-open").forEach(item=>{
+      item.classList.remove("llm-help-open");
+      item.setAttribute("aria-expanded","false");
+    });
+    if(help){
+      help.classList.toggle("llm-help-open",open);
+      help.setAttribute("aria-expanded",String(Boolean(open)));
+    }
+  });
+  $("#llm-add-arg").addEventListener("click",()=>addLlmPairRow($("#llm-extra-args")));
+  $("#llm-add-env").addEventListener("click",()=>addLlmPairRow($("#llm-env-vars")));
+  $("#import-json-button").addEventListener("click",()=>$("#import-json-file").click());
+  $("#import-json-file").addEventListener("change",async event=>{
+    const file=event.target.files?.[0];
+    try { await importServerJson(file); }
+    finally { event.target.value=""; } // Allow re-selecting the same file.
+  });
   $("#day-close").addEventListener("click",()=>$("#day-dialog").close());
   $("#version-link").addEventListener("click",openVersionChangelog);
   const closeChangelog=async()=>{
@@ -1659,9 +2371,12 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   // The signed-out notice is deliberate: it closes only via its Ok button.
   const sessionLostDialog=$("#session-lost-dialog");
-  sessionLostDialog.addEventListener("cancel",event=>event.preventDefault());
-  $("#session-lost-ok").addEventListener("click",()=>sessionLostDialog.close());
-  sessionLostDialog.addEventListener("close",()=>{sessionLostDialogOpen=false;});
+  if(sessionLostDialog) {
+    sessionLostDialog.addEventListener("cancel",event=>event.preventDefault());
+    const sessionLostOk=$("#session-lost-ok");
+    if(sessionLostOk) sessionLostOk.addEventListener("click",()=>sessionLostDialog.close());
+    sessionLostDialog.addEventListener("close",()=>{sessionLostDialogOpen=false;});
+  }
   $("#update-now").addEventListener("click",installUpdate);
   $("#install-update").addEventListener("click",installUpdate);
   $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
@@ -1678,10 +2393,16 @@ document.addEventListener("DOMContentLoaded",async()=>{
     if(event.target===event.currentTarget) event.currentTarget.close();
   });
   window.setInterval(()=>{
-    if(token && !$("#view-servers").classList.contains("hidden") && !checkingServers) loadServers();
+    if(token && !$("#view-servers").classList.contains("hidden")){
+      if(!checkingServers) loadServers();
+      // Managed statuses move on their own (starting → running/failed), so poll them too.
+      loadManagedServers();
+    }
   },60_000);
+  window.setInterval(()=>{if(token) loadLlmMetrics();},5_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
+  $("#save-llm-manager").addEventListener("click",saveLlmManager);
   $("#logout").addEventListener("click",signOut);
   // Continue a stored per-tab session so a reload — or a server update or
   // restart — never forces a sign-in. Anything the server rejects (expired,
