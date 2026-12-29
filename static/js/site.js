@@ -49,6 +49,9 @@ const accents = {
 };
 const fmt = (n) => new Intl.NumberFormat().format(n || 0);
 const compact = (n) => new Intl.NumberFormat("en", {notation:"compact", maximumFractionDigits:1}).format(n || 0);
+const compactGrowing = (n) => Math.abs(Number(n)||0) >= 1_000_000_000
+  ? new Intl.NumberFormat("en", {notation:"compact", minimumFractionDigits:5, maximumFractionDigits:5}).format(n || 0)
+  : compact(n);
 const bytes = (value) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4-value.length%4)%4)), c => c.charCodeAt(0));
 const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 function unbytes(value) {
@@ -226,26 +229,10 @@ async function authenticate(event) {
     const password = $("#password").value;
     if (password.length < 12) throw Error("Use at least 12 characters.");
     const challenge = await api("/api/challenge", {method:"POST", body:"{}"});
-    const hashInput = new Uint8Array([...bytes(challenge.username_salt), ...encoder.encode(username)]);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hashInput));
-    const usernameHash = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
-    const baseKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
-    const verifier = await crypto.subtle.deriveBits(
-      {name:"PBKDF2", salt:bytes(challenge.password_salt), iterations:challenge.iterations, hash:"SHA-256"}, baseKey, 256
-    );
-    const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign", "verify"]);
-    const publicKey = b64(await crypto.subtle.exportKey("spki", pair.publicKey));
-    // Fresh ECDH pair for this login only; enc_key is committed into the signed
-    // message so a substituted point breaks both the HMAC proof and the signature.
-    const encPair = await generateEcdhPair();
-    encPrivate = encPair.privateKey;
-    const encKey = b64(await crypto.subtle.exportKey("raw", encPair.publicKey));
-    const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}:${encKey}`);
-    const hmacKey = await crypto.subtle.importKey("raw", verifier, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
-    const proof = b64(await crypto.subtle.sign("HMAC", hmacKey, message));
-    const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
-    const body = {nonce:challenge.nonce, username_hash:usernameHash, public_key:publicKey, enc_key:encKey, proof, signature};
-    if (challenge.setup) body.verifier = b64(verifier);
+    const credentials = await makeCredentialProof(challenge, username, password);
+    encPrivate = credentials.encPrivate;
+    const body = credentials.body;
+    if (challenge.setup) body.verifier = b64(credentials.verifier);
     if (challenge.recovery) body.recovery_code = $("#recovery-code").value.trim();
     const result = await api(challenge.setup ? "/api/setup" : "/api/login", {method:"POST", body:JSON.stringify(body)});
     token = result.token;
@@ -271,6 +258,55 @@ async function authenticate(event) {
     clearStoredSession();
     $("#auth-error").textContent = error.message === "Authentication failed." ? "Incorrect credentials. Please try again." : error.message;
   } finally { submit.disabled = false; }
+}
+async function makeCredentialProof(challenge, username, password) {
+  const hashInput = new Uint8Array([...bytes(challenge.username_salt), ...encoder.encode(username)]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", hashInput));
+  const usernameHash = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+  const baseKey = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const verifier = await crypto.subtle.deriveBits(
+    {name:"PBKDF2", salt:bytes(challenge.password_salt), iterations:challenge.iterations, hash:"SHA-256"}, baseKey, 256
+  );
+  const pair = await crypto.subtle.generateKey({name:"ECDSA", namedCurve:"P-256"}, true, ["sign", "verify"]);
+  const publicKey = b64(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const encPair = await generateEcdhPair();
+  const encKey = b64(await crypto.subtle.exportKey("raw", encPair.publicKey));
+  const message = encoder.encode(`${challenge.nonce}:${usernameHash}:${publicKey}:${encKey}`);
+  const hmacKey = await crypto.subtle.importKey("raw", verifier, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+  const proof = b64(await crypto.subtle.sign("HMAC", hmacKey, message));
+  const signature = b64(await crypto.subtle.sign({name:"ECDSA", hash:"SHA-256"}, pair.privateKey, message));
+  return {
+    verifier,
+    encPrivate:encPair.privateKey,
+    body:{nonce:challenge.nonce,username_hash:usernameHash,public_key:publicKey,
+      enc_key:encKey,proof,signature}
+  };
+}
+async function submitPasswordChange(event) {
+  event.preventDefault();
+  const errorNode=$("#password-error"),button=$("#password-save");
+  text(errorNode,"");
+  const current=$("#password-current").value;
+  const next=$("#password-new").value;
+  if(next.length<12){text(errorNode,"Use at least 12 characters for the new password.");return;}
+  if(next!==$("#password-confirm").value){text(errorNode,"The new passwords do not match.");return;}
+  button.disabled=true;
+  try{
+    const username=$("#username").value.trim();
+    const challenge=await api("/api/challenge",{method:"POST",body:"{}"});
+    const proof=await makeCredentialProof(challenge,username,current);
+    const salt=crypto.getRandomValues(new Uint8Array(16));
+    const key=await crypto.subtle.importKey("raw",encoder.encode(next),"PBKDF2",false,["deriveBits"]);
+    const verifier=await crypto.subtle.deriveBits(
+      {name:"PBKDF2",salt,iterations:challenge.iterations,hash:"SHA-256"},key,256);
+    await api("/api/password/change",{method:"POST",body:JSON.stringify({
+      ...proof.body,new_password_salt:b64(salt),new_verifier:b64(verifier)
+    })});
+    $("#password-dialog").close();
+    $("#password-form").reset();
+    showToast("Password updated. Other signed-in tabs remain active.");
+  }catch(error){text(errorNode,error.message||"Could not update password.");}
+  finally{button.disabled=false;}
 }
 
 function table(mount, headers, rows) {
@@ -519,7 +555,7 @@ async function previewDay(date) {
     const totalOutput=data.sessions.reduce((sum,s)=>sum+s.output,0);
     const values=[
       ["SESSIONS",data.session_count],["MESSAGES",Object.values(data.messages).reduce((a,b)=>a+b,0)],
-      ["FRESH INPUT",compact(totalInput)],["OUTPUT",compact(totalOutput)]
+      ["PROMPT INPUT",compact(totalInput)],["OUTPUT",compact(totalOutput)]
     ];
     $("#day-stats").replaceChildren(...values.map(([label,value])=>{
       const box=make("div","day-stat");
@@ -640,8 +676,8 @@ function renderDashboard(data) {
   $("#db-alert").classList.add("hidden");
   const t = data.tokens;
   text($("#stat-sessions"),fmt(data.sessions));
-  text($("#stat-input"),compact(t.tokens_input + t.tokens_cache_read));
-  text($("#stat-output"),compact(t.tokens_output));
+  text($("#stat-input"),compactGrowing(t.tokens_input + t.tokens_cache_read));
+  text($("#stat-output"),compactGrowing(t.tokens_output));
   text($("#stat-user"),"~" + compact(data.user_tokens_estimate));
   text($("#stat-messages"),fmt(data.messages.user));
   text($("#updated-at"),new Date(data.updated_at).toLocaleString());
@@ -729,7 +765,7 @@ function renderDashboard(data) {
     data.top_sessions.map(s => [s.title,s.project,fmt(s.input),fmt(s.output),fmt(s.cache_read)]));
   const details = $("#token-details"); details.replaceChildren();
   const values = [
-    ["FRESH INPUT",t.tokens_input],["CACHED CONTEXT",t.tokens_cache_read],
+    ["PROMPT INPUT",t.tokens_input],["CACHED CONTEXT",t.tokens_cache_read],
     ["OUTPUT",t.tokens_output],["REASONING",t.tokens_reasoning]
   ];
   values.forEach(([label,value]) => {
@@ -1310,6 +1346,15 @@ function renderConfig(settings) {
   const interval=intervals.includes(Number(settings.refresh_interval))?Number(settings.refresh_interval):60;
   $("#refresh-interval").value=String(interval);
   setUpdateFrequency(settings.update_check);
+  $("#autostart-enabled").checked=Boolean(settings.autostart);
+  $("#autostart-enabled").disabled=settings.autostart_supported===false;
+  text($("#autostart-status"),settings.autostart_supported===false
+    ?"Windows scheduled auto-start is only available on Windows."
+    :"A per-user Windows scheduled task checks every five minutes after sign-in.");
+  const manager=settings.llm_manager||{max_active:1,mode:"native",idle_seconds:60};
+  $("#llm-max-active").value=manager.max_active||1;
+  $("#llm-manager-mode").value=manager.mode||"native";
+  $("#llm-sleep-idle").value=manager.idle_seconds||60;
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -1321,11 +1366,29 @@ async function saveConfig() {
     const selectedUpdateCheck=document.querySelector("[data-update-frequency][aria-pressed=true]")?.dataset.updateFrequency||"12h";
     await api("/api/config",{method:"PUT",body:JSON.stringify({
       database:$("#db-path").value.trim(),servers,
-      refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck
+      refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck,
+      autostart:$("#autostart-enabled").checked
     })});
     $("#settings-message").textContent="Configuration saved securely.";
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
+}
+async function saveLlmManager() {
+  const status=$("#llm-manager-status");
+  const max=Number($("#llm-max-active").value);
+  const idle=Number($("#llm-sleep-idle").value);
+  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose 1–32 ready models.");return;}
+  if(!Number.isInteger(idle)||idle<5||idle>3600){text(status,"Sleep delay must be 5–3600 seconds.");return;}
+  const button=$("#save-llm-manager");button.disabled=true;text(status,"Saving…");
+  try{
+    const result=await api("/api/llm-manager",{method:"PUT",body:JSON.stringify({
+      max_active:max,mode:$("#llm-manager-mode").value,idle_seconds:idle
+    })});
+    text(status,"Saved. The ready-model limit applies now; native sleep changes take effect when a server next starts.");
+    if(config) config.llm_manager=result.manager;
+    await loadManagedServers();
+  }catch(error){text(status,error.message);}
+  finally{button.disabled=false;}
 }
 function healthState(sample) {
   return !sample ? "unknown" : sample.healthy ? "good" : sample.status === null ? "bad" : "warn";
@@ -1528,13 +1591,14 @@ const LLM_ADVANCED_FIELDS={
   "flash-attn":"llm-flash-attn","cache-type-k":"llm-cache-k","cache-type-v":"llm-cache-v",
   "min-p":"llm-min-p","sleep-idle-seconds":"llm-sleep-idle"
 };
-const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload","mmproj",...Object.keys(LLM_ADVANCED_FIELDS)]);
+const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top-p","reasoning-effort","reasoning-budget","n-gpu-layers","no-mmproj-offload","mmproj","metrics",...Object.keys(LLM_ADVANCED_FIELDS)]);
 const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
 const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LLM_STATUS={
   running:{label:"Running",cls:"running"},
   starting:{label:"Starting",cls:"starting"},
   stopped:{label:"Stopped",cls:"stopped"},
+  suspended:{label:"Waiting for slot",cls:"suspended"},
   failed:{label:"Failed",cls:"failed"},
   disabled:{label:"Disabled",cls:"disabled"}
 };
@@ -1581,6 +1645,7 @@ function renderManagedServers(){
 }
 function renderManagedCard(server){
   const card=make("article","llm-card");
+  card.dataset.serverId=server.id;
   const status=managedStatus(server.status);
   const top=make("div","llm-card-top");
   top.append(make("strong","llm-card-name",server.name||"Unnamed server"));
@@ -1598,6 +1663,24 @@ function renderManagedCard(server){
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
   card.append(meta);
+  if(server.metrics?.enabled){
+    const values=server.metrics.values||{};
+    const pp=Number(values.pp_tps),tg=Number(values.tg_tps);
+    const speed=make("div","llm-speed");
+    const prompt=make("span","");
+    const generation=make("span","");
+    prompt.dataset.metric="pp";
+    generation.dataset.metric="tg";
+    text(prompt,`Prompt processing ${Number.isFinite(pp)?pp.toFixed(1):"—"} tok/s`);
+    text(generation,`Generation ${Number.isFinite(tg)?tg.toFixed(1):"—"} tok/s`);
+    speed.append(prompt,generation);
+    const sampled=Number(server.metrics.sampled_at);
+    speed.title=sampled?`Latest server metrics · ${new Date(sampled).toLocaleTimeString()}`:"Waiting for metrics";
+    card.append(speed);
+  }else if(server.status==="running"){
+    card.append(make("small","llm-metrics-note","Enable speed stats when editing to show prompt and generation rates."));
+  }
+  if(server.metrics?.sleeping===true) card.append(make("small","llm-metrics-note","Sleeping · model memory released until its next request."));
   if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
   if(server.error) card.append(make("p","llm-error",server.error));
   const logs=Array.isArray(server.logs)?server.logs:[];
@@ -1618,7 +1701,7 @@ function renderManagedCard(server){
     button.addEventListener("click",()=>managedAction(server,action,button));
     actions.append(button);
   };
-  addButton("▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed"].includes(server.status));
+  addButton("▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed","suspended"].includes(server.status));
   addButton("■ Stop","stop","",!["running","starting"].includes(server.status));
   addButton("↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
   addButton(enabled?"Disable":"Enable",enabled?"disable":"enable");
@@ -1626,6 +1709,23 @@ function renderManagedCard(server){
   addButton("Delete","delete","llm-btn-danger");
   card.append(actions);
   return card;
+}
+async function loadLlmMetrics(){
+  if($("#view-servers").classList.contains("hidden")) return;
+  try{
+    const result=await api("/api/llm-servers/metrics");
+    (result.servers||[]).forEach(server=>{
+      const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
+      const values=server.metrics?.values||{};
+      if(!card) return;
+      const prompt=card.querySelector('[data-metric="pp"]');
+      const generation=card.querySelector('[data-metric="tg"]');
+      if(prompt) text(prompt,`Prompt processing ${Number.isFinite(Number(values.pp_tps))?Number(values.pp_tps).toFixed(1):"—"} tok/s`);
+      if(generation) text(generation,`Generation ${Number.isFinite(Number(values.tg_tps))?Number(values.tg_tps).toFixed(1):"—"} tok/s`);
+      const speed=card.querySelector(".llm-speed");
+      if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
+    });
+  }catch(_){/* A temporarily stopped server has no live metrics. */}
 }
 async function managedAction(server,action,button){
   if(action==="edit"){openLlmServerDialog(server);return;}
@@ -1882,6 +1982,7 @@ function collectLlmServerForm(){
   if(topKValue) args["top-k"]=topK;
   if(topPValue) args["top-p"]=topP;
   if(nGpuValue) args["n-gpu-layers"]=nGpu;
+  args.metrics=$("#llm-metrics").checked;
   Object.assign(args,advanced);
   if($("#llm-no-mmproj-offload").checked) args["no-mmproj-offload"]=true;
   else if(editingServerId&&managedServers.find(server=>server.id===editingServerId)?.args?.["no-mmproj-offload"]===false) args["no-mmproj-offload"]=false;
@@ -1937,6 +2038,7 @@ function openLlmServerDialog(server=null){
   $("#llm-top-k").value=args["top-k"]??40;
   $("#llm-top-p").value=args["top-p"]??0.95;
   $("#llm-n-gpu").value=args["n-gpu-layers"]??"";
+  $("#llm-metrics").checked=server?args.metrics===true:true;
   for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
     const input=$("#"+id),value=args[key]??"";
     if(input.tagName==="SELECT"&&value&&!Array.from(input.options).some(option=>option.value===String(value))){
@@ -2147,7 +2249,17 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#account-menu").addEventListener("click",event=>{event.stopPropagation();toggleAccountPanel();});
   $("#account-panel").addEventListener("click",event=>event.stopPropagation());
   document.addEventListener("click",closeAccountPanel);
+  $("#account-change-password").addEventListener("click",()=>{
+    closeAccountPanel();
+    $("#password-form").reset();
+    text($("#password-error"),"");
+    $("#password-dialog").showModal();
+    $("#password-current").focus();
+  });
   $("#account-signout").addEventListener("click",signOut);
+  $("#password-form").addEventListener("submit",submitPasswordChange);
+  $("#password-close").addEventListener("click",()=>$("#password-dialog").close());
+  $("#password-cancel").addEventListener("click",()=>$("#password-dialog").close());
   document.addEventListener("keydown",event=>{
     if(event.key!=="Escape") return;
     closeAccountPanel();
@@ -2280,8 +2392,10 @@ document.addEventListener("DOMContentLoaded",async()=>{
       loadManagedServers();
     }
   },60_000);
+  window.setInterval(()=>{if(token) loadLlmMetrics();},5_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
+  $("#save-llm-manager").addEventListener("click",saveLlmManager);
   $("#logout").addEventListener("click",signOut);
   // Continue a stored per-tab session so a reload — or a server update or
   // restart — never forces a sign-in. Anything the server rejects (expired,

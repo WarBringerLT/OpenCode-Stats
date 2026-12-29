@@ -53,14 +53,17 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
   the source database, with a content fingerprint to avoid unnecessary rereads.
 - **Projects and sessions** — activity grouped by project directory, plus
   useful summaries of the largest sessions.
-- **Models and tokens** — recorded model usage and clear distinctions between
-  fresh input, cached context, output and estimated user-written text.
+- **Models and tokens** — recorded model usage and a clear distinction between
+  new prompt input, reused context, generated output and estimated user-written text.
 - **Activity calendar and trends** — a year of session starts, daily token
   momentum and UTC peak-hour patterns.
-- **LLM server management and monitoring** — configure llama-server processes,
-  edit arguments, start/stop/relaunch or disable/delete definitions, with
-  watchdog recovery and visible console errors. Keep the existing private
-  endpoint ping and encrypted response-history monitor.
+- **LLM server management and monitoring** — manage llama-server processes,
+  limit ready models, release VRAM with native idle sleep or dashboard switching,
+  and view prompt/generation speed when the server supports metrics. Keep the
+  existing private endpoint ping and encrypted response-history monitor.
+- **Windows auto-start and account security** — optionally run a five-minute
+  per-user startup check after sign-in, and change the owner password from the
+  account menu.
 - **Personal appearance** — dark, AMOLED and light themes, eight accent choices,
   plus a responsive layout for smaller screens.
 
@@ -169,6 +172,21 @@ The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPEN
   Then import the generated `data/llama-servers-import.json` in the LLM Servers
   page. Imports start disabled so you can review settings and enable models
   individually rather than unexpectedly loading several into memory at once.
+  Set a ready-model limit and choose **Native sleep** (llama.cpp releases model
+  memory after idle time and reloads on the next request) or **Dashboard switch**
+  (an idle process is stopped before another starts). A process with an in-flight
+  request is never selected for automatic switching. **Collect speed stats**
+  enables llama.cpp's local `/metrics` endpoint and shows its average prompt
+  processing and generation tokens/second; unsupported older builds show no
+  rates. The ready-model limit applies to processes managed here; it does not
+  control unrelated llama-server processes you start outside the dashboard.
+- **Configuration → Auto-start**: on Windows, the checked setting installs a
+  per-user Task Scheduler entry triggered at sign-in and repeated every five
+  minutes. It checks the local status endpoint and starts `run.py` only if this
+  installation is not answering. Uncheck it and save to remove the task.
+- **Account menu → Change password**: verify the current password and set a new
+  one (minimum 12 characters). Settings and active tab sessions are re-encrypted
+  for the new verifier; other signed-in tabs remain active.
 - **Configuration**: source database path, monitored servers, appearance, the auto-refresh interval (15–120 seconds), and service power control. **Restart** relaunches the dashboard in a few seconds; **Shutdown** stops it until you run `python run.py` again. Open tabs stay signed in across a restart and reload automatically into the new build. The dashboard watches the database file's content hash and updates the open page automatically when OpenCode writes new data.
 - **Changelog**: the full public release history of OpenCode Stats, newest first, rendered with the same notes styling as the update dialog. Pages of five load automatically as you scroll; the server proxies GitHub so the browser never contacts GitHub directly. Release-note links — including the GitHub **Full Changelog** compare link — are clickable.
 

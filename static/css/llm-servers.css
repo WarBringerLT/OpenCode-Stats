@@ -152,7 +152,16 @@
   .llm-dialog-foot{flex-direction:column-reverse;align-items:stretch}
   .llm-dialog-foot .primary,.llm-dialog-foot .secondary{width:100%}
 }
+@media(max-width:430px){
+  .llm-meta{font-size:11px;grid-template-columns:78px minmax(0,1fr)}
+  .llm-meta dt{font-size:9px}
+  .llm-status{font-size:9px}
+  .llm-btn{min-height:40px;padding:8px 11px;font-size:11px}
+  .llm-dialog-head>button{width:44px;height:44px}
+  .llm-pair-remove{width:42px;min-height:42px}
+}
 @media(prefers-reduced-motion:reduce){
   .llm-dialog[open]{animation:none}
   .llm-status.starting i{animation:none}
 }
+.llm-speed{display:flex;flex-wrap:wrap;gap:7px;margin:11px 0 3px}.llm-speed span{border:1px solid var(--line);border-radius:7px;background:var(--surface2);padding:6px 8px;color:var(--muted);font-size:9px;font-variant-numeric:tabular-nums}.llm-metrics-note{display:block;color:var(--faint);font-size:9px;margin-top:8px;line-height:1.45}.llm-status.suspended{color:#eab95d;background:rgba(234,185,93,.09);border-color:rgba(234,185,93,.25)}.llm-manager-settings{margin-top:15px}
