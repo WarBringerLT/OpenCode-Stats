@@ -1,16 +1,21 @@
 """Release archive and installer safety checks use only synthetic local files."""
 from pathlib import Path
+import os
 import tempfile
 import unittest
 import zipfile
 
-from scripts.apply_update import apply
+from scripts.apply_update import apply, process_running
 from scripts.release import ROOT, allowed_path, tracked_files
 from scripts.next_version import next_version
 from app import create_app
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_process_running_check_handles_live_and_missing_pids(self):
+        self.assertTrue(process_running(os.getpid()))
+        self.assertFalse(process_running(2_147_483_647))
+
     def test_version_odometer_rolls_patch_minor_and_major_digits(self):
         self.assertEqual(next_version("v1.2.0"), "1.2.1")
         self.assertEqual(next_version("1.2.9"), "1.3.0")
