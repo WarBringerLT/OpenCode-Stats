@@ -2,7 +2,7 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — implementation, synthetic tests and docs complete; pending commit, push and PR.
+active — implementation, tests and docs complete; committed `6003dca`, merged latest master (loading screen, `e22c74b`), PR #30 opened; tracking required CI and auto-merge/release.
 
 ## Goal
 - **Objective:** Add an opt-in "Trust this device" checkbox to the OpenCode Stats login with a themed tooltip (hover on desktop, tap on mobile); ticking it issues a persistent auto-login credential valid for at most 72 hours, and "Log Out" invalidates it.
@@ -27,10 +27,12 @@ active — implementation, synthetic tests and docs complete; pending commit, pu
 - [x] Added synthetic tests (login issues credential; trust login yields a working fresh session; absolute 72h expiry; flag validation; logout/password-change/reset revocation; raw credential never stored) — Verified by: `python -m unittest discover -s tests -v` (66 tests, OK).
 - [x] Ran repository checks — Verified by: `compileall`, `node --check static/js/site.js`, `node tests/test_charts.js`, and `git diff --check` all clean.
 - [x] Updated `README.md` and `docs/architecture.md` — Verified by: diff review.
+- [x] Audited the staged diff (9 in-scope files, no secrets/data), committed `6003dca`, pushed, and opened PR #30 — Verified by: `gh pr create` output and clean pre-commit audit.
+- [x] Merged `origin/master` (`9f785c4`, PR #29 loading screen) and resolved the `site.js` login/restore-flow conflicts by combining `acceptSession`/`unlockDashboard` with master's `loadingStage`/`authenticated` handling — Verified by: re-run of 66 Python tests, compileall, `node --check`, chart and loading-screen JS tests, `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - `python -m unittest tests.test_app` fails (tests directory is not a package); use `python -m unittest discover -s tests -p test_app.py -k <name>` instead.
 
 ## Next
-1. Audit the staged diff for secrets and scope, commit on `feat/trusted-device-login`, push, and open the PR against `master`; track CI, auto-merge and release status.
-2. Close this checkpoint after the hosted outcome is verified.
+1. Track PR #30 required CI, automatic merge, and release status; fix branch-caused CI failures if any.
+2. Close this task checkpoint after the hosted outcome is verified.
