@@ -18,6 +18,16 @@
   <script defer src="/static/js/site.js?v={{ assets['js/site.js']|default(version, true) }}"></script>
 </head>
 <body>
+  <div id="loading-screen" class="loading-screen" role="status" aria-live="polite" aria-label="Loading OpenCode Stats">
+    <div class="loading-content">
+      <img class="loading-logo" src="/static/favicon.svg?v={{ assets['favicon.svg']|default(version, true) }}" alt="" width="88" height="88">
+      <div class="loading-name">OpenCode <span>/</span> Stats</div>
+      <div class="loading-tagline">YOUR WORK, IN FOCUS</div>
+      <div class="loading-track" role="progressbar" aria-label="Interface loading progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="12"><div id="loading-fill" class="loading-fill"></div></div>
+      <p id="loading-message" class="loading-message">Loading interface…</p>
+    </div>
+    <noscript>JavaScript is required to open this workspace.</noscript>
+  </div>
   <div class="ambient" aria-hidden="true"></div>
   <main id="auth" class="auth-shell">
     <section class="auth-story">
