@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -81,11 +82,17 @@ def remove_task(*, runner=subprocess.run, platform: str | None = None) -> None:
 def service_answers(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                     opener=None, timeout: float = PROBE_TIMEOUT) -> bool:
     """Return true only when OpenCode Stats answers its own local status endpoint."""
-    scheme = "https" if os.environ.get("OPENCODE_STATS_TLS_CERT") and os.environ.get("OPENCODE_STATS_TLS_KEY") else "http"
     try:
+        context = ssl.create_default_context()
+        configured_cert = os.environ.get("OPENCODE_STATS_TLS_CERT")
+        ca_file = (Path(configured_cert).parent if configured_cert else
+                   Path(__file__).resolve().parents[1] / ".tls") / "ca.crt"
+        if ca_file.is_file():
+            context.load_verify_locations(cafile=str(ca_file))
         opener = opener or urllib.request.build_opener(
-            urllib.request.ProxyHandler({}), _NoRedirect()).open
-        with opener(f"{scheme}://{host}:{port}/api/status", timeout=timeout) as response:
+            urllib.request.ProxyHandler({}), _NoRedirect(),
+            urllib.request.HTTPSHandler(context=context)).open
+        with opener(f"https://{host}:{port}/api/status", timeout=timeout) as response:
             import json
             payload = json.loads(response.read(16_384).decode("utf-8"))
             return isinstance(payload, dict) and isinstance(payload.get("setup"), bool) and isinstance(payload.get("version"), str)
