@@ -2,9 +2,9 @@
 
 OpenCode Stats is a local dashboard for an existing OpenCode V2 installation.
 It reads OpenCode's SQLite database without modifying it. The default setup
-runs only on this computer at `http://localhost:8787`. If TLS is configured,
-use HTTPS with a hostname or IP covered by the certificate instead; see the
-[private HTTPS instructions](README.md#private-https-on-your-network).
+runs only on this computer at `https://localhost:8787`. The server generates
+a private CA on first start; trust `.tls/ca.crt` on this computer before opening
+the page. See the [private HTTPS instructions](README.md#private-https-on-your-network).
 
 ## For an AI assistant reading this guide
 
@@ -41,8 +41,9 @@ the user.
    that environment's `python -m pip install -r requirements.txt`. There is no
    need for Node.js, Git, GitHub CLI or a separate database server to run the
    dashboard.
-4. Start `run.py` from the extracted directory and confirm that the local page
-   responds at `http://localhost:8787`. Have the user open that address on the
+4. Start `run.py` from the extracted directory. Have the user trust the generated
+   `.tls/ca.crt` on the local computer, then confirm the local page responds at
+   `https://localhost:8787`. Have the user open that address on the
    **same computer** and create their owner account themselves; do not ask
    them to paste credentials, recovery codes, database contents or keys into
    chat. Ask them to check the source path under **Configuration** if OpenCode
@@ -101,7 +102,7 @@ interpreter.
 
 ### 2. Finish in your browser
 
-On the computer running the app, visit **http://localhost:8787**. On first
+On the computer running the app, visit **https://localhost:8787**. On first
 launch, create your owner username and a unique password of at least 12
 characters. Initial owner setup is restricted to the local machine. Open
 **Configuration** and set the location of your OpenCode V2 `opencode.db` if
@@ -109,7 +110,7 @@ the default `~/.local/share/opencode/opencode.db` does not apply to your
 installation. OpenCode must have created a compatible database before the
 dashboard can display activity.
 
-Once the dashboard opens, bookmark `http://localhost:8787` in your favourite
+Once the dashboard opens, bookmark `https://localhost:8787` in your favourite
 browser so you can return to it easily whenever the app is running.
 
 Back up `data/stats.sqlite3` **together with** its matching `data/secret.key`
@@ -124,7 +125,7 @@ expose the plain HTTP service to an untrusted network.
 
 - **Start:** From the installed folder, run the final `run.py` command above
   for your operating system, using the existing `.venv`. Keep that terminal
-  running while using the dashboard; reopen `http://localhost:8787` locally.
+  running while using the dashboard; reopen `https://localhost:8787` locally.
 - **Stop:** Press Ctrl+C in the terminal running the app, or use
   **Configuration → Shutdown** while signed in. Closing the terminal also
   stops a foreground run. To restart later, run `run.py` again; the owner
@@ -138,7 +139,8 @@ expose the plain HTTP service to an untrusted network.
   `data/stats.sqlite3` and `data/secret.key` first. Do not replace an
   installation by unpacking a ZIP over `data/` or `.tls/`.
 - **Troubleshoot:** If the page is unreachable, check the running terminal
-  for errors and confirm you are on the same computer and using port 8787. If
+   for errors, trust the generated CA, and confirm you are on the same computer
+   and using HTTPS on port 8787. If
   the page loads but shows no stats, check the source database path under
   Configuration and whether OpenCode has created a compatible V2 database.
   Do not paste database contents, credentials or private keys into a support

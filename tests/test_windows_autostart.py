@@ -61,7 +61,7 @@ class WindowsAutostartTests(unittest.TestCase):
             def read(self, limit): return b'{"setup":true,"version":"1.0.0"}'
         opener = Mock(return_value=Response())
         self.assertTrue(autostart.service_answers(opener=opener))
-        opener.assert_called_once_with("http://127.0.0.1:8787/api/status", timeout=2)
+        opener.assert_called_once_with("https://127.0.0.1:8787/api/status", timeout=2)
         opener.side_effect = OSError("not listening")
         self.assertFalse(autostart.service_answers(opener=opener))
 

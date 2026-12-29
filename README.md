@@ -43,7 +43,9 @@ python -m venv .venv
 .\.venv\Scripts\python run.py
 ```
 
-Visit **http://localhost:8787** for the default HTTP setup. If you have configured TLS, use HTTPS with a hostname or IP covered by your certificate instead; see [Private HTTPS on your network](#private-https-on-your-network). Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
+On first start the server generates a private CA and certificate in `.tls/`. Install **only `.tls/ca.crt`** as a trusted CA on this computer, then visit **https://localhost:8787**. Trust is not installed automatically; browsers may warn or disable Web Crypto until the CA is trusted. See [Private HTTPS on your network](#private-https-on-your-network) for trust and security details. Create the owner username and a unique password of at least 12 characters in the browser. The default source database is `~/.local/share/opencode/opencode.db`; change it under **Configuration** if needed. Start the service again with `python run.py`; settings and owner account persist in `data/`.
+
+After updating from an HTTP version, open the new HTTPS URL manually after trusting the CA; existing HTTP bookmarks and tabs will not redirect. HTTPS is a different browser origin, so sign in again.
 
 To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 
@@ -70,7 +72,7 @@ To run tests: `.\.venv\Scripts\python -m unittest discover -s tests -v`.
 ## First launch
 
 1. Install Python and create the virtual environment using the commands above.
-2. Start `run.py`, then open `http://localhost:8787`.
+2. Start `run.py`, trust `.tls/ca.crt`, then open `https://localhost:8787`.
 3. Create the local owner account with a unique password of at least 12
    characters. Initial account setup is restricted to loopback.
 4. Check **Configuration** if your `opencode.db` is in a non-default location.
@@ -119,23 +121,23 @@ intended for this project’s standard checkout layout.
 
 ### Private HTTPS on your network
 
-For remote browsers use HTTPS, not the plain HTTP LAN mode. Install the updated requirements, then generate a private CA and server certificate once. Replace the IP if your server's address is different:
+Start the default server once first to create `.tls/`. Its certificate covers localhost and loopback addresses. For remote browsers, generate a separate certificate for the actual server IP in a new directory (the generator never overwrites existing files). Replace the IP if your server's address is different:
 
 ```powershell
 $python = ".\.venv\Scripts\python"
 & $python -m pip install -r requirements.txt
-& $python scripts/create_tls.py --ip 192.168.0.102
+& $python scripts/create_tls.py --ip 192.168.0.102 --dir .tls/lan
 $env:OPENCODE_STATS_HOST = "0.0.0.0"
-$env:OPENCODE_STATS_TLS_CERT = "$PWD\.tls\server.crt"
-$env:OPENCODE_STATS_TLS_KEY = "$PWD\.tls\server.key"
+$env:OPENCODE_STATS_TLS_CERT = "$PWD\.tls/lan\server.crt"
+$env:OPENCODE_STATS_TLS_KEY = "$PWD\.tls/lan\server.key"
 & $python run.py
 ```
 
-Transfer **only `.tls/ca.crt`** to each device through a trusted channel and install it as a trusted CA in the device's settings; verify the certificate fingerprint through a separate trusted channel first. Android versions and Firefox settings differ: Firefox may need its own certificate trust configuration. Browser warning bypass alone may not enable Web Crypto. Then visit **https://192.168.0.102:8787**. The IP in the URL must match the certificate; reserve the address on your router. Initial owner setup remains local-only: use `https://127.0.0.1:8787` on the host after trusting the same CA there, or complete setup on loopback HTTP before starting HTTPS.
+Transfer **only `.tls/lan/ca.crt`** to each device through a trusted channel and install it as a trusted CA in the device's settings; verify the certificate fingerprint through a separate trusted channel first. Android versions and Firefox settings differ: Firefox may need its own certificate trust configuration. Browser warning bypass alone may not enable Web Crypto. Then visit **https://192.168.0.102:8787**. The IP in the URL must match the certificate; reserve the address on your router. Initial owner setup remains local-only: use `https://127.0.0.1:8787` on the host after trusting the same CA there.
 
-The `.tls` directory holds **private keys**, including the CA key. Never share, serve, or commit them. On Windows the generator removes inherited permissions and grants access to the generating account and SYSTEM; existing explicit permissions, administrators, owner rights and a compromised host may also allow access. Verify permissions and back them up securely. Trusting this CA allows it to issue certificates for other sites too; remove its trust on each device if compromised. The server certificate expires after 825 days; this generator does not yet renew it while preserving the CA, so regeneration requires devices to trust a new CA. It refuses to overwrite an existing directory.
+The certificate directories hold **private keys**, including the CA key. Never share, serve, or commit them. On Windows the generator removes inherited permissions and grants access to the generating account and SYSTEM; existing explicit permissions, administrators, owner rights and a compromised host may also allow access. Verify permissions and back them up securely. Trusting this CA allows it to issue certificates for other sites too; remove its trust on each device if compromised. The server certificate expires after 825 days; this generator does not yet renew it while preserving the CA, so regeneration requires devices to trust a new CA. It refuses to overwrite an existing directory.
 
-The app still defaults to loopback HTTP. Legacy non-loopback HTTP requires `OPENCODE_STATS_EXPOSE_LAN=1` but is unsafe and remote browsers may not offer Web Crypto on it. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely; losing the key makes app settings unreadable. A stolen password verifier can impersonate the owner. See [security limitations](docs/architecture.md#security-boundary).
+The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy OpenCode's source database. Back up both `data/stats.sqlite3` and `data/secret.key` securely; losing the key makes app settings unreadable. A stolen password verifier can impersonate the owner. See [security limitations](docs/architecture.md#security-boundary).
 
 ## Explore
 
