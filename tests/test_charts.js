@@ -204,4 +204,26 @@ assert.equal(facts.sessions, 8);
 assert.equal(facts.activeDays, 3);
 assert.equal(facts.days, 3);
 assert.equal(JSON.stringify(facts.busiest), JSON.stringify({date:"2026-12-20", count:5}));
-console.log("Chart logic tests passed");
+// Configuration uses the same keyboard-ready tab contract as LLM servers.
+const configTabs = ["data","connectivity","appearance","maintenance"].map(name=>({
+  dataset:{configTab:name}, attributes:{},
+  setAttribute(key,value){this.attributes[key]=value;}
+}));
+const configPanels = Object.fromEntries(configTabs.map(tab=>[
+  "#config-panel-"+tab.dataset.configTab,
+  {classList:{hidden:true,toggle(_,hidden){this.hidden=hidden;}}}
+]));
+context.document.querySelectorAll = () => configTabs;
+context.document.querySelector = selector => configPanels[selector];
+context.sessionStorage = {setItem(key,value){this[key]=value;}};
+run('configTab("connectivity")');
+assert.equal(configTabs[1].attributes["aria-selected"],"true");
+assert.equal(configTabs[1].tabIndex,0);
+assert.equal(configTabs[0].tabIndex,-1);
+assert.equal(configPanels["#config-panel-connectivity"].classList.hidden,false);
+assert.equal(configPanels["#config-panel-data"].classList.hidden,true);
+assert.equal(context.sessionStorage["stats.config-tab"],"connectivity");
+run('configTab("unknown",false)');
+assert.equal(configTabs[0].attributes["aria-selected"],"true");
+assert.equal(context.sessionStorage["stats.config-tab"],"connectivity");
+console.log("Chart and configuration logic tests passed");

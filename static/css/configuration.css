@@ -1,0 +1,15 @@
+/* Configuration reuses the LLM dashboard tabs and section intros. Give each
+   group room to grow without the former three-column settings grid. */
+#view-config .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#view-config .settings-grid .panel{padding:clamp(20px,2vw,28px);min-width:0}
+#config-panel-connectivity .settings-grid,
+#config-panel-appearance .settings-grid{grid-template-columns:minmax(0,900px)}
+#view-config .llm-tab-panel{min-height:240px}
+#view-config .settings-actions{flex-wrap:wrap;margin-top:20px}
+.settings-save-note{color:var(--muted);font-size:11px;line-height:1.5;margin-right:auto;max-width:350px}
+@media(max-width:760px){
+  #view-config .settings-grid{grid-template-columns:minmax(0,1fr)}
+  #view-config .settings-actions{justify-content:flex-start}
+  #view-config .server-field{grid-template-columns:minmax(0,1fr);gap:8px}
+  #view-config .server-field .remove-server{min-height:36px}
+}

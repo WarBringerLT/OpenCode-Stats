@@ -671,7 +671,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         # always fetches the new build, so a reload never serves stale CSS/JS.
         static_root = Path(__file__).resolve().parent / "static"
         versions = {}
-        for rel in ("css/site.css", "css/ca-onboarding.css", "css/update-settings.css", "css/monitor.css",
+        for rel in ("css/site.css", "css/ca-onboarding.css", "css/configuration.css",
+                    "css/update-settings.css", "css/monitor.css",
                     "css/llm-console.css", "js/site.js", "js/snow.js",
                     "js/llm-console.js", "favicon.svg"):
             try:

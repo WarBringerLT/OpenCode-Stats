@@ -725,6 +725,52 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="loading-screen"', body)
         self.assertIn('id="loading-message"', body)
         self.assertIn('class="loading-logo" src="/static/favicon.svg?v=', body)
+        css_hash = hashlib.sha256((Path(__file__).resolve().parents[1] /
+                                   "static/css/configuration.css").read_bytes()).hexdigest()[:12]
+        self.assertIn("/static/css/configuration.css?v=" + css_hash, body)
+
+    def test_configuration_sections_keep_existing_controls(self):
+        from html.parser import HTMLParser
+
+        class Sections(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.panels = {}
+                self.current = None
+                self.ids = []
+
+            def handle_starttag(self, tag, attrs):
+                attributes = dict(attrs)
+                identifier = attributes.get("id")
+                if identifier:
+                    self.ids.append(identifier)
+                if tag == "section" and identifier and identifier.startswith("config-panel-"):
+                    self.current = identifier
+                    self.panels[identifier] = []
+                if self.current and identifier:
+                    self.panels[self.current].append(identifier)
+
+            def handle_endtag(self, tag):
+                if tag == "section" and self.current:
+                    self.current = None
+
+        page = self.client.get("/").get_data(as_text=True)
+        parsed = Sections()
+        parsed.feed(page)
+        self.assertEqual(len(parsed.ids), len(set(parsed.ids)))
+        self.assertEqual(set(parsed.panels), {
+            "config-panel-data", "config-panel-connectivity",
+            "config-panel-appearance", "config-panel-maintenance"})
+        for panel, controls in {
+            "data": ("db-path", "refresh-interval"),
+            "connectivity": ("server-fields", "add-server", "config-ca-open"),
+            "appearance": ("theme-choice", "accent-picker", "snow-effects-enabled"),
+            "maintenance": ("autostart-enabled", "update-check-options",
+                            "service-restart", "service-shutdown"),
+        }.items():
+            for control in controls:
+                self.assertIn(control, parsed.panels["config-panel-" + panel])
+        self.assertIn('data-config-target="connectivity"', page)
 
     def test_mobile_install_metadata_and_icons(self):
         page = self.client.get("/")

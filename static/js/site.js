@@ -1785,6 +1785,17 @@ function llmTab(name, remember=true) {
   if(name==="managed") loadManagedServers();
   if(name==="monitoring") loadServers();
 }
+function configTab(name, remember=true) {
+   const valid=["data","connectivity","appearance","maintenance"];
+   if(!valid.includes(name)) name="data";
+   document.querySelectorAll("[data-config-tab]").forEach(button=>{
+     const active=button.dataset.configTab===name;
+     button.setAttribute("aria-selected",String(active));
+     button.tabIndex=active?0:-1;
+   });
+   valid.forEach(tab=>$("#config-panel-"+tab).classList.toggle("hidden",tab!==name));
+   if(remember) sessionStorage.setItem("stats.config-tab",name);
+}
 function serverSpinner(label="Loading endpoints…") {
   const wrap=make("div","server-loading");
   wrap.setAttribute("role","status");
@@ -2678,6 +2689,7 @@ function view(name) {
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
+  if(name==="config") configTab(sessionStorage.getItem("stats.config-tab")||"data",false);
   if(name==="servers"){
     const tab=sessionStorage.getItem("stats.llm-tab")||"settings";
     llmTab(tab,false);
@@ -2746,6 +2758,7 @@ function initCaOnboarding(){
   for(const tab of tabs) tab.addEventListener("click",()=>select(tab.dataset.caOs));
   select(suggestedCaOs(navigator.userAgent,navigator.platform,navigator.maxTouchPoints));
   $("#ca-open").addEventListener("click",()=>dialog.showModal());
+  $("#config-ca-open").addEventListener("click",()=>dialog.showModal());
   $("#ca-close").addEventListener("click",()=>dialog.close());
 }
 document.addEventListener("DOMContentLoaded",async()=>{
@@ -2780,7 +2793,10 @@ document.addEventListener("DOMContentLoaded",async()=>{
     const input=$("#password");
     input.type=input.type==="password"?"text":"password";
   });
-  document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>view(button.dataset.view)));
+  document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>{
+    view(button.dataset.view);
+    if(button.dataset.configTarget) configTab(button.dataset.configTarget);
+  }));
   $("#mobile-menu").addEventListener("click",toggleSidebar);
   $("#sidebar-backdrop").addEventListener("click",closeSidebar);
   document.querySelectorAll("[data-series]").forEach(button=>button.addEventListener("click",()=>{
@@ -2978,6 +2994,19 @@ document.addEventListener("DOMContentLoaded",async()=>{
       llmTab(tabs[next].dataset.llmTab);
     });
   });
+  document.querySelectorAll("[data-config-tab]").forEach(button=>{
+    button.addEventListener("click",()=>configTab(button.dataset.configTab));
+    button.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs=[...document.querySelectorAll("[data-config-tab]")];
+      const index=tabs.indexOf(button);
+      const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:
+        (index+(event.key==="ArrowRight"?1:tabs.length-1))%tabs.length;
+      tabs[next].focus();
+      configTab(tabs[next].dataset.configTab);
+    });
+  });
   document.querySelectorAll("[data-update-frequency]").forEach(button=>{
     button.addEventListener("click",()=>{
       setUpdateFrequency(button.dataset.updateFrequency);
@@ -3026,6 +3055,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
     $("#ca-open").classList.toggle("hidden",!status.ca_available);
+    $("#config-ca-open").classList.toggle("hidden",!status.ca_available);
+    $("#config-ca-unavailable").classList.toggle("hidden",Boolean(status.ca_available));
     text($("#ca-fingerprint"),status.ca_fingerprint?
       status.ca_fingerprint.match(/.{2}/g).join(":").toUpperCase():"Unavailable");
     $("#trust-option").classList.toggle("hidden",setupMode || recoveryMode);
