@@ -95,6 +95,24 @@ class LlamaSupervisorTests(unittest.TestCase):
         with self.assertRaises((URLError, ssl.SSLError, ConnectionResetError)):
             opener.open(request, timeout=2)
 
+    def test_client_restarts_supervisor_after_intentional_shutdown(self):
+        client = SupervisorClient(self.data_dir, self.secret, port=self.port)
+        original = client._request_once
+        calls = []
+
+        def request(message):
+            calls.append(message["op"])
+            if len(calls) == 1:
+                raise RuntimeError("supervisor is shutting down")
+            return {"ok": True, "server": {"pid": 4242}}
+
+        with patch.object(client, "_request_once", side_effect=request), \
+             patch.object(client, "_ensure_started") as ensure_started:
+            result = client.snapshot({"id": "test"})
+        self.assertEqual(result["pid"], 4242)
+        ensure_started.assert_called_once_with()
+        self.assertEqual(calls, ["snapshot", "snapshot"])
+
     def test_desired_state_updates_serialize_with_watchdog_reconciliation(self):
         enabled = validate_server({
             "id": "guarded", "name": "Guarded", "executable": "llama-server",

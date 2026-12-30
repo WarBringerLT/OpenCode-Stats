@@ -1282,6 +1282,20 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return fail(
                 f"{message} All managed server definitions remain disabled and will not "
                 "auto-restart.", 503)
+        # The independent supervisor may have loaded older scheduler code and
+        # deliberately survives dashboard restarts. All matching child images
+        # are now gone, so it is safe to retire that process owner; the next
+        # explicit server action lazily starts the current supervisor version.
+        shutdown_supervisor = getattr(llama_controller, "shutdown", None)
+        if callable(shutdown_supervisor):
+            try:
+                shutdown_supervisor()
+            except Exception:
+                app.logger.exception("Could not retire the LLM process supervisor after kill-all")
+                return fail(
+                    f"{message} Managed definitions remain disabled and the processes were "
+                    "stopped, but the old supervisor could not be retired. Restart the "
+                    "dashboard service before enabling a server.", 503)
         return jsonify({
             "message": message,
             "managed_servers_disabled": len(servers),

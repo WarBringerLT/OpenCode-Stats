@@ -36,6 +36,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 RPC_MAX_BODY = 1_048_576
 RPC_TIMEOUT = 3
+SUPERVISOR_START_TIMEOUT = 8
 SUPERVISOR_DOMAIN = b"opencode-stats-llama-supervisor-v1:"
 TLS_DOMAIN = b"opencode-stats-llama-supervisor-tls-v1:"
 P256_ORDER = int("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
@@ -263,7 +264,16 @@ class SupervisorClient:
             ) from last_error
 
     def _call(self, operation: str, **payload) -> dict:
-        return self._request_once({"op": operation, **payload})
+        message = {"op": operation, **payload}
+        try:
+            return self._request_once(message)
+        except RuntimeError:
+            if not self.launch:
+                raise
+            # The process owner can intentionally exit after a confirmed
+            # kill-all. Lazily start a fresh supervisor on the next operation.
+            self._ensure_started()
+            return self._request_once(message)
 
     def snapshot(self, server: dict, log_limit: int = 200) -> dict:
         return self._call("snapshot", server=server, log_limit=log_limit)["server"]
@@ -290,6 +300,14 @@ class SupervisorClient:
     def shutdown(self) -> None:
         """Explicit local maintenance/test operation; never called by web shutdown."""
         self._call("shutdown")
+        deadline = time.monotonic() + SUPERVISOR_START_TIMEOUT
+        while time.monotonic() < deadline:
+            try:
+                self._request_once({"op": "ping"})
+            except RuntimeError:
+                return
+            time.sleep(0.05)
+        raise RuntimeError("LLM process supervisor did not stop after shutdown was requested.")
 
 
 class SupervisorService:
