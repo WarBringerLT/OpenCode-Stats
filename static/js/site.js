@@ -1503,6 +1503,7 @@ function renderConfig(settings) {
   $("#llm-max-active").value=manager.max_active||1;
   $("#llm-manager-mode").value=manager.mode||"native";
   $("#llm-manager-idle-seconds").value=manager.idle_seconds||60;
+  updateLlmManagerHelp();
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -1525,18 +1526,27 @@ async function saveLlmManager() {
   const status=$("#llm-manager-status");
   const max=Number($("#llm-max-active").value);
   const idle=Number($("#llm-manager-idle-seconds").value);
-  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose 1–32 ready models.");return;}
+  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose a concurrent-model target from 1–32.");return;}
   if(!Number.isInteger(idle)||idle<5||idle>3600){text(status,"Sleep delay must be 5–3600 seconds.");return;}
   const button=$("#save-llm-manager");button.disabled=true;text(status,"Saving…");
   try{
     const result=await api("/api/llm-manager",{method:"PUT",body:JSON.stringify({
       max_active:max,mode:$("#llm-manager-mode").value,idle_seconds:idle
     })});
-    text(status,"Saved. The ready-model limit applies now; native sleep changes take effect when a server next starts.");
+    text(status,$("#llm-manager-mode").value==="native"
+      ?"Saved. Native sleep starts all enabled servers; idle delay applies when each server next starts. The processing target is observational for direct server endpoints."
+      :"Saved. The ready-model cap applies now; idle native-sleep settings apply when servers next start.");
     if(config) config.llm_manager=result.manager;
     await loadManagedServers();
   }catch(error){text(status,error.message);}
   finally{button.disabled=false;}
+}
+function updateLlmManagerHelp(){
+  const native=$("#llm-manager-mode").value==="native";
+  text($("#llm-max-active-label"),native?"CONCURRENT PROCESSING TARGET":"READY MODELS");
+  text($("#llm-max-active-help"),native
+    ?"Native sleep starts every enabled server; this target observes active models but cannot serialize requests sent directly to server ports."
+    :"Maximum simultaneously ready managed model processes; idle processes can be stopped before another starts.");
 }
 function healthState(sample) {
   return !sample ? "unknown" : sample.healthy ? "good" : sample.status === null ? "bad" : "warn";
@@ -1823,6 +1833,8 @@ const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
 const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LLM_STATUS={
   running:{label:"Running",cls:"running"},
+  processing:{label:"Processing",cls:"processing"},
+  standby:{label:"Standby",cls:"standby"},
   starting:{label:"Starting",cls:"starting"},
   stopped:{label:"Stopped",cls:"stopped"},
   suspended:{label:"Waiting for slot",cls:"suspended"},
@@ -1837,14 +1849,72 @@ let availableModels=[];
 let selectedModelPath="";
 let llamaOptionCatalog=[];
 let llamaOptionExecutable="";
+let llmManagerSettings={max_active:1,mode:"native",idle_seconds:60};
 
 function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
   if(value>=1024) return (value/1024)+"K";
   return String(value);
 }
-function managedStatus(status){
-  return LLM_STATUS[status]||{label:status||"unknown",cls:"stopped"};
+function managedStatus(server){
+  const rawStatus=typeof server==="string"?server:server?.status;
+  if(rawStatus==="disabled"||server?.enabled===false) return LLM_STATUS.disabled;
+  const metrics=server?.metrics||{};
+  if(Number(metrics.active_requests)>0) return LLM_STATUS.processing;
+  if(metrics.sleeping===true) return LLM_STATUS.standby;
+  return LLM_STATUS[rawStatus]||{label:rawStatus||"unknown",cls:"stopped"};
+}
+function managedActivityNote(server){
+  const metrics=server?.metrics||{};
+  const active=Number(metrics.active_requests);
+  if(Number.isFinite(active)&&active>0){
+    return `Processing · ${active} active request slot${active===1?"":"s"}.`;
+  }
+  if(metrics.sleeping===true){
+    return "Standby · model memory released; the next request wakes this server.";
+  }
+  if(metrics.slots_available===true&&active===0){
+    return "Idle · request slots are clear; native sleep will release model memory after the configured delay.";
+  }
+  if(server?.status==="running"){
+    return "Request activity is not yet verified by this server build.";
+  }
+  return "";
+}
+function updateManagedSummary(){
+  const processing=managedServers.filter(server=>Number(server.metrics?.active_requests)>0).length;
+  const unverified=managedServers.filter(server=>
+    server.status==="running"&&server.metrics?.sleeping!==true&&server.metrics?.slots_available!==true
+  ).length;
+  const target=Math.max(1,Number(llmManagerSettings.max_active)||1);
+  const mode=llmManagerSettings.mode||"native";
+  let summary=mode==="native"
+    ?`${processing} processing · ${managedServers.length} configured · target ${target}`
+    :`${managedServers.filter(server=>server.status==="running").length} ready · ${managedServers.length} configured · cap ${target}`;
+  if(mode==="native"&&processing>target) summary+=` · target exceeded`;
+  if(mode==="native"&&unverified) summary+=` · ${unverified} unverified`;
+  text($("#llm-managed-summary"),summary);
+}
+function updateManagedCardActivity(card,server){
+  const badge=card.querySelector(".llm-status");
+  if(badge){
+    const display=managedStatus(server);
+    badge.className="llm-status "+display.cls;
+    badge.title=server.status||"unknown";
+    badge.replaceChildren(make("i",""),document.createTextNode(display.label));
+  }
+  let note=card.querySelector(".llm-state-note");
+  const message=managedActivityNote(server);
+  if(!message){
+    note?.remove();
+    return;
+  }
+  if(!note){
+    note=make("small","llm-metrics-note llm-state-note");
+    const before=card.querySelector(".llm-logs")||card.querySelector(".llm-actions");
+    card.insertBefore(note,before||null);
+  }
+  text(note,message);
 }
 async function loadManagedServers(){
   const mount=$("#managed-servers");
@@ -1852,6 +1922,7 @@ async function loadManagedServers(){
   try{
     const result=await api("/api/llm-servers");
     managedServers=Array.isArray(result?.servers)?result.servers:[];
+    if(result?.manager) llmManagerSettings=result.manager;
     suggestedLlmExecutable=result?.suggested_executable||"";
     suggestedModelDirectory=result?.model_directory||"";
     if($("#llm-server-dialog").open&&!$("#llm-model-directory").value){
@@ -1866,9 +1937,8 @@ async function loadManagedServers(){
 function renderManagedServers(){
   const mount=$("#managed-servers");
   mount.replaceChildren();
-  const running=managedServers.filter(server=>server.status==="running").length;
   text($("#llm-tab-count"),String(managedServers.length));
-  text($("#llm-managed-summary"),`${running} running · ${managedServers.length} configured`);
+  updateManagedSummary();
   if(!managedServers.length){
     mount.append(make("p","llm-note","No managed servers yet. Create a server to configure its model and launch settings, or import a JSON array of definitions."));
     return;
@@ -1878,7 +1948,7 @@ function renderManagedServers(){
 function renderManagedCard(server){
   const card=make("article","llm-card");
   card.dataset.serverId=server.id;
-  const status=managedStatus(server.status);
+  const status=managedStatus(server);
   const top=make("div","llm-card-top");
   top.append(make("strong","llm-card-name",server.name||"Unnamed server"));
   const badge=make("span","llm-status "+status.cls);
@@ -1912,7 +1982,8 @@ function renderManagedCard(server){
   }else if(server.status==="running"){
     card.append(make("small","llm-metrics-note","Enable speed stats when editing to show prompt and generation rates."));
   }
-  if(server.metrics?.sleeping===true) card.append(make("small","llm-metrics-note","Sleeping · model memory released until its next request."));
+  const activityNote=managedActivityNote(server);
+  if(activityNote) card.append(make("small","llm-metrics-note llm-state-note",activityNote));
   if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
   if(server.error) card.append(make("p","llm-error",server.error));
   const logs=Array.isArray(server.logs)?server.logs:[];
@@ -1949,9 +2020,15 @@ async function loadLlmMetrics(){
   try{
     const result=await api("/api/llm-servers/metrics");
     (result.servers||[]).forEach(server=>{
+      const managed=managedServers.find(item=>item.id===server.id);
+      if(managed){
+        managed.status=server.status;
+        managed.metrics=server.metrics;
+      }
       const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
       const values=server.metrics?.values||{};
       if(!card) return;
+      updateManagedCardActivity(card,server);
       const prompt=card.querySelector('[data-metric="pp"]');
       const generation=card.querySelector('[data-metric="tg"]');
       if(prompt) text(prompt,`Prompt processing ${Number.isFinite(Number(values.pp_tps))?Number(values.pp_tps).toFixed(1):"—"} tok/s`);
@@ -1959,6 +2036,7 @@ async function loadLlmMetrics(){
       const speed=card.querySelector(".llm-speed");
       if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
     });
+    updateManagedSummary();
   }catch(_){/* A temporarily stopped server has no live metrics. */}
 }
 async function managedAction(server,action,button){
@@ -2877,6 +2955,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
   $("#save-llm-manager").addEventListener("click",saveLlmManager);
+  $("#llm-manager-mode").addEventListener("change",updateLlmManagerHelp);
   $("#logout").addEventListener("click",signOut);
   // Continue a stored per-tab session so a reload — or a server update or
   // restart — never forces a sign-in. Anything the server rejects (expired,

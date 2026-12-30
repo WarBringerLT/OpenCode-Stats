@@ -106,12 +106,18 @@
 .llm-status i{width:6px;height:6px;border-radius:50%;background:var(--faint)}
 .llm-status.running{color:#4db87e;border-color:rgba(118,217,155,.45)}
 .llm-status.running i{background:#76d99b;box-shadow:0 0 8px rgba(118,217,155,.55)}
+.llm-status.processing{color:#b9ff45;border-color:rgba(185,255,69,.48);background:rgba(185,255,69,.08)}
+.llm-status.processing i{background:#b9ff45;box-shadow:0 0 8px rgba(185,255,69,.55)}
+.llm-status.standby{color:#8e9eae;border-color:rgba(142,158,174,.32);background:rgba(142,158,174,.06)}
+.llm-status.standby i{background:#8e9eae}
 .llm-status.starting{color:var(--accent);border-color:rgba(var(--accent-rgb),.5)}
 .llm-status.starting i{background:var(--accent);animation:llm-pulse 1s ease-in-out infinite}
 .llm-status.failed{color:#f06b70;border-color:rgba(240,107,112,.45)}
 .llm-status.failed i{background:#f06b70}
 .llm-status.disabled{color:var(--faint)}
 [data-theme=light] .llm-status.running{color:#1e7a48}
+[data-theme=light] .llm-status.processing{color:#477d00}
+[data-theme=light] .llm-status.standby{color:#526272}
 [data-theme=light] .llm-status.failed{color:#c93a44}
 @keyframes llm-pulse{0%,100%{opacity:1}50%{opacity:.35}}
 

@@ -109,19 +109,21 @@ flags. High-impact tool/network options are marked for review. This inspection
 executes the selected binary as the local owner, so only select an executable
 you trust. The CLI help text is a human-facing format and can change between
 builds; discovery errors leave custom argument entry available.
-The global manager allows 1–32 ready managed processes. Dashboard switching
-prioritizes the most recently requested definition and only stops an older
-process after `/slots` reports no active requests; enabled metrics are a
-fallback for older builds. If neither source can prove idleness, the new model
-waits for a slot or the owner can stop one manually. Native sleep mode passes
-`--sleep-idle-seconds`, allowing supported llama.cpp builds to release
-model/context memory after inactivity and wake on a new inference request.
-The controller reads `is_sleeping` from `/props`; sleeping children remain
-available to wake on demand but do not consume a ready-model slot. The process
-limit applies to managed children; unrelated processes are outside the
-controller. Changing the global idle delay affects newly started children and
-does not silently restart a running model; use **Restart** to apply the new
-sleep configuration to a running child.
+The global manager allows a 1–32 concurrent-model target. In **Native sleep**
+mode every enabled, desired server process is launched with the configured
+`--sleep-idle-seconds`; llama.cpp initially loads the model, then releases model
+and context memory after that server's idle delay and wakes on a new inference
+request. This mode never pauses or restarts an in-flight server to meet the
+target. `/slots` is used to show how many managed models are processing and
+whether the observed target is exceeded. Because clients call each server's
+direct endpoint, this target is observational, not a global request lock:
+separate requests can wake multiple servers before the supervisor observes
+them. **Dashboard switch** retains the ready-process cap and only stops an
+older process after `/slots` reports no active requests; enabled metrics are a
+fallback for older builds. The controller reads `is_sleeping` from `/props`;
+sleeping children remain available to wake on demand. Changing the global idle
+delay affects newly started children and does not silently restart a running
+model; use **Restart** to apply the new sleep configuration to a running child.
 The controller polls the managed child's fixed loopback `/props` endpoint and
 when awake, `/slots`; `/metrics` is polled only when **Collect speed stats** is
 enabled. Requests use no proxies or redirects and have short timeouts. The supported metrics are
