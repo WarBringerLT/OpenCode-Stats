@@ -11,6 +11,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+
 from llama_server_supervisor import SupervisorClient
 from scripts.apply_update import process_running
 from scripts.create_tls import create_tls
@@ -38,6 +41,23 @@ def stop_test_supervisor(data_dir):
 
 
 class TLSIntegrationTests(unittest.TestCase):
+    def test_fresh_installations_have_distinct_ca_and_server_credentials(self):
+        with tempfile.TemporaryDirectory() as temp:
+            first = Path(temp) / "first" / ".tls"
+            second = Path(temp) / "second" / ".tls"
+            create_tls(first, "192.168.196.81")
+            create_tls(second, "192.168.196.81")
+            for name in ("ca.crt", "server.crt", "ca.key", "server.key"):
+                self.assertNotEqual((first / name).read_bytes(), (second / name).read_bytes())
+            first_ca = x509.load_pem_x509_certificate((first / "ca.crt").read_bytes())
+            second_ca = x509.load_pem_x509_certificate((second / "ca.crt").read_bytes())
+            self.assertNotEqual(first_ca.subject, second_ca.subject)
+            self.assertNotEqual(first_ca.serial_number, second_ca.serial_number)
+            self.assertNotEqual(first_ca.fingerprint(hashes.SHA256()),
+                                second_ca.fingerprint(hashes.SHA256()))
+            self.assertNotEqual((first / "ca.key").read_bytes(),
+                                (first / "server.key").read_bytes())
+
     def test_generated_credentials_are_reused_and_partial_files_fail_closed(self):
         with tempfile.TemporaryDirectory() as temp:
             tls = Path(temp) / "tls"

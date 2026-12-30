@@ -5,6 +5,7 @@ import datetime
 import ipaddress
 import os
 from pathlib import Path
+import secrets
 import subprocess
 
 from cryptography import x509
@@ -29,7 +30,10 @@ def create_tls(directory, address):
     now = datetime.datetime.now(datetime.timezone.utc)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     leaf_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OpenCode Stats local CA")])
+    # The label helps distinguish independently generated installations when
+    # the owner reviews trusted roots on a device. Keys and serials are random too.
+    ca_name = x509.Name([x509.NameAttribute(
+        NameOID.COMMON_NAME, f"OpenCode Stats local CA ({secrets.token_hex(8)})")])
     leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, str(ip))])
     ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
