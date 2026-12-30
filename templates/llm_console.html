@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en" data-theme="amoled" data-accent="neon-lime">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0d0e11">
+  <title>OpenCode-Stats - Console</title>
+  <link rel="icon" href="/static/favicon.svg?v={{ assets['favicon.svg']|default(version, true) }}" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/site.css?v={{ assets['css/site.css']|default(version, true) }}">
+  <link rel="stylesheet" href="/static/css/llm-console.css?v={{ assets['css/llm-console.css']|default(version, true) }}">
+  <script defer src="/static/js/llm-console.js?v={{ assets['js/llm-console.js']|default(version, true) }}"></script>
+</head>
+<body class="console-body">
+  <header class="console-header">
+    <a class="console-brand" href="/" target="_blank" rel="noopener noreferrer">
+      <img src="/static/favicon.svg" alt="" width="25" height="25">
+      <span>OPENCODE <b>/</b> STATS <small>MANAGED CONSOLE</small></span>
+    </a>
+    <div class="console-heading">
+      <div>
+        <p class="console-eyebrow">READ-ONLY PROCESS OUTPUT</p>
+        <h1 id="console-title">Connecting to server…</h1>
+      </div>
+      <span id="console-status" class="console-status" data-state="loading">CONNECTING</span>
+    </div>
+    <div class="console-toolbar" aria-label="Console display options">
+      <label class="console-wrap-control"><input id="console-wrap" type="checkbox"> Wrap lines</label>
+      <div class="console-font-control" role="group" aria-label="Console font size">
+        <button id="console-font-down" type="button" aria-label="Decrease font size">A−</button>
+        <span id="console-font-label" aria-live="polite">100%</span>
+        <button id="console-font-up" type="button" aria-label="Increase font size">A+</button>
+      </div>
+      <button id="console-close" class="console-close" type="button">Close window</button>
+    </div>
+  </header>
+  <main class="console-main">
+    <div class="console-stream-head">
+      <span id="console-summary">Waiting for the first log update…</span>
+      <span class="console-live"><i></i> AUTO-REFRESH · 2 SEC</span>
+    </div>
+    <div id="console-notice" class="console-notice" role="status"></div>
+    <section id="console-lines" class="console-lines console-font-2" tabindex="0"
+             aria-label="Read-only llama-server console output" aria-live="off"></section>
+    <footer class="console-footer">
+      <span>Read-only · newest 1,000 lines retained by the supervisor</span>
+      <time id="console-updated">Not updated yet</time>
+    </footer>
+  </main>
+</body>
+</html>

@@ -310,6 +310,32 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(session.get("/api/llm-servers")[1]["servers"], [])
         self.assertEqual(self.client.get("/api/llm-servers").status_code, 401)
 
+    def test_llama_console_logs_are_authenticated_and_limited_to_recent_lines(self):
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "request_start"):
+            status, created = session.post("/api/llm-servers", {
+                "name": "Console test", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/model-gguf", "host": "127.0.0.1",
+                "model_source": "huggingface", "download_model": True,
+                "args": {"port": 9001}, "enabled": True, "desired_running": True,
+            })
+        self.assertEqual(status, 201)
+        server_id = created["server"]["id"]
+        expected = {"status": "running", "logs": [f"line {index}" for index in range(1000)],
+                    "error": ""}
+        with patch.object(controller, "snapshot", return_value=expected) as snapshot:
+            status, result = session.get(f"/api/llm-servers/{server_id}/logs?lines=1000")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["name"], "Console test")
+        self.assertEqual(result["logs"], expected["logs"])
+        self.assertEqual(snapshot.call_args.kwargs["log_limit"], 1000)
+        self.assertEqual(self.client.get(f"/api/llm-servers/{server_id}/logs").status_code, 401)
+        self.assertEqual(session.get("/api/llm-servers/missing/logs")[0], 404)
+        page = self.client.get(f"/llm-console?server={server_id}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"OpenCode-Stats - Console", page.data)
+
     def test_llm_manager_settings_are_validated_encrypted_and_returned(self):
         session = self.setup()[0]
         config = session.get("/api/config")[1]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+import json
 import math
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import threading
 import time
+import zlib
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
@@ -31,7 +33,8 @@ SHORT_OPTIONS = {"n-gpu-layers": "-ngl", "ctx-size": "-c", "parallel": "-np",
                  "override-tensor": "-ot"}
 ARG_NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
-MAX_LOG_LINES = 200
+MAX_LOG_LINES = 1000
+DEFAULT_LOG_VIEW_LINES = 200
 RESTART_BACKOFF = 30
 METRICS_TIMEOUT = 0.5
 ERROR_HINTS = (
@@ -43,6 +46,73 @@ HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(?:
 HELP_OPTION = re.compile(r"(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*|(?<![\w-])-[A-Za-z][A-Za-z0-9-]*")
 _OPTION_CACHE_LOCK = threading.Lock()
 _OPTION_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+class CompressedLogBuffer:
+    """Bounded chronological log history with repeated text compressed in chunks."""
+
+    def __init__(self, max_lines: int = MAX_LOG_LINES, chunk_lines: int = 64):
+        self.max_lines = max(1, int(max_lines))
+        self.chunk_lines = max(1, int(chunk_lines))
+        self._blocks: deque[tuple[int, bytes]] = deque()
+        self._tail: list[str] = []
+        self._size = 0
+        self._lock = threading.RLock()
+
+    def append(self, line: str) -> None:
+        with self._lock:
+            self._tail.append(str(line))
+            self._size += 1
+            if len(self._tail) >= self.chunk_lines:
+                self._seal()
+            self._trim()
+
+    def _encode(self, lines: list[str]) -> bytes:
+        payload = json.dumps(lines, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return zlib.compress(payload, level=6)
+
+    def _decode(self, block: tuple[int, bytes]) -> list[str]:
+        return json.loads(zlib.decompress(block[1]).decode("utf-8"))
+
+    def _seal(self) -> None:
+        if self._tail:
+            lines = self._tail
+            self._blocks.append((len(lines), self._encode(lines)))
+            self._tail = []
+
+    def _trim(self) -> None:
+        overflow = self._size - self.max_lines
+        while overflow > 0 and self._blocks:
+            count, data = self._blocks[0]
+            remove = min(overflow, count)
+            if remove == count:
+                self._blocks.popleft()
+            else:
+                lines = self._decode((count, data))[remove:]
+                self._blocks[0] = (len(lines), self._encode(lines))
+            self._size -= remove
+            overflow -= remove
+        if overflow > 0:
+            del self._tail[:overflow]
+            self._size -= overflow
+
+    def tail(self, limit: int = DEFAULT_LOG_VIEW_LINES) -> list[str]:
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            limit = DEFAULT_LOG_VIEW_LINES
+        limit = max(0, min(limit, self.max_lines))
+        if limit == 0:
+            return []
+        with self._lock:
+            lines = []
+            for block in self._blocks:
+                lines.extend(self._decode(block))
+            lines.extend(self._tail)
+            return lines[-limit:]
+
+    @property
+    def compressed_bytes(self) -> int:
+        with self._lock:
+            return sum(len(data) for _, data in self._blocks)
 
 
 def parse_llama_help(output: str) -> list[dict]:
@@ -428,7 +498,7 @@ class LlamaServerController:
     def _entry(self, server: dict) -> dict:
         with self._lock:
             return self._runtime.setdefault(server["id"], {
-                "status": "stopped", "process": None, "logs": deque(maxlen=MAX_LOG_LINES),
+                "status": "stopped", "process": None, "logs": CompressedLogBuffer(),
                 "error": "", "retry_at": 0.0, "launched_at": 0.0,
                 "last_requested": 0.0, "metrics": {"enabled": False, "available": False,
                                                    "values": {}, "sampled_at": None,
@@ -689,7 +759,10 @@ class LlamaServerController:
         for server_id in stale:
             self.forget(server_id)
 
-    def snapshot(self, server: dict) -> dict:
+    def snapshot(self, server: dict, log_limit: int = DEFAULT_LOG_VIEW_LINES) -> dict:
+        if isinstance(log_limit, bool) or not isinstance(log_limit, int):
+            log_limit = DEFAULT_LOG_VIEW_LINES
+        log_limit = max(0, min(log_limit, MAX_LOG_LINES))
         with self._lock:
             runtime = self._runtime.get(server["id"])
             if runtime is None:
@@ -707,7 +780,9 @@ class LlamaServerController:
                 elif alive and status in {"stopped", "failed"} and not runtime["error"]:
                     status = "running"
                 pid = process.pid if alive else None
-                logs = list(runtime["logs"])
+                buffer = runtime["logs"]
+                logs = (buffer.tail(log_limit) if isinstance(buffer, CompressedLogBuffer)
+                        else list(buffer)[-max(0, min(log_limit, MAX_LOG_LINES)):])
                 error = runtime["error"]
                 metrics = dict(runtime.get("metrics", {}))
                 if not alive:

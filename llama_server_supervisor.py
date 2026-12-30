@@ -265,8 +265,8 @@ class SupervisorClient:
     def _call(self, operation: str, **payload) -> dict:
         return self._request_once({"op": operation, **payload})
 
-    def snapshot(self, server: dict) -> dict:
-        return self._call("snapshot", server=server)["server"]
+    def snapshot(self, server: dict, log_limit: int = 200) -> dict:
+        return self._call("snapshot", server=server, log_limit=log_limit)["server"]
 
     def reconcile(self, servers: list[dict], manager: dict | None = None,
                   preferred_id: str | None = None) -> None:
@@ -333,7 +333,8 @@ class SupervisorService:
                 threading.Thread(target=self.http_server.shutdown, daemon=True).start()
             return {"ok": True}
         if operation == "snapshot":
-            return {"ok": True, "server": self.controller.snapshot(message["server"])}
+            return {"ok": True, "server": self.controller.snapshot(
+                message["server"], message.get("log_limit", 200))}
         if operation == "reconcile":
             with self._desired_lock:
                 self._servers = list(message["servers"])

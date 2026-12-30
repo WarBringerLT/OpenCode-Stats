@@ -174,9 +174,11 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   they will not silently download on restart. Choosing a new folder does not
   move previous downloads or remove anything from your old cache.
   The watchdog retries a desired-running server after launch failure and the
-  page shows its bounded console output. Existing local/private provider
-  `baseURL` endpoints (root or `/v1`) remain monitored; public/credential-
-  bearing endpoints are not imported. Checks run every five minutes with
+  page shows its bounded console output. **Open Console** opens a separate,
+  read-only live console with the newest 1,000 lines, refreshed every two
+  seconds; font size and word wrapping can be adjusted in the window. Existing
+  local/private provider `baseURL` endpoints (root or `/v1`) remain monitored;
+  public/credential-bearing endpoints are not imported. Checks run every five minutes with
   manual ping and encrypted 24-hour response history. To convert existing
   PowerShell launch scripts without executing them, run:
   `python scripts/import_llama_ps1.py path\to\start.ps1 path\to\another.ps1`.
