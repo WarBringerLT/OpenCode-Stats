@@ -632,7 +632,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         static_root = Path(__file__).resolve().parent / "static"
         versions = {}
         for rel in ("css/site.css", "css/update-settings.css", "css/monitor.css",
-                    "js/site.js", "js/snow.js", "favicon.svg"):
+                    "css/llm-console.css", "js/site.js", "js/snow.js",
+                    "js/llm-console.js", "favicon.svg"):
             try:
                 versions[rel] = hashlib.sha256((static_root / rel).read_bytes()).hexdigest()[:12]
             except OSError:
@@ -644,6 +645,10 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.get("/")
     def index():
         return render_template("index.html", assets=assets, version=app_version)
+
+    @app.get("/llm-console")
+    def llama_console_page():
+        return render_template("llm_console.html", assets=assets, version=app_version)
 
     @app.get("/api/status")
     def status():
@@ -1196,6 +1201,22 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             {"id": server["id"], "status": server["status"], "metrics": server["metrics"]}
             for server in llama_server_snapshot(config)
         ]})
+
+    @app.get("/api/llm-servers/<server_id>/logs")
+    def llama_server_logs_get(server_id: str):
+        config = get_config(account()[3])
+        server = next((item for item in config.get("llama_servers", [])
+                       if item.get("id") == server_id), None)
+        if server is None:
+            return fail("LLM server not found.", 404)
+        snapshot = llama_controller.snapshot(server, log_limit=1000)
+        return jsonify({
+            "id": server_id,
+            "name": server["name"],
+            "status": snapshot["status"],
+            "logs": snapshot["logs"],
+            "error": snapshot.get("error", ""),
+        })
 
     @app.put("/api/llm-manager")
     def llama_manager_put():

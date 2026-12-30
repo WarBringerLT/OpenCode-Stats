@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from llama_server_controller import (LlamaServerController, build_command,
+from llama_server_controller import (CompressedLogBuffer, LlamaServerController, build_command,
                                      find_llama_server_executable, inspect_llama_executable,
                                      parse_llama_help, parse_metrics,
                                      validate_server)
@@ -32,6 +32,23 @@ def server(**overrides):
 
 
 class LlamaServerControllerTests(unittest.TestCase):
+    def test_compressed_log_buffer_keeps_bounded_ordered_tail(self):
+        logs = CompressedLogBuffer(max_lines=1000, chunk_lines=16)
+        repeated = "main: loading model metadata and tensor layers"
+        for index in range(1200):
+            logs.append(f"{repeated} #{index % 4}")
+        self.assertEqual(logs.tail(1000)[0], f"{repeated} #0")
+        self.assertEqual(logs.tail(1000)[-1], f"{repeated} #3")
+        self.assertEqual(len(logs.tail(1000)), 1000)
+        self.assertEqual(len(logs.tail(25)), 25)
+        self.assertLess(logs.compressed_bytes, 1000 * len(repeated))
+
+    def test_compressed_log_buffer_handles_partial_chunk_trimming(self):
+        logs = CompressedLogBuffer(max_lines=5, chunk_lines=3)
+        for line in ("a", "b", "c", "d", "e", "f", "g"):
+            logs.append(line)
+        self.assertEqual(logs.tail(5), ["c", "d", "e", "f", "g"])
+
     def test_help_parser_reads_categories_aliases_values_and_risk(self):
         help_text = (
             "----- common params -----\n"

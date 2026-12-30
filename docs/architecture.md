@@ -62,8 +62,10 @@ Health probes ignore ambient `HTTP_PROXY`/`HTTPS_PROXY` settings so private URLs
 The LLM Servers page also manages llama.cpp `llama-server` child processes.
 Definitions (display name, executable, model source, host, argument map,
 environment variables, enabled state and desired-running state) are stored in the same encrypted application
-configuration as the rest of the settings; process handles and the newest 200
-console lines are memory-only. Authenticated CRUD and lifecycle endpoints are
+configuration as the rest of the settings; process handles and the newest 1,000
+console lines are memory-only. Older log lines are retained in bounded
+zlib-compressed chunks with a short uncompressed tail for recent output; logs
+are never written to disk. Authenticated CRUD and lifecycle endpoints are
 handled by `llama_server_controller.py`. It builds an argv list and never uses a
 shell. Model sources may be local GGUF files or Hugging Face repository IDs;
 bad paths, invalid arguments and launch/runtime failures are shown with captured
@@ -88,7 +90,12 @@ supervisor. The supervisor itself is intentionally not stopped on dashboard
 shutdown/update. If the supervisor or host is independently terminated, this
 implementation does not adopt arbitrary orphaned child PIDs; do not treat that
 separate failure as covered by dashboard-restart continuity. Throughput values
-remain live in-memory gauges, not durable historical measurements.
+remain live in-memory gauges, not durable historical measurements. The
+managed-server card's **Open Console** action opens a read-only, responsive
+same-origin window. It polls the authenticated, encrypted logs endpoint every
+two seconds, displays up to the newest 1,000 lines, and offers font-size and
+word-wrap controls. Closing the window stops polling; it cannot send process
+commands.
 The separately displayed supervisor component version is stored in
 `SUPERVISOR_VERSION` in the release package and advances once per published
 application release (`1.9` rolls to `2.0`).

@@ -2,35 +2,29 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-complete — supervisor version is independently displayed and release-bumped; JavaScript initialization tolerates stale templates that lack newer editor controls.
+complete — managed LLM servers now have a secure, read-only live console with bounded compressed log retention.
 
 ## Goal
-- **Objective:** Fix the dashboard startup regression caused by a stale template and expose a separately incremented supervisor version in Settings.
-- **Verify:** Check stale-template controls are optional, status API returns the version, release archives roll `1.9 → 2.0`, and run the focused/full checks.
-- **Scope:** Local supervisor process and authenticated loopback RPC, Flask controller integration, lifecycle tests/docs, existing LLM UI. Do not alter the user's existing `VERSION` edit.
+- **Objective:** Add a read-only, mobile-friendly console popup for each managed LLM server, refreshed every two seconds and showing up to 1,000 recent lines.
+- **Verify:** Test compressed buffer ordering/bounds, authenticated encrypted API delivery, popup controls/render safety, and focused/full project checks.
+- **Scope:** Supervisor memory buffer, authenticated API, existing dashboard action, console page/styles/script, docs, and tests. Preserve local `VERSION` and `Build-Release.bat` work; do not publish or merge.
 
 ## Decisions
-- Use accessible tab semantics and keyboard arrow/Home/End navigation; preserve current endpoint and managed-server API operations.
-- Supervisor binds only to loopback and uses TLS 1.2+ mutual authentication with a per-install certificate/private key derived from local `secret.key`, plus an HMAC bearer proof. Web process restart must not stop its children. Independent supervisor/host termination is not a dashboard-restart guarantee.
-- Discover options by invoking only the user-selected executable with shell-free, 15-second `--version`/`--help`; surface high-impact/secret flags with warnings. Persist option arrays inside encrypted config.
-- Keep theme colors token-driven so all existing accent/theme modes inherit the redesign.
+- Keep the popup same-origin and reuse the dashboard's per-tab session key; route logs through the existing encrypted API response path.
+- Keep 200 lines in regular server-card snapshots; retrieve up to 1,000 only for the dedicated console.
+- Retain logs only in bounded memory and compress older chunks with zlib; never persist log contents.
 
 ## Key files / sources
-- `templates/index.html` — three LLM dashboard panels and tab controls.
-- `static/js/site.js` — tab state, navigation, conditional refresh and existing managed/monitor operations.
-- `static/css/llm-servers.css` — responsive themed control-room presentation.
-- `llama_server_controller.py`, `llama_server_supervisor.py` — child runtime ownership and local RPC boundary.
-- `tests/test_llama_server_controller.py`, `tests/test_llama_supervisor.py` — option discovery, argv, mTLS and restart continuity tests.
-- `docs/architecture.md` — documented service-restart boundary.
+- `llama_server_controller.py:CompressedLogBuffer` — bounded chunk-compressed process output.
+- `llama_server_supervisor.py:SupervisorService.dispatch` — forwards requested log tail size.
+- `app.py:llama_server_logs_get` — authenticated encrypted console API.
+- `templates/llm_console.html`, `static/js/llm-console.js`, `static/css/llm-console.css` — popup UI.
+- `docs/architecture.md` — process and API security contract.
 
 ## Done (verified)
-- [x] Added three themed, responsive tabs; moved the managed-server and endpoint-monitor surfaces into their own panels, added status summary and keyboard navigation, preserved existing routes/actions, and separated duplicate sleep-setting IDs. Verified by: HTMLParser check (3 matching tabs/panels, no duplicate IDs), `node --check`, chart tests, and diff review.
-- [x] Documented the Python restart limitation. Verified by: `LlamaServerController` keeps process handles and console lines in memory and `create_app` creates a fresh controller each startup.
-- [x] Added discovered binary options, exact context/reasoning controls, multi/repeated argument preservation, review warnings and stop/restart when saved settings change. Installed binary reported `1.2.0-dev (build 13710, commit 5090ef288)`; 277 options parsed from four sections.
-- [x] Replaced plaintext supervisor RPC with loopback mTLS plus HMAC authentication; verified missing-client-certificate rejection and supervisor reuse continuity.
-- [x] Repository checks passed: 77 Python tests, `compileall`, JS syntax/chart tests and `git diff --check`.
-- [x] Made new LLM editor controls optional when an older/cached template is served, so a missing exact-context input no longer aborts page initialization.
-- [x] Added a separate supervisor version (`1.1` starting value), Settings display, release-archive progression and rollover (`1.9 → 2.0`).
+- [x] Added the responsive themed popup, card action, safe text-only rendering, two-second refresh, font scaling and wrapping controls — verified by JS syntax checks and rendered-page route test.
+- [x] Added the authenticated encrypted endpoint and bounded, thread-safe, 1,000-line compressed supervisor buffer — verified by API/authentication and buffer ordering/bounds tests.
+- [x] Full suite passed: 80 Python tests, `compileall`, both JavaScript syntax checks, chart tests and `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - None.

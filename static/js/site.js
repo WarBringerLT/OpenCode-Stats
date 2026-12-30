@@ -1938,6 +1938,7 @@ function renderManagedCard(server){
   addButton("↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
   addButton(enabled?"Disable":"Enable",enabled?"disable":"enable");
   addButton("Edit","edit");
+  addButton("Open Console","console");
   addButton("Delete","delete","llm-btn-danger");
   card.append(actions);
   return card;
@@ -1962,6 +1963,16 @@ async function loadLlmMetrics(){
 }
 async function managedAction(server,action,button){
   if(action==="edit"){openLlmServerDialog(server);return;}
+  if(action==="console"){
+    const url=`/llm-console?server=${encodeURIComponent(server.id)}`;
+    const popup=window.open("about:blank","_blank","popup,width=1120,height=780,resizable=yes,scrollbars=yes");
+    if(!popup) showToast("The console window was blocked. Allow popups for this site and try again.","error");
+    else{
+      popup.location.href=url;
+      popup.focus();
+    }
+    return;
+  }
   if(action==="delete"&&!window.confirm(`Delete "${server.name}"? Its process will be stopped and its definition removed.`)) return;
   const card=button.closest(".llm-card");
   card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=true;});
