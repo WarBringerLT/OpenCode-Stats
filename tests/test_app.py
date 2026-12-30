@@ -760,10 +760,12 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(parsed.ids), len(set(parsed.ids)))
         self.assertEqual(set(parsed.panels), {
             "config-panel-data", "config-panel-connectivity",
-            "config-panel-appearance", "config-panel-maintenance"})
+            "config-panel-access", "config-panel-appearance", "config-panel-maintenance"})
         for panel, controls in {
             "data": ("db-path", "refresh-interval"),
             "connectivity": ("server-fields", "add-server", "config-ca-open"),
+            "access": ("site-access-host", "site-access-port", "site-access-save",
+                       "site-access-refresh"),
             "appearance": ("theme-choice", "accent-picker", "config-snow-group",
                            "snow-effects-enabled"),
             "maintenance": ("autostart-enabled", "update-check-options",
@@ -774,6 +776,37 @@ class DashboardTests(unittest.TestCase):
         accent_end = page.index("</article>", page.index('id="accent-picker"'))
         self.assertLess(accent_end, page.index('id="config-snow-group"'))
         self.assertIn('data-config-target="connectivity"', page)
+
+    def test_site_access_is_authenticated_validated_and_preserves_settings(self):
+        from site_access import read_site_access
+
+        self.assertEqual(self.client.get("/api/site-access").status_code, 401)
+        session = self.setup()[0]
+        self.assertEqual(session.get("/api/site-access")[1]["saved"],
+                         {"host": "127.0.0.1", "port": 8787})
+        addresses = [{"host": "127.0.0.1", "label": "This computer"},
+                     {"host": "10.13.2.9", "label": "Test VPN"},
+                     {"host": "0.0.0.0", "label": "All"}]
+        with patch("app.interface_addresses", return_value=addresses), \
+             patch("site_access.interface_addresses", return_value=addresses):
+            for host, port in (("8.8.8.8", 8787), ("localhost", 8787),
+                               ("10.13.2.9", 0), ("0.0.0.0", True),
+                               ("127.0.0.1", "8787")):
+                self.assertEqual(session.put("/api/site-access",
+                                             {"host": host, "port": port})[0], 400)
+            self.assertEqual(session.put("/api/site-access",
+                                         {"host": "10.13.2.9", "port": 8787})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app"),
+                             {"host": "10.13.2.9", "port": 8787})
+            self.assertEqual(session.put("/api/config", {
+                "database": str(self.source), "servers": [], "refresh_interval": 45})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app")["host"], "10.13.2.9")
+            with patch.dict(os.environ, {"OPENCODE_STATS_HOST": "127.0.0.1"}):
+                self.assertEqual(session.put("/api/site-access",
+                                             {"host": "0.0.0.0", "port": 8787})[0], 409)
+            self.assertEqual(session.put("/api/site-access",
+                                         {"host": "0.0.0.0", "port": 8787})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app")["host"], "0.0.0.0")
 
     def test_mobile_install_metadata_and_icons(self):
         page = self.client.get("/")

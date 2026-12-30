@@ -205,7 +205,7 @@ assert.equal(facts.activeDays, 3);
 assert.equal(facts.days, 3);
 assert.equal(JSON.stringify(facts.busiest), JSON.stringify({date:"2026-12-20", count:5}));
 // Configuration uses the same keyboard-ready tab contract as LLM servers.
-const configTabs = ["data","connectivity","appearance","maintenance"].map(name=>({
+const configTabs = ["data","connectivity","access","appearance","maintenance"].map(name=>({
   dataset:{configTab:name}, attributes:{},
   setAttribute(key,value){this.attributes[key]=value;}
 }));
@@ -214,8 +214,11 @@ const configPanels = Object.fromEntries(configTabs.map(tab=>[
   {classList:{hidden:true,toggle(_,hidden){this.hidden=hidden;}}}
 ]));
 context.document.querySelectorAll = () => configTabs;
-context.document.querySelector = selector => configPanels[selector];
+const configActions={classList:{hidden:false,toggle(_,hidden){this.hidden=hidden;}}};
+context.document.querySelector = selector => selector==="#config-general-actions"?configActions:configPanels[selector];
 context.sessionStorage = {setItem(key,value){this[key]=value;}};
+assert.ok(run('siteAccessAdvice("0.0.0.0")').includes("port forwarding"));
+assert.ok(run('siteAccessAdvice("127.0.0.1")').includes("only this computer"));
 run('configTab("connectivity")');
 assert.equal(configTabs[1].attributes["aria-selected"],"true");
 assert.equal(configTabs[1].tabIndex,0);
@@ -223,7 +226,11 @@ assert.equal(configTabs[0].tabIndex,-1);
 assert.equal(configPanels["#config-panel-connectivity"].classList.hidden,false);
 assert.equal(configPanels["#config-panel-data"].classList.hidden,true);
 assert.equal(context.sessionStorage["stats.config-tab"],"connectivity");
+run('configTab("access")');
+assert.equal(configActions.classList.hidden,true);
+run('configTab("appearance")');
+assert.equal(configActions.classList.hidden,false);
 run('configTab("unknown",false)');
 assert.equal(configTabs[0].attributes["aria-selected"],"true");
-assert.equal(context.sessionStorage["stats.config-tab"],"connectivity");
+assert.equal(context.sessionStorage["stats.config-tab"],"appearance");
 console.log("Chart and configuration logic tests passed");

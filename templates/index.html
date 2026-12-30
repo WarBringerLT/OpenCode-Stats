@@ -188,6 +188,7 @@
           <nav class="llm-tabs" role="tablist" aria-label="Configuration sections">
             <button id="config-tab-data" class="llm-tab" type="button" role="tab" aria-selected="true" aria-controls="config-panel-data" data-config-tab="data">Data &amp; refresh</button>
             <button id="config-tab-connectivity" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-connectivity" data-config-tab="connectivity">Connectivity &amp; trust</button>
+            <button id="config-tab-access" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-access" data-config-tab="access">Site access</button>
             <button id="config-tab-appearance" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-appearance" data-config-tab="appearance">Appearance</button>
             <button id="config-tab-maintenance" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-maintenance" data-config-tab="maintenance">Updates &amp; service</button>
           </nav>
@@ -205,22 +206,45 @@
              <article class="panel"><div class="panel-head"><div><div class="eyebrow">DEVICE TRUST</div><h2>Trusted HTTPS</h2></div><span class="panel-symbol">◇</span></div><p class="panel-description">A new device can download this installation’s public CA certificate before sign-in. Verify its fingerprint against the server through a separate trusted route before installing it.</p><button id="config-ca-open" class="secondary hidden" type="button">Download CA &amp; view device instructions ↗</button><small id="config-ca-unavailable" class="setting-note">Certificate download is available when this workspace uses its local CA.</small></article>
             </div>
           </section>
+          <section id="config-panel-access" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-access">
+            <div class="llm-section-intro"><div><div class="eyebrow">03 / NETWORK</div><h2>Site access</h2><p>Choose which network interface serves this dashboard. Changes take effect after a restart.</p></div><span class="llm-section-mark" aria-hidden="true">◎</span></div>
+            <div class="site-access-layout">
+              <article class="panel"><div class="panel-head"><div><div class="eyebrow">LISTEN ADDRESS</div><h2>Where can you reach this site?</h2></div><span class="panel-symbol">⌁</span></div>
+                <p class="panel-description">Only addresses currently assigned to this computer are offered. A VPN address may appear here when its adapter is connected.</p>
+                <button id="site-access-refresh" class="text-link" type="button">↻ Refresh interfaces</button>
+                <label class="field-label" for="site-access-host">NETWORK INTERFACE · IPv4</label>
+                <select id="site-access-host" size="6" aria-describedby="site-access-advice"></select>
+                <p id="site-access-advice" class="site-access-advice">127.0.0.1 is the safest choice: only this computer can connect.</p>
+                <label class="field-label" for="site-access-port">HTTPS PORT</label>
+                <input id="site-access-port" type="number" min="1" max="65535" step="1" inputmode="numeric" value="8787">
+                <p id="site-access-current" class="site-access-current"></p>
+                <p id="site-access-status" class="site-access-status" role="status" aria-live="polite"></p>
+                <button id="site-access-save" class="primary" type="button">Review site access change ↗</button>
+              </article>
+              <aside class="panel site-access-help"><div class="eyebrow">BEFORE YOU SWITCH</div><h2>Know your network</h2>
+                <p><strong>Loopback · 127.0.0.1</strong><br>Only this computer can connect. Other devices cannot open the site.</p>
+                <p><strong>One interface · LAN or VPN IP</strong><br>Connect through that address only, such as an Ethernet, Wi-Fi, Tailscale, ZeroTier or Hamachi adapter. Access still depends on routing and firewall rules.</p>
+                <p><strong>Every interface · 0.0.0.0</strong><br>Listens on all IPv4 interfaces. Other local devices may reach it; port forwarding, VPN routes or public exposure could also make it reachable remotely. Never assume it is internet-safe.</p>
+                <p>Keep HTTPS certificate trust and a strong owner password in place. A port or interface change can break existing links, and a newly selected address may need a refreshed server certificate. Environment overrides can recover a misconfigured installation.</p>
+              </aside>
+            </div>
+          </section>
           <section id="config-panel-appearance" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-appearance">
-            <div class="llm-section-intro"><div><div class="eyebrow">03 / PERSONALISE</div><h2>Appearance</h2><p>Make this browser feel like your own. These choices stay on this device.</p></div><span class="llm-section-mark" aria-hidden="true">◐</span></div>
+            <div class="llm-section-intro"><div><div class="eyebrow">04 / PERSONALISE</div><h2>Appearance</h2><p>Make this browser feel like your own. These choices stay on this device.</p></div><span class="llm-section-mark" aria-hidden="true">◐</span></div>
             <div class="settings-grid">
              <article class="panel"><div class="panel-head"><div><div class="eyebrow">DISPLAY PREFERENCES</div><h2>Look &amp; feel</h2></div><span class="panel-symbol">◐</span></div><p class="panel-description">Choose a theme and accent colour for this browser.</p><label class="field-label" for="theme-choice">THEME</label><select id="theme-choice"><option value="dark">Dark / default</option><option value="light">Light</option><option value="amoled">AMOLED / true black</option></select><label class="field-label">ACCENT COLOUR</label><div id="accent-picker" class="accent-picker"></div></article>
              <article id="config-snow-group" class="panel config-snow-card"><div class="panel-head"><div><div class="eyebrow">VISUAL EFFECTS</div><h2>Snowfall</h2></div><span class="panel-symbol">❄</span></div><p class="panel-description">A little falling snow across the dashboard. This preference is saved in this browser.</p><label class="check-setting snow-setting" for="snow-effects-enabled"><input id="snow-effects-enabled" type="checkbox" checked> Enable snow effects</label></article>
             </div>
           </section>
           <section id="config-panel-maintenance" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-maintenance">
-            <div class="llm-section-intro"><div><div class="eyebrow">04 / MAINTENANCE</div><h2>Updates &amp; service</h2><p>Control startup, software updates, and the running dashboard service.</p></div><span class="llm-section-mark" aria-hidden="true">⏻</span></div>
+            <div class="llm-section-intro"><div><div class="eyebrow">05 / MAINTENANCE</div><h2>Updates &amp; service</h2><p>Control startup, software updates, and the running dashboard service.</p></div><span class="llm-section-mark" aria-hidden="true">⏻</span></div>
             <div class="settings-grid">
              <article class="panel"><div class="panel-head"><div><div class="eyebrow">STARTUP</div><h2>Start after sign-in</h2></div><span class="panel-symbol">⏱</span></div><p class="panel-description">On Windows, check every five minutes after you sign in and start OpenCode Stats if it is not already running.</p><label class="check-setting" for="autostart-enabled"><input id="autostart-enabled" type="checkbox" checked> Keep OpenCode Stats running</label><small id="autostart-status" class="setting-note">A per-user Windows scheduled task will be updated when you save.</small></article>
              <article class="panel"><div class="panel-head"><div><div class="eyebrow">SOFTWARE</div><h2>Update checks</h2></div><span class="panel-symbol">↻</span></div><p class="panel-description">Check public GitHub releases for a newer version. No dashboard data is sent.</p><div id="update-check-options" class="update-check-options" role="group" aria-label="Automatic update check frequency"><button type="button" data-update-frequency="never" aria-pressed="false">Never</button><button type="button" data-update-frequency="12h" aria-pressed="false">12H</button><button type="button" data-update-frequency="24h" aria-pressed="false">24H</button></div><div class="update-settings-actions"><button id="check-updates-now" class="secondary" type="button">Check Now</button><button id="install-update" class="primary hidden" type="button">Download &amp; Install Update</button></div><small id="update-check-status" class="update-check-status" role="status">Automatic checks are set to every 12 hours.</small><small class="update-check-status">Supervisor version: <strong id="supervisor-version">—</strong></small></article>
              <article class="panel"><div class="panel-head"><div><div class="eyebrow">SERVICE CONTROL</div><h2>Power control</h2></div><span class="panel-symbol">⏻</span></div><p class="panel-description">Restart the dashboard or stop it until you launch it again. Open tabs stay signed in after restart.</p><div class="service-actions"><button id="service-restart" class="secondary" type="button">↻ &nbsp; Restart service</button><button id="service-shutdown" class="danger" type="button">⏻ &nbsp; Shutdown service</button></div><small id="service-message" class="service-message" role="status"></small></article>
             </div>
           </section>
-          <div class="settings-actions"><span class="settings-save-note">Saves database, endpoints, refresh, startup and update preferences across all tabs. Appearance saves in this browser as you change it.</span><span id="settings-message" role="status"></span><button id="save-config" class="primary" type="button">Save configuration ↗</button></div>
+          <div id="config-general-actions" class="settings-actions"><span class="settings-save-note">Saves database, endpoints, refresh, startup and update preferences across all tabs. Site access has its own reviewed save. Appearance saves in this browser as you change it.</span><span id="settings-message" role="status"></span><button id="save-config" class="primary" type="button">Save configuration ↗</button></div>
         </section>
         <section id="view-changelog" class="view hidden">
           <div class="page-heading"><div><div class="eyebrow">SYSTEM / RELEASE HISTORY</div><h1>Every release, <em>in order.</em></h1><p>The full public changelog of OpenCode Stats — pulled live from GitHub, newest first. Scroll and more releases load as you go.</p></div></div>
@@ -265,6 +289,16 @@
       </div>
       <div class="settings-dialog-foot"><button id="password-cancel" class="secondary" type="button">Cancel</button><button id="password-save" class="primary" type="submit">Update password</button></div>
     </form>
+  </dialog>
+  <dialog id="site-access-confirm" class="settings-dialog site-access-dialog" aria-labelledby="site-access-confirm-title">
+    <div class="settings-dialog-head"><div><div class="eyebrow">SITE ACCESS / CONFIRM CHANGE</div><h2 id="site-access-confirm-title">Review network access</h2><p id="site-access-summary"></p></div></div>
+    <div class="settings-dialog-body"><p>Changing the interface or port may disconnect this browser and other devices. If you select all interfaces, the dashboard could be reachable beyond your LAN if your network exposes this port. Only change this if you know your network and firewall setup.</p><p>The change is saved now but does not affect the running server until a restart. You may need to sign in again at the new address.</p></div>
+    <div class="settings-dialog-foot"><button id="site-access-cancel" class="secondary" type="button">Go back</button><button id="site-access-confirm-save" class="primary" type="button">Save this address &amp; port</button></div>
+  </dialog>
+  <dialog id="site-access-restart" class="settings-dialog site-access-dialog" aria-labelledby="site-access-restart-title">
+    <div class="settings-dialog-head"><div><div class="eyebrow">SITE ACCESS / NEXT STEP</div><h2 id="site-access-restart-title">Restart to apply?</h2><p id="site-access-restart-summary"></p></div></div>
+    <div class="settings-dialog-body"><p>Restarting now will disconnect this page. The server will reopen on the selected interface and port; if that address is unavailable later, set OPENCODE_STATS_HOST and OPENCODE_STATS_PORT on the server to recover.</p></div>
+    <div class="settings-dialog-foot"><button id="site-access-later" class="secondary" type="button">Later</button><button id="site-access-restart-now" class="primary" type="button">Restart server now</button></div>
   </dialog>
   <dialog id="session-lost-dialog" class="session-lost-dialog" aria-labelledby="session-lost-title" aria-describedby="session-lost-message">
     <div class="session-lost-head"><div class="eyebrow">SESSION STATUS / OPEN CODE STATS</div><h2 id="session-lost-title">Signed out</h2></div>

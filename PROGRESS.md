@@ -2,32 +2,37 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — guarded native `/slots` polling is implemented and local checks pass; hosted PR checks are next.
+active — Site access settings are implemented and locally verified; the feature branch's commits are still unpushed.
 
 ## Goal
-- **Objective:** Let native idle timers expire by avoiding sleep-resetting `/slots` polls except while awake count exceeds the target.
-- **Verify:** Confirm the supervisor polls `/props` continuously but `/slots` only for over-target Native sleep and never on a standby-transition process; preserve Dashboard switch polling and all existing safety checks.
-- **Scope:** LLM manager scheduler, status UI, docs and focused tests. Preserve local `VERSION`, `SUPERVISOR_VERSION`, and `Build-Release.bat`; do not include those release edits.
+- **Objective:** Let the owner choose the HTTPS bind address (loopback, one active IPv4 interface including VPN, or `0.0.0.0`) and port in a new Site access Configuration tab, with warnings before saving, a separate restart prompt, and a new site certificate under the same CA when the IP changes.
+- **Verify:** Full Python suite, compileall, JS syntax/logic checks, browser preview of the two-step confirmation flow, and a staged-path audit that excludes certificates, keys and data.
+- **Scope:** `site_access.py` (new), `app.py`, `run.py`, `tls_manager.py`, watchdog/owner-reset scripts, Configuration UI/CSS, tests, README, architecture docs. Do not touch OpenCode's source database; keep `.tls/` material out of Git.
 
 ## Decisions
-- Native sleep's `--sleep-idle-seconds` loads a model at process startup, then unloads after idle; it is not cold/on-demand startup.
-- `/slots` polling is reactive because direct server endpoints can accept concurrent requests before the watchdog sees them. Never interrupt active inference; defer excess restarts when all candidates are active or activity is unverified.
-- Preserve Dashboard switch mode's safe idle-only ready-process cap.
+- Site access lives in the existing encrypted app configuration (`site_access` key, v1 config AAD); explicit `OPENCODE_STATS_HOST`/`OPENCODE_STATS_PORT` env overrides win for recovery and lock the UI editor.
+- Only loopback, wildcard, or currently assigned up IPv4 interfaces are selectable; saved values are validated against the live interface list on save and on the startup read.
+- When the bind IP needs new SANs, reissue only the public leaf certificate under the existing local CA (CA cert/key and server key untouched, atomic replace); custom TLS certificates are never rewritten.
+- Site access has its own reviewed save flow (confirm dialog → save → separate restart prompt), apart from the general Configuration save.
+- IPv6 stays an env-override-only path (bracketed Hypercorn bind, family-aware probes); the UI lists IPv4.
 
 ## Key files / sources
-- `llama_server_controller.py:LlamaServerController._reconcile` — native startup vs dashboard-switch capacity behavior.
-- `static/js/site.js`, `templates/index.html`, `static/css/llm-servers.css` — awake, processing and standby state.
-- `docs/architecture.md`, `README.md` — native sleep and reactive max-awake contract.
-- `tests/test_llama_server_controller.py` — scheduler behavior.
+- `site_access.py` — interface enumeration, validation, read-only encrypted startup read, env overrides.
+- `app.py` — `/api/site-access` GET/PUT, settings normalization, active-bind status.
+- `tls_manager.py` — `ensure_leaf_addresses` (SAN reissuance under the CA), hooked into `server_credentials`.
+- `run.py`, `scripts/windows_autostart.py`, `scripts/reset_owner.py` — bind-aware launch, watchdog probe and stopped-service check.
+- `templates/index.html`, `static/js/site.js`, `static/css/configuration.css` — tab, dialogs, responsive layout.
+- `tests/test_tls.py`, `tests/test_app.py`, `tests/test_charts.js` — coverage.
 
 ## Done (verified)
-- [x] Prior max-awake scheduler change merged as PR #43; screenshots confirmed `--sleep-idle-seconds 5` reached the standby child while `/props` remained awake.
-- [x] Native mode now skips `/slots` at/below the awake limit and for standby-transition children; `/props` and optional `/metrics` remain polled.
-- [x] Added regression coverage; full checks pass: 92 Python tests, `compileall`, JavaScript syntax/chart tests, and `git diff --check`.
+- [x] Prior effort closed: guarded native `/slots` polling merged as PR #44 (`944f105`, `57ca96c`).
+- [x] CA download onboarding, certificate/release exclusion, Configuration tabs and the snowfall card committed locally (`f7f1469`, `5cbe660`, `f3c3b51`, `2d33a64`) — unpushed.
+- [x] Site access implemented: interface/port picker with per-address risk advice, encrypted save with availability pre-check, startup bind, leaf reissuance, watchdog/reset port awareness. 101 tests OK, `compileall`, `node --check`, chart/config logic tests and `git diff --check` pass; browser preview confirmed the review and restart dialogs, tab switching and responsive layout; staged-path audit found no certificates, keys or data files.
 
 ## Failed / blocked (do not repeat)
-- None.
+- One earlier full-suite run hit a SQLite handle leak in a new test (fixed by closing the handle) plus an intermittent HTTPS startup failure; isolated and subsequent full runs pass.
 
 ## Next
-1. Publish the verified polling fix on a follow-up PR from current `origin/master`.
+1. Owner decision: push `feat/ca-download-onboarding` (5 local commits) and open/update its PR, or hold.
+2. After merge, let the release workflow publish; if Actions cannot, use the `Build-Release.bat` fallback after checking existing tags.
 <!-- When complete, set Status to complete and replace these steps with “None — complete.” -->

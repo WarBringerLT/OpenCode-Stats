@@ -8,8 +8,22 @@
 #view-config .llm-tab-panel{min-height:240px}
 #view-config .settings-actions{flex-wrap:wrap;margin-top:20px}
 .settings-save-note{color:var(--muted);font-size:11px;line-height:1.5;margin-right:auto;max-width:350px}
+.site-access-layout{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(260px,.9fr);align-items:start;gap:16px}
+.site-access-layout .panel{min-width:0;padding:clamp(20px,2vw,28px)}
+.site-access-layout select,.site-access-layout input{display:block;width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--surface2);color:var(--text);padding:11px;font-size:12px}
+.site-access-layout select{min-height:144px;max-height:220px;overflow:auto}
+.site-access-layout select option{padding:9px 7px;border-radius:5px}
+.site-access-layout select option:checked{background:rgba(var(--accent-rgb),.25);color:var(--text)}
+.site-access-advice{padding:14px;margin:16px 0;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:rgba(var(--accent-rgb),.08);color:var(--text);font-size:12px;line-height:1.6}
+.site-access-current,.site-access-status{color:var(--muted);font-size:11px;line-height:1.6;margin:15px 0}
+.site-access-status:not(:empty){color:var(--accent)}
+.site-access-help p{color:var(--muted);font-size:12px;line-height:1.65;margin:18px 0}
+.site-access-help strong{color:var(--text)}
+.site-access-dialog{max-width:min(540px,calc(100vw - 28px))}
+.site-access-dialog .settings-dialog-body p{font-size:12px;line-height:1.7;color:var(--muted)}
 @media(max-width:1100px){
   #config-panel-appearance .settings-grid{grid-template-columns:minmax(0,1fr)}
+  .site-access-layout{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:760px){
   #view-config .settings-grid{grid-template-columns:minmax(0,1fr)}

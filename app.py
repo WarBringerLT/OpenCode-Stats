@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -39,6 +40,8 @@ from llama_server_supervisor import SupervisorClient
 from model_library import default_model_directory, list_folders, list_models
 from recovery import RECOVERY_AAD
 from scripts import windows_autostart
+from site_access import (CONFIG_AAD, DEFAULT_HOST, DEFAULT_PORT, interface_addresses,
+                         validate_site_access)
 
 
 ITERATIONS = 310_000
@@ -47,7 +50,7 @@ SESSION_TTL = 30 * 60
 TRUST_TTL = 72 * 60 * 60
 PROBE_INTERVAL = 5 * 60
 HISTORY_WINDOW = 24 * 60 * 60 * 1000
-AAD = b"opencode-stats-config-v1"
+AAD = CONFIG_AAD
 REFRESH_INTERVAL = 60
 REFRESH_MIN = 15
 REFRESH_MAX = 120
@@ -272,7 +275,8 @@ def probe(url: str) -> dict:
 
 def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True,
                ca_cert_path: str | Path | None = None,
-               tls_cert_path: str | Path | None = None) -> Flask:
+               tls_cert_path: str | Path | None = None,
+               active_site_access: dict | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     try:
         app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -284,6 +288,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     except OSError:
         supervisor_version = "unknown"
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
+    active_bind = active_site_access or {"host": DEFAULT_HOST, "port": DEFAULT_PORT}
     ca_path = Path(ca_cert_path) if ca_cert_path is not None else None
     tls_path = Path(tls_cert_path) if tls_cert_path is not None else None
     root.mkdir(parents=True, exist_ok=True)
@@ -365,6 +370,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if row is None:
                 value = {"database": default_database(), "servers": [],
                          "refresh_interval": REFRESH_INTERVAL, "update_check": "12h",
+                         "site_access": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
                          "autostart": os.name == "nt",
                          "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}}
             else:
@@ -377,6 +383,10 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}:
                 update_check = "12h"
             value["update_check"] = update_check
+            if not isinstance(value.get("site_access"), dict):
+                value["site_access"] = {"host": DEFAULT_HOST, "port": DEFAULT_PORT}
+            value["site_access"].setdefault("host", DEFAULT_HOST)
+            value["site_access"].setdefault("port", DEFAULT_PORT)
             autostart = value.get("autostart", os.name == "nt")
             value["autostart"] = autostart if isinstance(autostart, bool) else False
             manager = value.get("llm_manager", {})
@@ -1150,6 +1160,34 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.post("/api/service/shutdown")
     def service_shutdown():
         return service_control("shutdown")
+
+    @app.get("/api/site-access")
+    def site_access_get():
+        return jsonify({"saved": get_config(account()[3])["site_access"],
+                        "active": active_bind, "addresses": interface_addresses(),
+                        "overridden": "OPENCODE_STATS_HOST" in os.environ or
+                        "OPENCODE_STATS_PORT" in os.environ})
+
+    @app.put("/api/site-access")
+    def site_access_put():
+        if "OPENCODE_STATS_HOST" in os.environ or "OPENCODE_STATS_PORT" in os.environ:
+            return fail("Site Access is controlled by environment overrides. Remove them to use this page.", 409)
+        body = g.payload
+        try:
+            selected = validate_site_access(body.get("host"), body.get("port"))
+        except ValueError as exc:
+            return fail(str(exc), 400)
+        with lock:
+            acc = account()
+            current = get_config(acc[3])
+            if selected != active_bind and selected["port"] != active_bind["port"]:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+                        check.bind((selected["host"], selected["port"]))
+                except OSError:
+                    return fail("This address and port cannot be bound right now. Choose another port.", 409)
+            save_config(acc[3], {**current, "site_access": selected})
+        return jsonify({"ok": True, "saved": selected, "restart_required": selected != active_bind})
 
     @app.get("/api/config")
     def config_get():
