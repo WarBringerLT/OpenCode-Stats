@@ -1995,6 +1995,39 @@ async function managedAction(server,action,button){
   await loadManagedServers();
 }
 
+function openKillAllLlamaDialog(){
+  const dialog=$("#llm-kill-all-dialog");
+  if(!dialog) return;
+  const acknowledgement=$("#llm-kill-ack");
+  const confirmButton=$("#llm-kill-confirm");
+  acknowledgement.checked=false;
+  confirmButton.disabled=true;
+  text($("#llm-kill-feedback"),"");
+  dialog.showModal();
+}
+
+async function confirmKillAllLlamaServers(){
+  const acknowledgement=$("#llm-kill-ack");
+  const confirmButton=$("#llm-kill-confirm");
+  if(!acknowledgement.checked||confirmButton.disabled) return;
+  confirmButton.disabled=true;
+  confirmButton.textContent="Stopping servers…";
+  text($("#llm-kill-feedback"),"");
+  try{
+    const result=await api("/api/llm-servers/kill-all",{
+      method:"POST",body:JSON.stringify({confirm:true})
+    });
+    $("#llm-kill-all-dialog").close();
+    showToast(`All llama-server.exe processes stopped. ${result.managed_servers_disabled} managed definitions disabled; use Enable to intentionally resume one.`);
+    await loadManagedServers();
+  }catch(error){
+    text($("#llm-kill-feedback"),error.message||"Could not complete the kill request.");
+    confirmButton.disabled=!acknowledgement.checked;
+  }finally{
+    confirmButton.textContent="Kill all processes";
+  }
+}
+
 /* ---- Create/edit dialog ---- */
 function setLlmModelSource(){
   const local=$("#llm-model-source").value==="local";
@@ -2767,6 +2800,19 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#llm-add-arg").addEventListener("click",()=>addLlmPairRow($("#llm-extra-args")));
   $("#llm-add-env").addEventListener("click",()=>addLlmPairRow($("#llm-env-vars")));
   $("#import-json-button").addEventListener("click",()=>$("#import-json-file").click());
+  $("#llm-kill-all")?.addEventListener("click",openKillAllLlamaDialog);
+  const killAllDialog=$("#llm-kill-all-dialog");
+  if(killAllDialog){
+    $("#llm-kill-ack").addEventListener("change",event=>{
+      $("#llm-kill-confirm").disabled=!event.target.checked;
+    });
+    $("#llm-kill-confirm").addEventListener("click",confirmKillAllLlamaServers);
+    $("#llm-kill-cancel").addEventListener("click",()=>killAllDialog.close());
+    $("#llm-kill-close").addEventListener("click",()=>killAllDialog.close());
+    killAllDialog.addEventListener("click",event=>{
+      if(event.target===killAllDialog) killAllDialog.close();
+    });
+  }
   $("#import-json-file").addEventListener("change",async event=>{
     const file=event.target.files?.[0];
     try { await importServerJson(file); }

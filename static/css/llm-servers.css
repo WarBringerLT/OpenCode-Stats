@@ -21,6 +21,23 @@
 .llm-section-intro p{max-width:690px;margin:0;color:var(--muted);font-size:11px;line-height:1.65}
 .llm-section-mark{display:grid;place-items:center;flex:none;width:39px;height:39px;border:1px solid rgba(var(--accent-rgb),.24);border-radius:11px;background:rgba(var(--accent-rgb),.08);color:var(--accent);font-size:17px}
 .llm-section-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.llm-kill-all-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:10px 13px;border:1px solid rgba(240,107,112,.48);border-radius:9px;background:rgba(240,107,112,.11);color:#f06b70;font:750 10px/1.2 Inter,"Segoe UI",Arial,sans-serif;cursor:pointer;transition:background .16s,border-color .16s,transform .16s}
+.llm-kill-all-button:hover:not(:disabled){border-color:#f06b70;background:rgba(240,107,112,.2);transform:translateY(-1px)}
+.llm-kill-all-button:focus-visible{outline:2px solid #f06b70;outline-offset:3px}
+.llm-kill-all-button:disabled{opacity:.42;cursor:not-allowed}
+[data-theme=light] .llm-kill-all-button{color:#c93a44}
+.llm-kill-dialog{width:min(540px,calc(100vw - 28px));border-color:rgba(240,107,112,.38)}
+.llm-kill-dialog .llm-dialog-head{background:radial-gradient(ellipse at 0 0,rgba(240,107,112,.12),transparent 70%)}
+.llm-kill-eyebrow{color:#f06b70}
+.llm-kill-dialog .llm-dialog-head h2{color:var(--text)}
+.llm-kill-body{padding:20px 26px 22px;color:var(--text);font-size:12px;line-height:1.65}
+.llm-kill-body p{margin:0 0 12px}
+.llm-kill-resume{color:var(--muted)}
+.llm-kill-ack{display:flex;align-items:flex-start;gap:9px;margin-top:18px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);font-size:11px;font-weight:650}
+.llm-kill-ack input{flex:none;margin:2px 0 0;accent-color:#f06b70}
+.llm-kill-feedback{margin:12px 0 0!important;color:#f06b70;font-weight:650}
+.llm-kill-feedback:empty{display:none}
+[data-theme=light] .llm-kill-dialog .llm-kill-eyebrow,[data-theme=light] .llm-kill-feedback{color:#c93a44}
 .llm-managed-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 1px;color:var(--text);font-size:11px;font-weight:700}
 .llm-managed-toolbar small{color:var(--faint);font-size:9px;font-weight:500}
 .llm-managed-panel{margin:0}
@@ -202,6 +219,7 @@
   .llm-tab{padding:0 12px;font-size:10px}
   .llm-section-intro{flex-wrap:wrap}
   .llm-section-actions{width:100%;justify-content:flex-start}
+  .llm-kill-all-button{min-height:42px}
   .llm-managed-toolbar{align-items:flex-start;flex-direction:column;gap:4px}
   .llm-manager-settings{grid-template-columns:1fr;gap:8px}
   .llm-manager-settings>label:not(:first-child){margin-top:8px}
@@ -216,6 +234,7 @@
   .llm-pair-row input:nth-child(2){grid-column:1;grid-row:2}
   .llm-pair-remove{grid-column:2;grid-row:1}
   .llm-dialog-head,.llm-dialog-body,.llm-folder-body,.llm-dialog-foot{padding-left:18px;padding-right:18px}
+  .llm-kill-body{padding-left:18px;padding-right:18px}
   .llm-dialog-foot{flex-direction:column-reverse;align-items:stretch}
   .llm-dialog-foot .primary,.llm-dialog-foot .secondary{width:100%}
 }

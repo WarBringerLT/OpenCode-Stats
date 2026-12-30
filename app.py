@@ -83,6 +83,39 @@ def github_json(url: str):
         return json.loads(response.read(1_000_001))
 
 
+def windows_taskkill_available() -> bool:
+    return os.name == "nt"
+
+
+def kill_all_llama_server_processes() -> tuple[bool, str]:
+    """Force-stop every local process with the llama-server.exe image name."""
+    if not windows_taskkill_available():
+        return False, "Killing llama-server.exe by image name is supported only on Windows."
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if not system_root:
+        return False, "Windows system directory is unavailable; no processes were killed."
+    taskkill = Path(system_root) / "System32" / "taskkill.exe"
+    if not taskkill.is_file():
+        return False, "Windows taskkill.exe was not found; no processes were killed."
+    try:
+        result = subprocess.run(
+            [str(taskkill), "/F", "/IM", "llama-server.exe"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=20, check=False, shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"Windows could not complete the kill request: {str(exc)[:240]}"
+    output = f"{result.stdout or ''}\n{result.stderr or ''}".strip()
+    if result.returncode == 0:
+        return True, "Windows terminated all matching llama-server.exe processes."
+    lowered = output.casefold()
+    if (("not found" in lowered or "no running instance" in lowered)
+            and "access is denied" not in lowered and "could not be terminated" not in lowered):
+        return True, "No llama-server.exe processes were running."
+    detail = " ".join(output.split())[:240] or f"taskkill exited with code {result.returncode}."
+    return False, f"Windows could not terminate every llama-server.exe process: {detail}"
+
+
 def default_database() -> str:
     return str(Path.home() / ".local" / "share" / "opencode" / "opencode.db")
 
@@ -1216,6 +1249,42 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             "status": snapshot["status"],
             "logs": snapshot["logs"],
             "error": snapshot.get("error", ""),
+        })
+
+    @app.post("/api/llm-servers/kill-all")
+    def llama_servers_kill_all():
+        if g.payload.get("confirm") is not True:
+            return fail("Explicit confirmation is required before killing all llama-server.exe processes.", 400)
+        if not windows_taskkill_available():
+            return fail("Kill all is available only on Windows.", 501)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = [
+                {**server, "enabled": False, "desired_running": False}
+                for server in config.get("llama_servers", [])
+            ]
+            manager = config.get("llm_manager", {})
+            save_config(acc[3], {**config, "llama_servers": servers})
+            # Keep dashboard mutations serialized until the supervisor has
+            # acknowledged the disabled state and image-name kill is complete.
+            # The supervisor separately serializes reconciliation against its
+            # watchdog, preventing stale desired-state snapshots from relaunching.
+            try:
+                llama_controller.reconcile(servers, manager)
+            except Exception:
+                app.logger.exception("Could not disarm managed llama-server processes")
+                return fail(
+                    "Managed server definitions were disabled, but the supervisor could not "
+                    "confirm the change. No image-name kill was attempted.", 503)
+            succeeded, message = kill_all_llama_server_processes()
+        if not succeeded:
+            return fail(
+                f"{message} All managed server definitions remain disabled and will not "
+                "auto-restart.", 503)
+        return jsonify({
+            "message": message,
+            "managed_servers_disabled": len(servers),
         })
 
     @app.put("/api/llm-manager")

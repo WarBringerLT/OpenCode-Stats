@@ -132,6 +132,14 @@ versions show the rates as unavailable. Only the latest numeric gauges and sleep
 state are retained in memory; prompts and metrics history are not retained. The
 `--metrics` flag and `/metrics` endpoint are documented in
 [llama.cpp's server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+The **Kill all llama-server.exe** action requires an explicit modal acknowledgement.
+It persists every managed definition as disabled/not-desired, synchronizes that
+state with the supervisor, then invokes Windows `taskkill.exe` by fixed image
+name without a shell to stop managed and unmanaged matches. Definitions remain
+disabled across dashboard/supervisor restarts; an owner must explicitly enable
+a managed definition to re-arm it. If supervisor acknowledgement or the
+system-wide kill fails, the endpoint reports failure and leaves managed
+definitions disabled rather than risking an autorestart loop.
 Hugging Face IDs use `-hf`; dedicated UI controls map to the corresponding
 short/long CLI flags, and remaining arguments retain the free-form editor.
 The authenticated server list suggests an executable from saved definitions,
