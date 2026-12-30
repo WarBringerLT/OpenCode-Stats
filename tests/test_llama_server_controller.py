@@ -8,9 +8,9 @@ import unittest
 from unittest.mock import patch
 
 from llama_server_controller import (CompressedLogBuffer, LlamaServerController, build_command,
-                                     find_llama_server_executable, inspect_llama_executable,
-                                     parse_llama_help, parse_metrics,
-                                     validate_server)
+                                      find_llama_server_executable, inspect_llama_executable,
+                                      parse_active_slots, parse_llama_help, parse_metrics,
+                                      validate_server)
 from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
 
@@ -32,6 +32,13 @@ def server(**overrides):
 
 
 class LlamaServerControllerTests(unittest.TestCase):
+    def test_slot_parser_counts_only_valid_processing_flags(self):
+        self.assertEqual(parse_active_slots(
+            '[{"is_processing":false},{"is_processing":true},{"is_processing":false}]'), 1)
+        self.assertEqual(parse_active_slots("[]"), 0)
+        self.assertIsNone(parse_active_slots('{"is_processing":false}'))
+        self.assertIsNone(parse_active_slots('[{"is_processing":"false"}]'))
+
     def test_compressed_log_buffer_keeps_bounded_ordered_tail(self):
         logs = CompressedLogBuffer(max_lines=1000, chunk_lines=16)
         repeated = "main: loading model metadata and tensor layers"
@@ -200,6 +207,68 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(controller.snapshot(first)["status"], "suspended")
         self.assertEqual(controller.snapshot(second)["status"], "running")
 
+    def test_ready_model_limit_uses_slots_without_metrics_and_does_not_count_sleeping_models(self):
+        class Process:
+            def __init__(self): self.alive = True; self.pid = 123
+            def poll(self): return None if self.alive else 0
+
+        controller = LlamaServerController()
+        first = server(id="first")
+        second = server(id="second", name="Second")
+        first_runtime = controller._entry(first)
+        first_runtime["process"] = Process()
+        first_runtime["status"] = "running"
+        first_runtime["metrics"].update(slots_available=True, active_requests=0)
+        starts, stops = [], []
+
+        def fake_start(item, manager=None):
+            runtime = controller._entry(item)
+            runtime["process"] = Process()
+            runtime["status"] = "running"
+            starts.append(item["id"])
+            return controller.snapshot(item)
+
+        def fake_stop(item):
+            runtime = controller._entry(item)
+            runtime["process"].alive = False
+            runtime["status"] = "stopped"
+            stops.append(item["id"])
+            return controller.snapshot(item)
+
+        manager = {"max_active": 1, "mode": "switch", "idle_seconds": 60}
+        with patch.object(controller, "start", side_effect=fake_start), \
+             patch.object(controller, "stop", side_effect=fake_stop):
+            controller.request_start("second", [first, second], manager)
+            first_runtime["process"] = Process()
+            first_runtime["metrics"]["sleeping"] = True
+            controller._entry(second)["process"].alive = False
+            controller.request_start("second", [first, second], manager)
+        self.assertEqual(stops, ["first"])
+        self.assertEqual(starts, ["second", "second"])
+
+    def test_slot_activity_overrides_conflicting_metrics_when_selecting_victim(self):
+        class Process:
+            pid = 123
+            def poll(self): return None
+
+        controller = LlamaServerController()
+        first = server(id="first")
+        second = server(id="second", name="Second")
+        runtime = controller._entry(first)
+        runtime["process"] = Process()
+        runtime["status"] = "running"
+        runtime["metrics"].update(
+            available=True, values={"requests_processing": 0},
+            slots_available=True, active_requests=1)
+        stopped = []
+        with patch.object(controller, "stop", side_effect=lambda item: stopped.append(item["id"])), \
+             patch.object(controller, "start") as start:
+            controller.request_start("second", [first, second],
+                                     {"max_active": 1, "mode": "switch", "idle_seconds": 60})
+        self.assertEqual(stopped, [])
+        start.assert_not_called()
+        self.assertEqual(controller.snapshot(second)["status"], "suspended")
+
     def test_reconcile_serializes_concurrent_capacity_decisions(self):
         controller = LlamaServerController()
         entered = threading.Event()
@@ -245,6 +314,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         runtime["process"] = Process()
         opener = type("Opener", (), {"open": lambda self, url, timeout:
             Response(b'{"is_sleeping":true}') if url.endswith("/props") else
+            Response(b'[{"is_processing":false}]') if url.endswith("/slots") else
             Response(b"llamacpp:prompt_tokens_seconds 32.5\n"
                      b"llamacpp:predicted_tokens_seconds 8.25\n")})()
         with patch("llama_server_controller.build_opener", return_value=opener) as build:
@@ -254,10 +324,45 @@ class LlamaServerControllerTests(unittest.TestCase):
         snapshot = controller.snapshot(entry)
         self.assertTrue(snapshot["metrics"]["available"])
         self.assertTrue(snapshot["metrics"]["sleeping"])
+        self.assertTrue(snapshot["metrics"]["slots_available"])
+        self.assertEqual(snapshot["metrics"]["active_requests"], 0)
         self.assertEqual(snapshot["metrics"]["values"]["pp_tps"], 32.5)
         runtime["process"] = None
         controller.poll_metrics(entry)
         self.assertFalse(controller.snapshot(entry)["metrics"]["available"])
+
+    def test_slot_poll_proves_idle_without_speed_metrics(self):
+        class Process:
+            pid = 456
+            def poll(self): return None
+
+        class Response:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, limit): return self.body
+
+        entry = server(args={"port": 9001, "ctx-size": 65536})
+        controller = LlamaServerController()
+        controller._entry(entry)["process"] = Process()
+        urls = []
+
+        def open_url(url, timeout):
+            urls.append(url)
+            if url.endswith("/props"):
+                return Response(b'{"is_sleeping":false}')
+            return Response(b'[{"is_processing":false},{"is_processing":true}]')
+
+        opener = type("Opener", (), {"open": lambda self, url, timeout: open_url(url, timeout)})()
+        with patch("llama_server_controller.build_opener", return_value=opener):
+            controller.poll_metrics(entry)
+        metrics = controller.snapshot(entry)["metrics"]
+        self.assertTrue(metrics["slots_available"])
+        self.assertEqual(metrics["active_requests"], 1)
+        self.assertFalse(metrics["enabled"])
+        self.assertFalse(metrics["available"])
+        self.assertEqual(urls, ["http://127.0.0.1:9001/props",
+                                "http://127.0.0.1:9001/slots"])
 
     def test_local_model_uses_model_option(self):
         with tempfile.TemporaryDirectory() as folder:
