@@ -1529,7 +1529,7 @@ async function loadSiteAccess(){
      text($("#site-access-advice"),siteAccessAdvice(select.value));
      text($("#site-access-current"),`Running: https://${state.active.host}:${state.active.port} · Saved: https://${state.saved.host}:${state.saved.port}`);
      text($("#site-access-status"),select.value
-       ?state.overridden?"Environment variables control this server. Remove the overrides before editing Site Access."
+       ?state.overridden?"Environment overrides (OPENCODE_STATS_HOST/OPENCODE_STATS_PORT) control this server. Remove them and restart to edit Site access."
          :state.saved.host!==state.active.host||state.saved.port!==state.active.port
            ?"Saved changes are waiting for a restart.":""
        :"Saved address is no longer available on this computer. Choose a current interface.");

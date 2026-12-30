@@ -3,6 +3,7 @@ import datetime
 import ipaddress
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 from cryptography import x509
@@ -14,17 +15,50 @@ from scripts.create_tls import create_tls
 from site_access import interface_addresses
 
 
-def ensure_leaf_addresses(directory, host):
-    """Reissue only the generated server cert if the new bind needs more SANs."""
-    directory = Path(directory)
-    cert_path = directory / "server.crt"
-    leaf = x509.load_pem_x509_certificate(cert_path.read_bytes())
+def desired_addresses(host):
+    """SAN IPs a bind needs: loopback always, plus the bind IP or, for the
+    wildcard, every currently assigned interface address."""
     desired = {"127.0.0.1", "::1"}
     if host == "0.0.0.0":
         desired.update(item["host"] for item in interface_addresses()
                        if item["host"] not in {"127.0.0.1", "0.0.0.0"})
     else:
         desired.add(host)
+    return desired
+
+
+def covered_addresses(cert_path):
+    """SAN IP addresses in a certificate; None when it is missing or unparseable."""
+    try:
+        leaf = x509.load_pem_x509_certificate(Path(cert_path).read_bytes())
+    except (OSError, ValueError):
+        return None
+    try:
+        return {str(ip) for ip in leaf.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)}
+    except x509.ExtensionNotFound:
+        return set()
+
+
+def warn_custom_cert_coverage(certfile, host):
+    """Advisory check for supplied certificates; never rewrites them."""
+    covered = covered_addresses(certfile)
+    if covered is None:
+        return  # Hypercorn reports unreadable credentials itself.
+    missing = sorted(desired_addresses(host) - covered)
+    if missing:
+        print(f"Warning: the configured TLS certificate does not cover {', '.join(missing)}. "
+              "Browsers will warn on those addresses. Generate the certificate for every "
+              "address clients use, or remove OPENCODE_STATS_TLS_CERT/OPENCODE_STATS_TLS_KEY "
+              "and let Site access manage .tls/ credentials automatically.", file=sys.stderr)
+
+
+def ensure_leaf_addresses(directory, host):
+    """Reissue only the generated server cert if the new bind needs more SANs."""
+    directory = Path(directory)
+    cert_path = directory / "server.crt"
+    leaf = x509.load_pem_x509_certificate(cert_path.read_bytes())
+    desired = desired_addresses(host)
     try:
         current = {str(ip) for ip in leaf.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)}
@@ -76,6 +110,7 @@ def server_credentials(directory, host, certfile=None, keyfile=None):
     if bool(certfile) != bool(keyfile):
         raise ValueError("Set both OPENCODE_STATS_TLS_CERT and OPENCODE_STATS_TLS_KEY.")
     if certfile:
+        warn_custom_cert_coverage(certfile, host)
         return str(certfile), str(keyfile)
     directory = Path(directory)
     if not directory.exists():

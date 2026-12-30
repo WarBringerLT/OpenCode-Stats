@@ -2,37 +2,33 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — Site access settings are implemented and locally verified; the feature branch's commits are still unpushed.
+active — Site access certificate-coverage hardening implemented and verified on `fix/site-access-cert-guidance`; PR pending auto-merge and release.
 
 ## Goal
-- **Objective:** Let the owner choose the HTTPS bind address (loopback, one active IPv4 interface including VPN, or `0.0.0.0`) and port in a new Site access Configuration tab, with warnings before saving, a separate restart prompt, and a new site certificate under the same CA when the IP changes.
-- **Verify:** Full Python suite, compileall, JS syntax/logic checks, browser preview of the two-step confirmation flow, and a staged-path audit that excludes certificates, keys and data.
-- **Scope:** `site_access.py` (new), `app.py`, `run.py`, `tls_manager.py`, watchdog/owner-reset scripts, Configuration UI/CSS, tests, README, architecture docs. Do not touch OpenCode's source database; keep `.tls/` material out of Git.
+- **Objective:** Fix the reported Site access issues (picker not reflecting the live bind, Review button unclickable, untrusted CA) and make a `0.0.0.0` bind serve a leaf certificate covering every current interface IP, with docs that prevent the same confusion.
+- **Verify:** Full Python suite, compileall, node checks, `git diff --check`; live server verified on `0.0.0.0:8787` with a reissued SAN-complete certificate and an unlocked Site access UI.
+- **Scope:** `tls_manager.py`, `static/js/site.js`, README/architecture docs, tests, PROGRESS.md. Never rewrite custom certificates; keep `.tls/`, keys and `data/` out of git; no CA installed on the owner's main machine (owner tests from other devices).
 
 ## Decisions
-- Site access lives in the existing encrypted app configuration (`site_access` key, v1 config AAD); explicit `OPENCODE_STATS_HOST`/`OPENCODE_STATS_PORT` env overrides win for recovery and lock the UI editor.
-- Only loopback, wildcard, or currently assigned up IPv4 interfaces are selectable; saved values are validated against the live interface list on save and on the startup read.
-- When the bind IP needs new SANs, reissue only the public leaf certificate under the existing local CA (CA cert/key and server key untouched, atomic replace); custom TLS certificates are never rewritten.
-- Site access has its own reviewed save flow (confirm dialog → save → separate restart prompt), apart from the general Configuration save.
-- IPv6 stays an env-override-only path (bracketed Hypercorn bind, family-aware probes); the UI lists IPv4.
+- The live misconfiguration was the README env-override recipe (`OPENCODE_STATS_HOST/PORT/TLS_CERT/KEY` in the launch shell): overrides lock the UI and skip leaf reissuance -> fixed live by writing `site_access=0.0.0.0:8787` into the encrypted config and restarting without overrides (backup kept in Temp); overrides remain a recovery path, but custom-cert SAN gaps now warn at startup.
+- Owner tests from a laptop and an Android phone; the CA is intentionally not installed on the main machine — CA installs are per-device owner actions.
+- Custom certificates stay never-rewritten: a startup warning lists uncovered bind/interface addresses instead of failing or reissuing.
 
 ## Key files / sources
-- `site_access.py` — interface enumeration, validation, read-only encrypted startup read, env overrides.
-- `app.py` — `/api/site-access` GET/PUT, settings normalization, active-bind status.
-- `tls_manager.py` — `ensure_leaf_addresses` (SAN reissuance under the CA), hooked into `server_credentials`.
-- `run.py`, `scripts/windows_autostart.py`, `scripts/reset_owner.py` — bind-aware launch, watchdog probe and stopped-service check.
-- `templates/index.html`, `static/js/site.js`, `static/css/configuration.css` — tab, dialogs, responsive layout.
-- `tests/test_tls.py`, `tests/test_app.py`, `tests/test_charts.js` — coverage.
+- `tls_manager.py` — `desired_addresses`, `covered_addresses`, `warn_custom_cert_coverage`; `server_credentials` warns on custom-cert SAN gaps.
+- `static/js/site.js` — overridden-state message now names the env overrides and the restart step.
+- `README.md`, `docs/architecture.md` — manual-credential trade-offs, startup warning, generated-credential auto-coverage for `0.0.0.0`.
+- `tests/test_tls.py` — advisory-warning coverage (uncovered, covered, missing file, never rewrites).
 
 ## Done (verified)
-- [x] Prior effort closed: guarded native `/slots` polling merged as PR #44 (`944f105`, `57ca96c`).
-- [x] CA download onboarding, certificate/release exclusion, Configuration tabs and the snowfall card committed locally (`f7f1469`, `5cbe660`, `f3c3b51`, `2d33a64`) — unpushed.
-- [x] Site access implemented: interface/port picker with per-address risk advice, encrypted save with availability pre-check, startup bind, leaf reissuance, watchdog/reset port awareness. 101 tests OK, `compileall`, `node --check`, chart/config logic tests and `git diff --check` pass; browser preview confirmed the review and restart dialogs, tab switching and responsive layout; staged-path audit found no certificates, keys or data files.
+- [x] Prior effort closed: CA download onboarding + Site access shipped as PR #45 (`118dc07`), released v1.6.5 — Verified by: release tag containing the merge commit.
+- [x] Live server fixed: clean restart without env overrides, saved bind `0.0.0.0:8787`, `server.crt` reissued with SANs for all 8 current addresses, Site access UI unlocked — Verified by: process env inspection, cert SAN parse, `/api/status` over TLS.
+- [x] Hardening implemented: custom-cert coverage warning, clearer overridden UI message, docs, tests — Verified by: 102 tests OK, compileall, `node --check`, chart tests, `git diff --check`.
 
 ## Failed / blocked (do not repeat)
-- One earlier full-suite run hit a SQLite handle leak in a new test (fixed by closing the handle) plus an intermittent HTTPS startup failure; isolated and subsequent full runs pass.
+- An earlier CA install never reached this machine's stores (fingerprint absent from every store) -> never assume a CA install succeeded without verifying the store; treat it as a per-device owner action.
 
 ## Next
-1. Owner decision: push `feat/ca-download-onboarding` (5 local commits) and open/update its PR, or hold.
-2. After merge, let the release workflow publish; if Actions cannot, use the `Build-Release.bat` fallback after checking existing tags.
-<!-- When complete, set Status to complete and replace these steps with “None — complete.” -->
+1. After the PR auto-merges and the release workflow publishes, verify the tag, then confirm the laptop/Android devices trust the CA and connect without warnings.
+2. Optional housekeeping with owner approval: delete orphaned remote `feat/ca-download-onboarding` head (`02a1d13`); clean temp diagnostics.
+<!-- When complete, set Status to complete and replace these steps with "None — complete." -->
