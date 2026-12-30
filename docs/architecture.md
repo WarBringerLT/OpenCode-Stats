@@ -139,7 +139,10 @@ name without a shell to stop managed and unmanaged matches. Definitions remain
 disabled across dashboard/supervisor restarts; an owner must explicitly enable
 a managed definition to re-arm it. If supervisor acknowledgement or the
 system-wide kill fails, the endpoint reports failure and leaves managed
-definitions disabled rather than risking an autorestart loop.
+definitions disabled rather than risking an autorestart loop. After a successful
+kill, the detached supervisor is shut down so a later explicit start lazily
+loads the current scheduler code rather than reusing a stale process that
+survived a dashboard update.
 Hugging Face IDs use `-hf`; dedicated UI controls map to the corresponding
 short/long CLI flags, and remaining arguments retain the free-form editor.
 The authenticated server list suggests an executable from saved definitions,

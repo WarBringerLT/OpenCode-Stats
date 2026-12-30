@@ -365,12 +365,14 @@ class DashboardTests(unittest.TestCase):
                        events.append("kill"),
                        (True, "Windows terminated all matching llama-server.exe processes."))[1]) as kill, \
              patch.object(controller, "reconcile",
-                           side_effect=lambda *args: events.append("disarm")) as reconcile:
+                           side_effect=lambda *args: events.append("disarm")) as reconcile, \
+             patch.object(controller, "shutdown",
+                           side_effect=lambda: events.append("shutdown"), create=True):
             result_status, result = session.post("/api/llm-servers/kill-all", {"confirm": True})
         self.assertEqual(result_status, 200)
         self.assertEqual(result["managed_servers_disabled"], 2)
         kill.assert_called_once_with()
-        self.assertEqual(events, ["disarm", "kill"])
+        self.assertEqual(events, ["disarm", "kill", "shutdown"])
         self.assertTrue(all(not item["enabled"] and not item["desired_running"]
                             for item in reconcile.call_args.args[0]))
         saved = session.get("/api/llm-servers")[1]["servers"]
