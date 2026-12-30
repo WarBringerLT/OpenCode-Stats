@@ -188,7 +188,11 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   Set a ready-model limit and choose **Native sleep** (llama.cpp releases model
   memory after idle time and reloads on the next request) or **Dashboard switch**
   (an idle process is stopped before another starts). A process with an in-flight
-  request is never selected for automatic switching. **Collect speed stats**
+  request is never selected for automatic switching; the supervisor checks
+  llama-server's local `/slots` state even when speed stats are disabled.
+  Sleeping native-mode servers are recognized as not occupying a ready-model
+  slot. If you change the native idle delay for an already running server, use
+  **Restart** to apply it. **Collect speed stats**
   enables llama.cpp's local `/metrics` endpoint and shows its average prompt
   processing and generation tokens/second; unsupported older builds show no
   rates. The ready-model limit applies to processes managed here; it does not

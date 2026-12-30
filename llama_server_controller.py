@@ -461,6 +461,19 @@ def parse_metrics(text: str) -> dict:
     return result
 
 
+def parse_active_slots(text: str) -> int | None:
+    """Return the number of processing slots, or None when /slots is unsupported."""
+    try:
+        slots = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(slots, list) or any(
+            not isinstance(slot, dict) or not isinstance(slot.get("is_processing"), bool)
+            for slot in slots):
+        return None
+    return sum(slot["is_processing"] for slot in slots)
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -501,8 +514,9 @@ class LlamaServerController:
                 "status": "stopped", "process": None, "logs": CompressedLogBuffer(),
                 "error": "", "retry_at": 0.0, "launched_at": 0.0,
                 "last_requested": 0.0, "metrics": {"enabled": False, "available": False,
-                                                   "values": {}, "sampled_at": None,
-                                                   "sleeping": None},
+                                                    "values": {}, "sampled_at": None,
+                                                    "sleeping": None, "slots_available": False,
+                                                    "active_requests": None},
             })
 
     def _log(self, runtime: dict, line: str) -> None:
@@ -572,7 +586,8 @@ class LlamaServerController:
             runtime["status"] = "starting"
             runtime["metrics"] = {"enabled": server["args"].get("metrics") is True,
                                   "available": False, "values": {},
-                                  "sampled_at": None, "sleeping": None}
+                                  "sampled_at": None, "sleeping": None,
+                                  "slots_available": False, "active_requests": None}
         try:
             command = build_command(launch_server)
             env = {**os.environ, **server.get("env", {})}
@@ -687,7 +702,14 @@ class LlamaServerController:
                 process = self._runtime[server["id"]]["process"]
                 return process is not None and process.poll() is None
 
-        running = [server for server in eligible if is_running(server)]
+        def is_awake(server):
+            with self._lock:
+                sleeping = self._runtime[server["id"]]["metrics"].get("sleeping") is True
+            return is_running(server) and not sleeping
+
+        # A sleeping native-mode process is still available to wake on demand,
+        # but it has released model memory and does not consume a ready slot.
+        running = [server for server in eligible if is_awake(server)]
         order = {server["id"]: index for index, server in enumerate(eligible)}
         with self._lock:
             pending_requests = [
@@ -717,8 +739,13 @@ class LlamaServerController:
                 with self._lock:
                     runtime = self._runtime[server["id"]]
                     metrics = runtime["metrics"]
-                    idle = (metrics.get("available")
-                            and metrics.get("values", {}).get("requests_processing") == 0)
+                    if metrics.get("sleeping") is True:
+                        idle = True
+                    elif metrics.get("slots_available"):
+                        idle = metrics.get("active_requests") == 0
+                    else:
+                        idle = (metrics.get("available")
+                                and metrics.get("values", {}).get("requests_processing") == 0)
                 if not idle:
                     safe_slots = False
                     break
@@ -742,8 +769,9 @@ class LlamaServerController:
                 with self._lock:
                     runtime["status"] = "suspended"
                     runtime["error"] = (
-                        "Waiting for a model slot. A running server must report no active requests "
-                        "before it can be paused; enable speed stats or stop it manually."
+                        "Waiting for a model slot. The supervisor could not verify that another "
+                        "server is idle; enable speed stats, use a build with /slots support, or "
+                        "stop it manually."
                     )
                 continue
             if time.monotonic() < retry_at:
@@ -770,7 +798,8 @@ class LlamaServerController:
                 pid, logs, error = None, [], ""
                 metrics = {"enabled": server.get("args", {}).get("metrics") is True,
                            "available": False, "values": {}, "sampled_at": None,
-                           "sleeping": None}
+                           "sleeping": None, "slots_available": False,
+                           "active_requests": None}
             else:
                 process = runtime["process"]
                 alive = process is not None and process.poll() is None
@@ -786,12 +815,13 @@ class LlamaServerController:
                 error = runtime["error"]
                 metrics = dict(runtime.get("metrics", {}))
                 if not alive:
-                    metrics.update(available=False, values={}, sampled_at=None, sleeping=None)
+                    metrics.update(available=False, values={}, sampled_at=None, sleeping=None,
+                                   slots_available=False, active_requests=None)
             return {**server, "status": status, "pid": pid, "logs": logs, "error": error,
                     "metrics": metrics}
 
     def poll_metrics(self, server: dict) -> None:
-        """Poll only the managed child's loopback endpoint; never follow redirects or proxies."""
+        """Poll local sleep/slot state and optional metrics; never follow redirects or proxies."""
         server_id = server.get("id")
         if not isinstance(server_id, str):
             return
@@ -802,30 +832,47 @@ class LlamaServerController:
             process = runtime["process"]
             if process is None or process.poll() is not None:
                 runtime["metrics"] = {"enabled": enabled, "available": False,
-                                      "values": {}, "sampled_at": None, "sleeping": None}
+                                      "values": {}, "sampled_at": None, "sleeping": None,
+                                      "slots_available": False, "active_requests": None}
                 return
             port = args.get("port")
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             return
         opener = build_opener(ProxyHandler({}), _NoRedirect())
         sleeping, values, available = None, {}, False
+        slots_available, active_requests = False, None
         try:
             with opener.open(f"http://127.0.0.1:{port}/props", timeout=METRICS_TIMEOUT) as response:
                 import json
                 props = json.loads(response.read(64_000).decode("utf-8"))
                 if isinstance(props, dict) and isinstance(props.get("is_sleeping"), bool):
                     sleeping = props["is_sleeping"]
-            if enabled:
+        except (OSError, URLError, HTTPError, ValueError, TypeError):
+            pass
+        if sleeping is True:
+            # /props is sleep-safe; /slots could wake a sleeping model.
+            slots_available, active_requests = True, 0
+        elif sleeping is False:
+            try:
+                with opener.open(f"http://127.0.0.1:{port}/slots", timeout=METRICS_TIMEOUT) as response:
+                    active_requests = parse_active_slots(
+                        response.read(256_000).decode("utf-8", "replace"))
+                slots_available = active_requests is not None
+            except (OSError, URLError, HTTPError, ValueError, TypeError):
+                pass
+        if enabled:
+            try:
                 with opener.open(f"http://127.0.0.1:{port}/metrics", timeout=METRICS_TIMEOUT) as response:
                     values = parse_metrics(response.read(256_000).decode("utf-8", "replace"))
                 available = "pp_tps" in values or "tg_tps" in values
-        except (OSError, URLError, HTTPError, ValueError, TypeError):
-            pass
+            except (OSError, URLError, HTTPError, ValueError, TypeError):
+                pass
         with self._lock:
             if runtime["process"] is process:
                 runtime["metrics"] = {"enabled": enabled, "available": available,
                                       "values": values, "sampled_at": int(time.time() * 1000),
-                                      "sleeping": sleeping}
+                                      "sleeping": sleeping, "slots_available": slots_available,
+                                      "active_requests": active_requests}
 
     def forget(self, server_id: str) -> None:
         with self._lock:
