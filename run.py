@@ -30,4 +30,6 @@ if __name__ == "__main__":
     print(f"OpenCode Stats: https://{host}:{port}")
     if not os.environ.get("OPENCODE_STATS_TLS_CERT"):
         print("Trust .tls/ca.crt on each client before opening the dashboard.")
-    asyncio.run(serve(AsyncioWSGIMiddleware(create_app(), max_body_size=16384), config))
+    asyncio.run(serve(AsyncioWSGIMiddleware(
+        create_app(ca_cert_path=Path(certfile).with_name("ca.crt"),
+                   tls_cert_path=certfile), max_body_size=16384), config))

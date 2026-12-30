@@ -12,6 +12,7 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
   <link rel="stylesheet" href="/static/css/site.css?v={{ assets['css/site.css']|default(version, true) }}">
+  <link rel="stylesheet" href="/static/css/ca-onboarding.css?v={{ assets['css/ca-onboarding.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/update-settings.css?v={{ assets['css/update-settings.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/monitor.css?v={{ assets['css/monitor.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/llm-servers.css?v={{ assets['css/llm-servers.css']|default(version, true) }}">
@@ -58,10 +59,29 @@
           <button id="auth-submit" class="primary full" type="submit"><span>Unlock dashboard</span><span>↗</span></button>
         </form>
         <div class="auth-hint"><span>◈</span> Protected by a one-time challenge. Sessions end when the tab closes unless you trust this device.</div>
+        <button id="ca-open" class="ca-open hidden" type="button">Set up trusted HTTPS on this device ↗</button>
       </div>
       <div class="auth-bottom">OPEN SOURCE, PERSONAL BY DESIGN <span>✴</span> 2026</div>
     </section>
   </main>
+
+  <dialog id="ca-dialog" class="ca-dialog" aria-labelledby="ca-title">
+    <div class="ca-header"><div><div class="eyebrow">DEVICE SETUP</div><h2 id="ca-title">Trust this workspace</h2></div><button id="ca-close" type="button" aria-label="Close certificate instructions" autofocus>✕</button></div>
+    <p>Install this workspace's <strong>public CA certificate</strong> on your device to make its HTTPS connection trusted. This does not install the site as an app or expose any private keys.</p>
+    <p class="ca-warning">Only install a CA you trust. A fingerprint shown by this untrusted page is not independent proof: verify it against the CA on your server through a separate trusted channel before installing.</p>
+    <div class="ca-download"><a href="/ca.crt" download="opencode-stats-ca.crt">Download CA certificate (.crt) ↓</a><div>SHA-256 certificate fingerprint:<br><code id="ca-fingerprint"></code></div></div>
+    <div class="ca-tabs" aria-label="Choose device instructions">
+      <button type="button" data-ca-os="windows" aria-pressed="false">Windows</button>
+      <button type="button" data-ca-os="ubuntu" aria-pressed="false">Linux (Ubuntu)</button>
+      <button type="button" data-ca-os="android" aria-pressed="false">Android</button>
+      <button type="button" data-ca-os="ios" aria-pressed="false">iOS / iPadOS</button>
+    </div>
+    <section class="ca-guide" data-ca-guide="windows" hidden><h3>Windows</h3><ol><li>Download the CA certificate and verify its fingerprint independently.</li><li>Open the file, choose <strong>Install Certificate</strong>, then <strong>Current User</strong>.</li><li>Choose <strong>Place all certificates in the following store → Trusted Root Certification Authorities</strong> and confirm the trust warning.</li><li>Close and reopen your browser, then visit the same HTTPS address without bypassing a warning.</li></ol></section>
+    <section class="ca-guide" data-ca-guide="ubuntu" hidden><h3>Linux (Ubuntu)</h3><ol><li>Download and independently verify the CA certificate.</li><li>Copy <code>opencode-stats-ca.crt</code> to <code>/usr/local/share/ca-certificates/</code> with administrator privileges and run <code>sudo update-ca-certificates</code>.</li><li>Restart your browser and revisit the same HTTPS address. Some browsers, including Snap-installed browsers, may need their own trust configuration.</li></ol></section>
+    <section class="ca-guide" data-ca-guide="android" hidden><h3>Android</h3><ol><li>Download the CA certificate and verify it against your server using another trusted channel.</li><li>In Android <strong>Settings</strong>, search for <strong>Install certificate</strong>, choose <strong>CA certificate</strong>, and select the downloaded file. Menu names vary by phone.</li><li>Reopen Chrome at the exact HTTPS address and check there is no certificate warning before trying <strong>Install app</strong>.</li></ol></section>
+    <section class="ca-guide" data-ca-guide="ios" hidden><h3>iOS / iPadOS</h3><ol><li>Download the CA certificate in Safari and verify it independently.</li><li>Open the downloaded certificate and follow the device prompt to install the certificate profile in <strong>Settings</strong>. If Safari only saves a file, open it from Files or transfer it from a trusted computer.</li><li>Go to <strong>Settings → General → About → Certificate Trust Settings</strong> and enable full trust for this root.</li><li>Return to the HTTPS site without bypassing a warning; use <strong>Share → Add to Home Screen</strong> if desired.</li></ol></section>
+    <p class="ca-footer">If the warning persists, check that the server certificate covers the exact IP or hostname in your address bar. Installing the CA cannot fix a mismatched address or expired certificate.</p>
+  </dialog>
 
   <div id="app" class="app-shell hidden">
     <aside id="sidebar" class="sidebar">

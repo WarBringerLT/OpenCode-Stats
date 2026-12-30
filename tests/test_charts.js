@@ -9,6 +9,13 @@ const context = vm.createContext({document:{addEventListener(){}}, TextEncoder, 
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/js/site.js"),"utf8"),context);
 const run = code => vm.runInContext(code,context);
 
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Linux; Android 16)","Linux",5)'),"android");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (iPhone; CPU iPhone OS)","iPhone",5)'),"ios");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Macintosh)","MacIntel",5)'),"ios");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Windows NT 10.0)","Win32",0)'),"windows");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (X11; Linux x86_64)","Linux",0)'),"ubuntu");
+assert.equal(run('suggestedCaOs("Unknown","Unknown",0)'),null);
+
 assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
 assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
 assert.equal(run("compactGrowing(999000000)"),"999M");

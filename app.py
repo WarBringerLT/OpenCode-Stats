@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import hashlib
 import hmac
 import ipaddress
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -23,11 +24,13 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from flask import Flask, g, jsonify, render_template, request
+from flask import Flask, g, jsonify, render_template, request, send_file
 
 from analytics import read_day, read_stats
 from llama_server_controller import (LlamaServerController, find_llama_server_executable,
@@ -267,7 +270,9 @@ def probe(url: str) -> dict:
                 "error": type(exc).__name__}
 
 
-def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True) -> Flask:
+def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True,
+               ca_cert_path: str | Path | None = None,
+               tls_cert_path: str | Path | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     try:
         app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -279,6 +284,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     except OSError:
         supervisor_version = "unknown"
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
+    ca_path = Path(ca_cert_path) if ca_cert_path is not None else None
+    tls_path = Path(tls_cert_path) if tls_cert_path is not None else None
     root.mkdir(parents=True, exist_ok=True)
     db_path = root / "stats.sqlite3"
     secret_path = root / "secret.key"
@@ -664,7 +671,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         # always fetches the new build, so a reload never serves stale CSS/JS.
         static_root = Path(__file__).resolve().parent / "static"
         versions = {}
-        for rel in ("css/site.css", "css/update-settings.css", "css/monitor.css",
+        for rel in ("css/site.css", "css/ca-onboarding.css", "css/update-settings.css", "css/monitor.css",
                     "css/llm-console.css", "js/site.js", "js/snow.js",
                     "js/llm-console.js", "favicon.svg"):
             try:
@@ -675,9 +682,45 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     assets = asset_versions()
 
+    def public_ca():
+        # A setup device cannot authenticate until it trusts TLS. Only the
+        # configured public CA certificate may be downloaded, never a key.
+        if account() is None or ca_path is None or tls_path is None:
+            return None
+        if ca_path.is_symlink() or tls_path.is_symlink():
+            return None
+        try:
+            data = ca_path.read_bytes()
+            leaf_data = tls_path.read_bytes()
+            if len(data) > 16_384 or len(leaf_data) > 16_384:
+                return None
+            cert = x509.load_pem_x509_certificate(data)
+            leaf = x509.load_pem_x509_certificate(leaf_data)
+            if not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+                return None
+            key = cert.public_key()
+            if leaf.issuer != cert.subject or not isinstance(key, ec.EllipticCurvePublicKey):
+                return None
+            key.verify(leaf.signature, leaf.tbs_certificate_bytes,
+                       ec.ECDSA(leaf.signature_hash_algorithm))
+            # Re-encode only the parsed certificate: never serve extra PEM
+            # blocks if a misconfigured ca.crt also contains a private key.
+            return cert.public_bytes(serialization.Encoding.PEM), cert
+        except (OSError, ValueError, InvalidSignature, x509.ExtensionNotFound):
+            return None
+
     @app.get("/")
     def index():
         return render_template("index.html", assets=assets, version=app_version)
+
+    @app.get("/ca.crt")
+    def download_ca():
+        result = public_ca()
+        if result is None:
+            return "", 404
+        return send_file(BytesIO(result[0]), mimetype="application/x-x509-ca-cert",
+                         as_attachment=True, download_name="opencode-stats-ca.crt",
+                         conditional=False)
 
     @app.get("/llm-console")
     def llama_console_page():
@@ -685,9 +728,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     @app.get("/api/status")
     def status():
+        ca = public_ca()
         return jsonify({"setup": account() is not None,
                         "recovery": recovery_row() is not None, "iterations": ITERATIONS,
-                        "version": app_version, "supervisor_version": supervisor_version})
+                        "version": app_version, "supervisor_version": supervisor_version,
+                        "ca_available": ca is not None,
+                        "ca_fingerprint": ca[1].fingerprint(hashes.SHA256()).hex() if ca else None})
 
     @app.post("/api/challenge")
     def challenge():

@@ -2728,6 +2728,26 @@ function ensureChartControls() {
     if(axis[index] && !axis[index].id) axis[index].id=id;
   });
 }
+function suggestedCaOs(agent,platform,touchPoints){
+  if (/iPad|iPhone|iPod/i.test(agent) || (platform==="MacIntel" && touchPoints>1)) return "ios";
+  if (/Android/i.test(agent)) return "android";
+  if (/Windows/i.test(agent)) return "windows";
+  if (/Linux/i.test(agent)) return "ubuntu";
+  return null; // Only a suggestion: the user can always select any device.
+}
+function initCaOnboarding(){
+  const dialog=$("#ca-dialog");
+  const tabs=[...dialog.querySelectorAll("[data-ca-os]")];
+  const guides=[...dialog.querySelectorAll("[data-ca-guide]")];
+  const select=os=>{
+    for(const tab of tabs) tab.setAttribute("aria-pressed",String(tab.dataset.caOs===os));
+    for(const guide of guides) guide.hidden=guide.dataset.caGuide!==os;
+  };
+  for(const tab of tabs) tab.addEventListener("click",()=>select(tab.dataset.caOs));
+  select(suggestedCaOs(navigator.userAgent,navigator.platform,navigator.maxTouchPoints));
+  $("#ca-open").addEventListener("click",()=>dialog.showModal());
+  $("#ca-close").addEventListener("click",()=>dialog.close());
+}
 document.addEventListener("DOMContentLoaded",async()=>{
   showLoading("Loading interface…", 22);
   ensureChartControls();
@@ -2742,6 +2762,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
     window.dispatchEvent(new CustomEvent("stats:snow-setting",{detail:{enabled}}));
   });
   $("#auth-form").addEventListener("submit",authenticate);
+  initCaOnboarding();
   const trustHelp = $("#trust-help");
   const setTrustHelp = open => {
     trustHelp.setAttribute("aria-expanded",String(open));
@@ -3004,6 +3025,9 @@ document.addEventListener("DOMContentLoaded",async()=>{
     serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
+    $("#ca-open").classList.toggle("hidden",!status.ca_available);
+    text($("#ca-fingerprint"),status.ca_fingerprint?
+      status.ca_fingerprint.match(/.{2}/g).join(":").toUpperCase():"Unavailable");
     $("#trust-option").classList.toggle("hidden",setupMode || recoveryMode);
     $("#recovery-group").classList.toggle("hidden",!recoveryMode);
     $("#recovery-code").required=recoveryMode;
