@@ -1,6 +1,7 @@
 import http.client
 from contextlib import closing
 import hmac
+import io
 import json
 import os
 from pathlib import Path
@@ -193,6 +194,35 @@ class TLSIntegrationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server_credentials(tls, "127.0.0.1", certfile="custom")
             self.assertEqual(("custom", "key"), server_credentials(tls, "127.0.0.1", "custom", "key"))
+
+    def test_custom_certificate_coverage_warning_is_advisory_and_never_rewrites(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tls = Path(temp) / "tls"
+            create_tls(tls, "192.168.0.102")
+            certfile, keyfile = str(tls / "server.crt"), str(tls / "server.key")
+            before = (tls / "server.crt").read_bytes()
+            interfaces = [{"host": "127.0.0.1"}, {"host": "192.168.0.102"},
+                          {"host": "192.168.196.81"}, {"host": "0.0.0.0"}]
+            with patch("tls_manager.interface_addresses", return_value=interfaces):
+                with patch("sys.stderr", new_callable=io.StringIO) as err:
+                    self.assertEqual(server_credentials(tls, "0.0.0.0", certfile, keyfile),
+                                     (certfile, keyfile))
+                    warning = err.getvalue()
+            self.assertIn("192.168.196.81", warning)
+            self.assertEqual((tls / "server.crt").read_bytes(), before)
+            covered = [{"host": "127.0.0.1"}, {"host": "192.168.0.102"}, {"host": "0.0.0.0"}]
+            with patch("tls_manager.interface_addresses", return_value=covered):
+                with patch("sys.stderr", new_callable=io.StringIO) as err:
+                    server_credentials(tls, "0.0.0.0", certfile, keyfile)
+                    self.assertEqual(err.getvalue(), "")
+            # A specific uncovered bind address also warns; missing files stay quiet.
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                server_credentials(tls, "10.9.8.7", certfile, keyfile)
+                self.assertIn("10.9.8.7", err.getvalue())
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(server_credentials(tls, "127.0.0.1", "missing.crt", "missing.key"),
+                                 ("missing.crt", "missing.key"))
+                self.assertEqual(err.getvalue(), "")
 
     def test_default_server_generates_and_serves_https(self):
         with tempfile.TemporaryDirectory() as temp:
