@@ -37,6 +37,8 @@ MAX_LOG_LINES = 1000
 DEFAULT_LOG_VIEW_LINES = 200
 RESTART_BACKOFF = 30
 METRICS_TIMEOUT = 0.5
+NATIVE_STANDBY_SLEEP_SECONDS = 5
+NATIVE_STANDBY_RESTART_COOLDOWN = 90
 ERROR_HINTS = (
     "failed to load model", "not enough memory", "out of memory",
     "failed to allocate", "error loading model", "error: ",
@@ -513,7 +515,9 @@ class LlamaServerController:
             return self._runtime.setdefault(server["id"], {
                 "status": "stopped", "process": None, "logs": CompressedLogBuffer(),
                 "error": "", "retry_at": 0.0, "launched_at": 0.0,
-                "last_requested": 0.0, "metrics": {"enabled": False, "available": False,
+                "last_requested": 0.0, "active_since": 0.0,
+                "standby_restart_pending": False, "standby_restart_until": 0.0,
+                "metrics": {"enabled": False, "available": False,
                                                     "values": {}, "sampled_at": None,
                                                     "sleeping": None, "slots_available": False,
                                                     "active_requests": None},
@@ -576,7 +580,10 @@ class LlamaServerController:
         if manager.get("mode", "native") == "native":
             idle = manager.get("idle_seconds", 60)
             if isinstance(idle, int) and not isinstance(idle, bool) and idle >= 5:
-                launch_args.setdefault("sleep-idle-seconds", idle)
+                if manager.get("_force_idle_seconds") is True:
+                    launch_args["sleep-idle-seconds"] = idle
+                else:
+                    launch_args.setdefault("sleep-idle-seconds", idle)
         launch_server = {**server, "args": launch_args}
         with self._lock:
             process = runtime["process"]
@@ -584,6 +591,12 @@ class LlamaServerController:
                 return self.snapshot(server)
             runtime["error"] = ""
             runtime["status"] = "starting"
+            runtime["active_since"] = 0.0
+            runtime["standby_restart_pending"] = manager.get("_force_idle_seconds") is True
+            runtime["standby_restart_until"] = (
+                time.monotonic() + NATIVE_STANDBY_RESTART_COOLDOWN
+                if runtime["standby_restart_pending"] else 0.0
+            )
             runtime["metrics"] = {"enabled": server["args"].get("metrics") is True,
                                   "available": False, "values": {},
                                   "sampled_at": None, "sleeping": None,
@@ -702,10 +715,14 @@ class LlamaServerController:
                 process = self._runtime[server["id"]]["process"]
                 return process is not None and process.poll() is None
 
-        # Native sleep is a per-server idle policy, not a ready-process pool:
-        # keep every desired child alive so each endpoint can wake independently
-        # and return to standby after its own idle timeout. The configured
-        # concurrent-model target is observational for direct endpoints.
+        order = {server["id"]: index for index, server in enumerate(eligible)}
+
+        # Keep every desired process available, but if more than the target are
+        # awake, restart the lowest-priority one with a short native sleep
+        # timeout. Never restart a model with an observed in-flight request;
+        # if no excess model is confirmed idle, defer until a later poll.
+        # Direct endpoints mean observation is reactive and requests may
+        # overlap before this reconciliation runs.
         if manager.get("mode", "native") == "native":
             now = time.monotonic()
             for server in eligible:
@@ -720,6 +737,56 @@ class LlamaServerController:
                     retry_at = self._runtime[server["id"]]["retry_at"]
                 if now >= retry_at:
                     self.start(server, manager)
+            awake = [
+                server for server in eligible
+                if is_running(server) and not self._is_sleeping(server["id"])
+            ]
+
+            def activity(server):
+                with self._lock:
+                    runtime = self._runtime[server["id"]]
+                    metrics = runtime["metrics"]
+                    requests = metrics.get("active_requests")
+                    confirmed = metrics.get("slots_available") is True
+                    if requests is None and metrics.get("available"):
+                        values = metrics.get("values", {})
+                        if "requests_processing" in values:
+                            requests = values["requests_processing"]
+                            confirmed = True
+                    return requests, confirmed, runtime.get("active_since", 0.0), \
+                        runtime["last_requested"], runtime.get("standby_restart_pending", False), \
+                        runtime.get("standby_restart_until", 0.0)
+
+            def native_priority(server):
+                requests, confirmed, active_since, requested, _, _ = activity(server)
+                return (
+                    confirmed and isinstance(requests, (int, float)) and requests > 0,
+                    active_since if active_since else requested,
+                    requested,
+                    -order[server["id"]],
+                )
+
+            awake.sort(key=native_priority, reverse=True)
+            excess = max(0, len(awake) - maximum)
+            victims = []
+            for server in reversed(awake[maximum:]):
+                if len(victims) >= excess:
+                    break
+                requests, confirmed, _, _, pending, restart_until = activity(server)
+                if pending or now < restart_until:
+                    continue
+                if not confirmed or not isinstance(requests, (int, float)):
+                    continue
+                if requests == 0:
+                    victims.append(server)
+            for server in victims:
+                self.stop(server)
+                standby_manager = {
+                    **manager,
+                    "idle_seconds": NATIVE_STANDBY_SLEEP_SECONDS,
+                    "_force_idle_seconds": True,
+                }
+                self.start(server, standby_manager)
             with self._lock:
                 stale = [sid for sid in self._runtime if sid not in active]
             for server_id in stale:
@@ -734,7 +801,6 @@ class LlamaServerController:
         # A sleeping native-mode process is still available to wake on demand,
         # but it has released model memory and does not consume a ready slot.
         running = [server for server in eligible if is_awake(server)]
-        order = {server["id"]: index for index, server in enumerate(eligible)}
         with self._lock:
             pending_requests = [
                 server for server in eligible
@@ -820,6 +886,7 @@ class LlamaServerController:
             if runtime is None:
                 status = "disabled" if not server.get("enabled") else "stopped"
                 pid, logs, error = None, [], ""
+                standby_pending = False
                 metrics = {"enabled": server.get("args", {}).get("metrics") is True,
                            "available": False, "values": {}, "sampled_at": None,
                            "sleeping": None, "slots_available": False,
@@ -838,11 +905,19 @@ class LlamaServerController:
                         else list(buffer)[-max(0, min(log_limit, MAX_LOG_LINES)):])
                 error = runtime["error"]
                 metrics = dict(runtime.get("metrics", {}))
+                standby_pending = runtime.get("standby_restart_pending", False)
                 if not alive:
                     metrics.update(available=False, values={}, sampled_at=None, sleeping=None,
                                    slots_available=False, active_requests=None)
+                    standby_pending = False
             return {**server, "status": status, "pid": pid, "logs": logs, "error": error,
+                    "standby_pending": standby_pending,
                     "metrics": metrics}
+
+    def _is_sleeping(self, server_id: str) -> bool:
+        with self._lock:
+            runtime = self._runtime.get(server_id)
+            return bool(runtime and runtime["metrics"].get("sleeping") is True)
 
     def poll_metrics(self, server: dict) -> None:
         """Poll local sleep/slot state and optional metrics; never follow redirects or proxies."""
@@ -897,6 +972,18 @@ class LlamaServerController:
                                       "values": values, "sampled_at": int(time.time() * 1000),
                                       "sleeping": sleeping, "slots_available": slots_available,
                                       "active_requests": active_requests}
+                observed_requests = active_requests
+                if observed_requests is None and available:
+                    observed_requests = values.get("requests_processing")
+                if observed_requests is not None:
+                    if observed_requests > 0:
+                        if runtime.get("active_since", 0.0) <= 0:
+                            runtime["active_since"] = time.monotonic()
+                    else:
+                        runtime["active_since"] = 0.0
+                if sleeping is True:
+                    runtime["standby_restart_pending"] = False
+                    runtime["standby_restart_until"] = 0.0
 
     def forget(self, server_id: str) -> None:
         with self._lock:

@@ -1526,7 +1526,7 @@ async function saveLlmManager() {
   const status=$("#llm-manager-status");
   const max=Number($("#llm-max-active").value);
   const idle=Number($("#llm-manager-idle-seconds").value);
-  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose a concurrent-model target from 1–32.");return;}
+  if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose a maximum from 1–32.");return;}
   if(!Number.isInteger(idle)||idle<5||idle>3600){text(status,"Sleep delay must be 5–3600 seconds.");return;}
   const button=$("#save-llm-manager");button.disabled=true;text(status,"Saving…");
   try{
@@ -1534,7 +1534,7 @@ async function saveLlmManager() {
       max_active:max,mode:$("#llm-manager-mode").value,idle_seconds:idle
     })});
     text(status,$("#llm-manager-mode").value==="native"
-      ?"Saved. Native sleep starts all enabled servers; idle delay applies when each server next starts. The processing target is observational for direct server endpoints."
+      ?"Saved. Native sleep starts all enabled servers; confirmed-idle excess awake servers are restarted with a short sleep delay. Busy or unverified models are not interrupted."
       :"Saved. The ready-model cap applies now; idle native-sleep settings apply when servers next start.");
     if(config) config.llm_manager=result.manager;
     await loadManagedServers();
@@ -1543,9 +1543,9 @@ async function saveLlmManager() {
 }
 function updateLlmManagerHelp(){
   const native=$("#llm-manager-mode").value==="native";
-  text($("#llm-max-active-label"),native?"CONCURRENT PROCESSING TARGET":"READY MODELS");
+  text($("#llm-max-active-label"),native?"MAX AWAKE MODELS":"READY MODELS");
   text($("#llm-max-active-help"),native
-    ?"Native sleep starts every enabled server; this target observes active models but cannot serialize requests sent directly to server ports."
+    ?"Native sleep starts every enabled server; confirmed-idle awake models above this limit are restarted with a short sleep delay. Busy or unverified models are not interrupted."
     :"Maximum simultaneously ready managed model processes; idle processes can be stopped before another starts.");
 }
 function healthState(sample) {
@@ -1835,6 +1835,7 @@ const LLM_STATUS={
   running:{label:"Running",cls:"running"},
   processing:{label:"Processing",cls:"processing"},
   standby:{label:"Standby",cls:"standby"},
+  standby_pending:{label:"Going to sleep",cls:"standby"},
   starting:{label:"Starting",cls:"starting"},
   stopped:{label:"Stopped",cls:"stopped"},
   suspended:{label:"Waiting for slot",cls:"suspended"},
@@ -1861,6 +1862,7 @@ function managedStatus(server){
   if(rawStatus==="disabled"||server?.enabled===false) return LLM_STATUS.disabled;
   const metrics=server?.metrics||{};
   if(Number(metrics.active_requests)>0) return LLM_STATUS.processing;
+  if(server?.standby_pending) return LLM_STATUS.standby_pending;
   if(metrics.sleeping===true) return LLM_STATUS.standby;
   return LLM_STATUS[rawStatus]||{label:rawStatus||"unknown",cls:"stopped"};
 }
@@ -1869,6 +1871,9 @@ function managedActivityNote(server){
   const active=Number(metrics.active_requests);
   if(Number.isFinite(active)&&active>0){
     return `Processing · ${active} active request slot${active===1?"":"s"}.`;
+  }
+  if(server?.standby_pending){
+    return "Standby requested · restarted with a short native sleep delay; waiting for sleep confirmation.";
   }
   if(metrics.sleeping===true){
     return "Standby · model memory released; the next request wakes this server.";
@@ -1883,15 +1888,18 @@ function managedActivityNote(server){
 }
 function updateManagedSummary(){
   const processing=managedServers.filter(server=>Number(server.metrics?.active_requests)>0).length;
+  const awake=managedServers.filter(server=>
+    ["running","starting"].includes(server.status)&&server.metrics?.sleeping!==true
+  ).length;
   const unverified=managedServers.filter(server=>
     server.status==="running"&&server.metrics?.sleeping!==true&&server.metrics?.slots_available!==true
   ).length;
   const target=Math.max(1,Number(llmManagerSettings.max_active)||1);
   const mode=llmManagerSettings.mode||"native";
   let summary=mode==="native"
-    ?`${processing} processing · ${managedServers.length} configured · target ${target}`
+    ?`${processing} processing · ${awake} awake · ${managedServers.length} configured · target ${target}`
     :`${managedServers.filter(server=>server.status==="running").length} ready · ${managedServers.length} configured · cap ${target}`;
-  if(mode==="native"&&processing>target) summary+=` · target exceeded`;
+  if(mode==="native"&&awake>target) summary+=` · standby transition`;
   if(mode==="native"&&unverified) summary+=` · ${unverified} unverified`;
   text($("#llm-managed-summary"),summary);
 }
@@ -2024,6 +2032,7 @@ async function loadLlmMetrics(){
       if(managed){
         managed.status=server.status;
         managed.metrics=server.metrics;
+        managed.standby_pending=server.standby_pending;
       }
       const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
       const values=server.metrics?.values||{};

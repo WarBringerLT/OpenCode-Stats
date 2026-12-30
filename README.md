@@ -185,14 +185,17 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   Then import the generated `data/llama-servers-import.json` in the LLM Servers
   page. Imports start disabled so you can review settings and enable models
   individually rather than unexpectedly loading several into memory at once.
-  Set a concurrent-model target and choose **Native sleep** (every enabled
+  Set a max-awake-model limit and choose **Native sleep** (every enabled
   server starts; llama.cpp releases its model memory after idle time and reloads
   on the next request) or **Dashboard switch** (an idle process is stopped
   before another starts). In native mode, `/slots` reports how many models are
-  processing, but the target is observational: clients call separate server
-  ports directly, so it cannot block overlapping requests. No active request
-  is interrupted to meet the target. If you change the native idle delay for an
-  already running server, use **Restart** to apply it. **Collect speed stats**
+  processing. When awake models exceed the target, the lowest-priority server
+  is restarted with a five-second native sleep delay. If every excess model is
+  processing, or activity cannot be verified, the manager defers restart rather
+  than interrupting inference.
+  Clients call separate server ports directly, so requests can overlap until
+  the one-second supervisor poll detects them. If you change the native idle
+  delay for an already running server, use **Restart** to apply it. **Collect speed stats**
   enables llama.cpp's local `/metrics` endpoint and shows its average prompt
   processing and generation tokens/second; unsupported older builds show no
   rates. The ready-model limit applies to processes managed here; it does not

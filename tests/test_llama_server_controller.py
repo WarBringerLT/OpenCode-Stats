@@ -246,7 +246,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(stops, ["first"])
         self.assertEqual(starts, ["second", "second"])
 
-    def test_native_sleep_starts_every_desired_server_and_does_not_suspend_processing(self):
+    def test_native_sleep_starts_all_and_restarts_idle_excess_with_short_sleep(self):
         class Process:
             def __init__(self, pid): self.alive = True; self.pid = pid
             def poll(self): return None if self.alive else 0
@@ -262,6 +262,7 @@ class LlamaServerControllerTests(unittest.TestCase):
             runtime["status"] = "running"
             runtime["metrics"]["sleeping"] = False
             starts.append((item["id"], manager["idle_seconds"]))
+            runtime["standby_restart_pending"] = manager.get("_force_idle_seconds") is True
             return controller.snapshot(item)
 
         def fake_stop(item):
@@ -273,12 +274,53 @@ class LlamaServerControllerTests(unittest.TestCase):
         with patch.object(controller, "start", side_effect=fake_start), \
              patch.object(controller, "stop", side_effect=fake_stop):
             controller.reconcile([first, second], manager)
-            controller.reconcile([first, second], manager)
             first_runtime = controller._entry(first)
             first_runtime["metrics"].update(slots_available=True, active_requests=1)
+            controller._entry(second)["metrics"].update(
+                slots_available=True, active_requests=0)
             controller.reconcile([first, second], manager)
-        self.assertEqual(starts, [("first", 300), ("second", 300)])
-        self.assertEqual(stops, [])
+            controller.reconcile([first, second], manager)
+        self.assertEqual(starts, [("first", 300), ("second", 300), ("second", 5)])
+        self.assertEqual(stops, ["second"])
+        self.assertEqual(controller.snapshot(first)["status"], "running")
+        self.assertEqual(controller.snapshot(second)["status"], "running")
+        self.assertTrue(controller.snapshot(second)["standby_pending"])
+
+    def test_native_sleep_does_not_interrupt_active_servers_when_target_is_exceeded(self):
+        class Process:
+            def __init__(self, pid): self.alive = True; self.pid = pid
+            def poll(self): return None if self.alive else 0
+
+        controller = LlamaServerController()
+        first, second = server(id="first"), server(id="second", name="Second")
+        for item, pid, active_since in ((first, 101, 10.0), (second, 102, 20.0)):
+            runtime = controller._entry(item)
+            runtime["process"] = Process(pid)
+            runtime["status"] = "running"
+            runtime["active_since"] = active_since
+            runtime["metrics"].update(slots_available=True, active_requests=1)
+        stopped, restarted = [], []
+
+        def stop(item):
+            stopped.append(item["id"])
+            controller._entry(item)["process"].alive = False
+            return controller.snapshot(item)
+
+        def start(item, manager):
+            restarted.append((item["id"], manager["idle_seconds"]))
+            runtime = controller._entry(item)
+            runtime["process"] = Process(200)
+            runtime["status"] = "starting"
+            runtime["standby_restart_pending"] = True
+            return controller.snapshot(item)
+
+        with patch.object(controller, "stop", side_effect=stop), \
+             patch.object(controller, "start", side_effect=start):
+            controller.reconcile([first, second], {
+                "max_active": 1, "mode": "native", "idle_seconds": 300,
+            })
+        self.assertEqual(stopped, [])
+        self.assertEqual(restarted, [])
         self.assertEqual(controller.snapshot(first)["status"], "running")
         self.assertEqual(controller.snapshot(second)["status"], "running")
 
@@ -348,6 +390,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         controller = LlamaServerController()
         runtime = controller._entry(entry)
         runtime["process"] = Process()
+        runtime["standby_restart_pending"] = True
         opener = type("Opener", (), {"open": lambda self, url, timeout:
             Response(b'{"is_sleeping":true}') if url.endswith("/props") else
             Response(b'[{"is_processing":false}]') if url.endswith("/slots") else
@@ -362,6 +405,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertTrue(snapshot["metrics"]["sleeping"])
         self.assertTrue(snapshot["metrics"]["slots_available"])
         self.assertEqual(snapshot["metrics"]["active_requests"], 0)
+        self.assertFalse(snapshot["standby_pending"])
         self.assertEqual(snapshot["metrics"]["values"]["pp_tps"], 32.5)
         runtime["process"] = None
         controller.poll_metrics(entry)
