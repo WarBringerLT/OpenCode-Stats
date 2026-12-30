@@ -2,11 +2,11 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — native-sleep mode now tracks a max-awake-model limit and restarts excess models into short-delay standby.
+active — guarded native `/slots` polling is implemented and local checks pass; hosted PR checks are next.
 
 ## Goal
-- **Objective:** Keep all enabled/desired native-sleep processes launched; when awake models exceed the limit, restart confirmed-idle excess models with short idle sleep.
-- **Verify:** Cover idle excess restart, no interruption of active/unverified models, cooldown/no-loop behavior, all-server startup, visible processing/standby state, switch-mode behavior, and full project checks.
+- **Objective:** Let native idle timers expire by avoiding sleep-resetting `/slots` polls except while awake count exceeds the target.
+- **Verify:** Confirm the supervisor polls `/props` continuously but `/slots` only for over-target Native sleep and never on a standby-transition process; preserve Dashboard switch polling and all existing safety checks.
 - **Scope:** LLM manager scheduler, status UI, docs and focused tests. Preserve local `VERSION`, `SUPERVISOR_VERSION`, and `Build-Release.bat`; do not include those release edits.
 
 ## Decisions
@@ -21,13 +21,13 @@ active — native-sleep mode now tracks a max-awake-model limit and restarts exc
 - `tests/test_llama_server_controller.py` — scheduler behavior.
 
 ## Done (verified)
-- [x] Native mode starts all desired processes, restarts confirmed excess-awake models with a five-second sleep timeout, and suppresses restart loops until sleep confirmation.
-- [x] Unit tests prove idle excess restart without interrupting active models; switch mode retains its prior cap behavior.
-- [x] Full checks passed: 90 Python tests, `compileall`, JavaScript syntax/chart tests, and `git diff --check`.
+- [x] Prior max-awake scheduler change merged as PR #43; screenshots confirmed `--sleep-idle-seconds 5` reached the standby child while `/props` remained awake.
+- [x] Native mode now skips `/slots` at/below the awake limit and for standby-transition children; `/props` and optional `/metrics` remain polled.
+- [x] Added regression coverage; full checks pass: 92 Python tests, `compileall`, JavaScript syntax/chart tests, and `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - None.
 
 ## Next
-1. Publish the verified follow-up on the feature PR when authorized; preserve local release edits and exclude them from the PR.
+1. Publish the verified polling fix on a follow-up PR from current `origin/master`.
 <!-- When complete, set Status to complete and replace these steps with “None — complete.” -->

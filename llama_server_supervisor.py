@@ -337,7 +337,8 @@ class SupervisorService:
                     servers, manager = list(self._servers), dict(self._manager)
                     self.controller.reconcile(servers, manager)
                 for server in servers:
-                    self.controller.poll_metrics(server)
+                    poll_slots = self.controller.should_poll_slots(server, servers, manager)
+                    self.controller.poll_metrics(server, poll_slots=poll_slots)
             except Exception:
                 logging.getLogger("llama-supervisor").exception(
                     "Independent llama supervision cycle failed")

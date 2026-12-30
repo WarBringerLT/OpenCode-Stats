@@ -126,9 +126,13 @@ controller reads `is_sleeping` from `/props`; sleeping children remain
 available to wake on demand. Changing the global idle delay affects newly
 started children and does not silently restart a running model; use **Restart**
 to apply the new sleep configuration.
-The controller polls the managed child's fixed loopback `/props` endpoint and
-when awake, `/slots`; `/metrics` is polled only when **Collect speed stats** is
-enabled. Requests use no proxies or redirects and have short timeouts. The supported metrics are
+The controller polls the managed child's fixed loopback `/props` endpoint.
+Because `/slots` can count as model activity and reset llama.cpp's native idle
+timer, it is polled in native mode only while awake models exceed the target;
+the standby-transition child is not polled. Dashboard switch continues polling
+`/slots` to verify idle requests. `/metrics` is polled only when **Collect speed
+stats** is enabled. Requests use no proxies or redirects and have short timeouts.
+The supported metrics are
 `llamacpp:prompt_tokens_seconds` and
 `llamacpp:predicted_tokens_seconds`; they are llama.cpp's average prompt and
 generation throughput gauges, not reconstructed per-request traces. Unsupported
