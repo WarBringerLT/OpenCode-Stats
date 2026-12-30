@@ -11,12 +11,30 @@ import time
 import unittest
 from unittest.mock import patch
 
+from llama_server_supervisor import SupervisorClient
+from scripts.apply_update import process_running
 from scripts.create_tls import create_tls
 from scripts import windows_autostart
 from tls_manager import server_credentials
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def stop_test_supervisor(data_dir):
+    data_dir = Path(data_dir)
+    try:
+        secret = (data_dir / "secret.key").read_bytes()
+        client = SupervisorClient(data_dir, secret, launch=False)
+    except (OSError, RuntimeError):
+        return
+    pid = client._call("ping")["pid"]
+    client.shutdown()
+    deadline = time.monotonic() + 3
+    while process_running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if process_running(pid):
+        raise AssertionError("Test LLM supervisor did not stop cleanly")
 
 
 class TLSIntegrationTests(unittest.TestCase):
@@ -61,7 +79,16 @@ class TLSIntegrationTests(unittest.TestCase):
                         time.sleep(0.05)
                 else:
                     self.fail("Default HTTPS server did not start")
-                context = ssl.create_default_context(cafile=str(root / ".tls" / "ca.crt"))
+                ca_path = root / ".tls" / "ca.crt"
+                for _ in range(100):
+                    if ca_path.is_file():
+                        break
+                    if proc.poll() is not None:
+                        self.fail("Default HTTPS server exited before TLS credentials were ready")
+                    time.sleep(0.05)
+                else:
+                    self.fail("Default HTTPS server TLS credentials were not created")
+                context = ssl.create_default_context(cafile=str(ca_path))
                 conn = http.client.HTTPSConnection("localhost", port, context=context, timeout=5)
                 conn.request("GET", "/api/status")
                 self.assertEqual(conn.getresponse().status, 200)
@@ -71,6 +98,7 @@ class TLSIntegrationTests(unittest.TestCase):
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)
+                stop_test_supervisor(root / "app")
 
     def test_https_trust_and_setup_boundary(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -123,6 +151,7 @@ class TLSIntegrationTests(unittest.TestCase):
             finally:
                 proc.terminate()
                 proc.wait(timeout=10)
+                stop_test_supervisor(Path(temp) / "app")
 
 
 if __name__ == "__main__":

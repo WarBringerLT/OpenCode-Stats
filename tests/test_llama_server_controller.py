@@ -1,13 +1,15 @@
 """Focused tests for safe llama-server argv construction and validation."""
 import os
 from pathlib import Path
+import subprocess
 import threading
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from llama_server_controller import (LlamaServerController, build_command,
-                                     find_llama_server_executable, parse_metrics,
+                                     find_llama_server_executable, inspect_llama_executable,
+                                     parse_llama_help, parse_metrics,
                                      validate_server)
 from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
@@ -30,6 +32,43 @@ def server(**overrides):
 
 
 class LlamaServerControllerTests(unittest.TestCase):
+    def test_help_parser_reads_categories_aliases_values_and_risk(self):
+        help_text = (
+            "----- common params -----\n"
+            "-t,    --threads N                     CPU thread count\n"
+            "                                        (default: 8)\n"
+            "--no-jinja, --jinja                    enable template parsing\n"
+            "----- example-specific params -----\n"
+            "--api-key KEY                          API authentication key\n"
+            "--tools TOOL1,TOOL2,...                execute tools\n"
+            "--version                              show version and exit\n"
+        )
+        options = parse_llama_help(help_text)
+        by_name = {option["name"]: option for option in options}
+        self.assertEqual(by_name["threads"]["syntax"], "N")
+        self.assertEqual(by_name["threads"]["category"], "common params")
+        self.assertIn("-t", by_name["threads"]["aliases"])
+        self.assertEqual(by_name["api-key"]["risk"], "sensitive")
+        self.assertEqual(by_name["tools"]["risk"], "high")
+        self.assertEqual(by_name["version"]["risk"], "oneshot")
+        self.assertIn("default: 8", by_name["threads"]["description"])
+
+    def test_inspection_uses_selected_executable_without_a_shell_and_caches_help(self):
+        help_text = "----- common params -----\n-c, --ctx-size N                     context size\n"
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "llama-server.exe"
+            binary.write_bytes(b"synthetic executable")
+            version = subprocess.CompletedProcess([], 0, "llama version\n", "")
+            help_result = subprocess.CompletedProcess([], 0, help_text, "")
+            with patch("llama_server_controller.subprocess.run",
+                       side_effect=[version, help_result]) as run:
+                result = inspect_llama_executable(str(binary))
+                self.assertEqual(inspect_llama_executable(str(binary)), result)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[1].args[0], [str(binary.resolve()), "--help"])
+            self.assertFalse(run.call_args_list[1].kwargs["shell"])
+            self.assertEqual(result["count"], 1)
+
     def test_validation_sets_defaults_and_coerces_imported_integers(self):
         clean = validate_server({
             "name": "Test", "executable": "llama-server.exe",
@@ -50,14 +89,35 @@ class LlamaServerControllerTests(unittest.TestCase):
             {"model_path": ""},
             {"args": {"bad flag": 1}},
             {"args": {"port": 70000}},
-            {"args": {"ctx-size": 48000}},
+            {"args": {"ctx-size": -1}},
             {"args": {"temp": 3}},
             {"args": {"top-k": -1}},
             {"args": {"top-p": 1.1}},
-            {"args": {"reasoning-budget": -1}},
+            {"args": {"reasoning-budget": -2}},
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 validate_server({**server(), **changes})
+
+    def test_exact_and_build_specific_values_and_multi_value_arguments_round_trip(self):
+        clean = validate_server({
+            **server(),
+            "args": {
+                "port": 9001, "ctx-size": 48000, "reasoning-effort": "xhigh",
+                "reasoning-budget": -1, "n-gpu-layers": "all",
+                "control-vector-layer-range": [3, 27],
+                "shard": [["first.gguf"], ["second.gguf"]],
+            },
+        })
+        command = build_command(clean)
+        self.assertIn("-c", command)
+        self.assertIn("48000", command)
+        self.assertIn("--reasoning-effort", command)
+        self.assertIn("xhigh", command)
+        self.assertIn("-1", command)
+        self.assertIn("all", command)
+        self.assertEqual(command.count("--shard"), 2)
+        range_index = command.index("--control-vector-layer-range")
+        self.assertEqual(command[range_index + 1:range_index + 3], ["3", "27"])
 
     def test_command_is_argv_and_hugging_face_model_uses_hf_option(self):
         command = build_command(server(args={"port": 9001, "ctx-size": 65536,

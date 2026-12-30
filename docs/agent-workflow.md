@@ -77,13 +77,17 @@ successful checks. On success it:
 1. Reads the latest published GitHub release tag, or `VERSION` (`1.2.0`) when
    no release exists.
 2. Calls `scripts/next_version.py` to advance one decimal-odometer position:
-   `1.2.8 → 1.2.9 → 1.3.0`; `1.9.9 → 2.0.0`.
-3. Calls `scripts/release.py` to package Git-tracked files as
-   `OpenCode-Stats_<version>.zip`, putting that generated version in the
-   archive. It keeps the root README but excludes nested READMEs, local data,
-   TLS secrets, virtual environments, databases, keys and build outputs.
-4. Creates the `v<version>` tag and publishes the ZIP plus generated release
-   notes with GitHub CLI.
+    `1.2.8 → 1.2.9 → 1.3.0`; `1.9.9 → 2.0.0`.
+3. Reads the latest release ZIP's `SUPERVISOR_VERSION` and advances that
+   separate one-decimal version (`1.8 → 1.9 → 2.0`); the first packaged
+   supervisor starts at `1.1`.
+4. Calls `scripts/release.py` to package Git-tracked files as
+    `OpenCode-Stats_<version>.zip`, putting that generated version in the
+    archive along with `SUPERVISOR_VERSION`. It keeps the root README but
+    excludes nested READMEs, local data, TLS secrets, virtual environments,
+    databases, keys and build outputs.
+5. Creates the `v<version>` tag and publishes the ZIP plus generated release
+    notes with GitHub CLI.
 
 The checked-in `VERSION` is the sequence baseline, not a file CI bumps on each
 release; the tag and ZIP are authoritative once releases exist. Do not manually

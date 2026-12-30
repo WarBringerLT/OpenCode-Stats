@@ -70,6 +70,38 @@ bad paths, invalid arguments and launch/runtime failures are shown with captured
 console output. The watchdog reconciles desired state every five seconds and
 retries failed launches after a 30-second backoff. Disabling or deleting a
 definition stops its child process but never removes a model file or download.
+**Dashboard restart boundary:** `llama_server_supervisor.py` runs as a detached,
+loopback-only process and owns llama child handles, stdout readers, bounded
+console buffers and metrics polling. The web process talks to it through
+mutually authenticated TLS 1.2+ RPC: both peers validate the same per-install
+self-signed identity, whose P-256 private key is derived from `data/secret.key`
+and the canonical data path. An HMAC bearer proof remains as application-layer
+authentication. The public certificate is local to `data/`; the private key is
+re-derived in memory and only materialized briefly for OpenSSL to load it. Its
+port is stable per data directory and binds only to loopback. Dashboard restart
+and the staged updater restart the web
+process only, so the supervisor and its child processes remain alive; the new
+web process authenticates to the same supervisor and reconciles encrypted
+desired state without launching a duplicate. Console output and current metrics
+remain available because their readers and process handles never leave the
+supervisor. The supervisor itself is intentionally not stopped on dashboard
+shutdown/update. If the supervisor or host is independently terminated, this
+implementation does not adopt arbitrary orphaned child PIDs; do not treat that
+separate failure as covered by dashboard-restart continuity. Throughput values
+remain live in-memory gauges, not durable historical measurements.
+The separately displayed supervisor component version is stored in
+`SUPERVISOR_VERSION` in the release package and advances once per published
+application release (`1.9` rolls to `2.0`).
+
+The managed-server editor can inspect the explicitly selected local executable
+with bounded, shell-free `--version` and `--help` calls. It builds a per-binary
+option catalog from the help output rather than assuming a fixed llama.cpp
+release. Option values remain in the encrypted application configuration;
+array values support multi-token options and nested arrays support repeated
+flags. High-impact tool/network options are marked for review. This inspection
+executes the selected binary as the local owner, so only select an executable
+you trust. The CLI help text is a human-facing format and can change between
+builds; discovery errors leave custom argument entry available.
 The global manager allows 1–32 ready managed processes. Dashboard switching
 prioritizes the most recently requested definition and only stops an older
 process after its enabled metrics endpoint reports zero requests in flight;

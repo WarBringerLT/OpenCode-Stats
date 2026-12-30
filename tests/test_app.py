@@ -285,15 +285,20 @@ class DashboardTests(unittest.TestCase):
 
             updated = {**payload, "name": "Updated llama",
                        "args": {"port": 9002, "ctx-size": 32768,
-                                "flash-attn": "auto", "metrics": False},
+                                "flash-attn": "auto", "metrics": False,
+                                "control-vector-layer-range": [3, 27]},
                        "env": {"MODEL_CACHE": cache}}
             status, body = session.put(f"/api/llm-servers/{server['id']}", updated)
             self.assertEqual(status, 200)
             self.assertEqual(body["server"]["args"]["port"], 9002)
             self.assertEqual(body["server"]["args"]["flash-attn"], "auto")
+            self.assertEqual(body["server"]["args"]["control-vector-layer-range"], [3, 27])
             self.assertFalse(body["server"]["args"]["metrics"])
             self.assertEqual(body["server"]["env"]["MODEL_CACHE"], cache)
             self.assertEqual(request_start.call_count, 2)
+            self.assertEqual(stop.call_count, 1)
+            self.assertEqual(request_start.call_args.args[1][0]["args"]
+                             ["control-vector-layer-range"], [3, 27])
 
             status, body = session.post(f"/api/llm-servers/{server['id']}/disable", {})
             self.assertEqual(status, 200)
@@ -323,6 +328,22 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/llm-servers/metrics").status_code, 401)
         self.assertEqual(session.put("/api/llm-manager", {
             "max_active": 0, "mode": "switch", "idle_seconds": 90})[0], 400)
+
+    def test_llama_option_discovery_is_authenticated_and_delegates_only_selected_path(self):
+        session = self.setup()[0]
+        with patch("app.inspect_llama_executable", return_value={
+                "executable": "C:/llama/llama-server.exe",
+                "version": "llama.cpp test", "count": 1,
+                "options": [{"name": "threads", "aliases": ["-t", "--threads"],
+                             "syntax": "N", "takes_value": True, "choices": [],
+                             "category": "common", "description": "CPU threads",
+                             "risk": "normal"}]}) as inspect:
+            result = session.get(
+                "/api/llm-server-options?executable=C%3A%2Fllama%2Fllama-server.exe")[1]
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["options"][0]["name"], "threads")
+        self.assertEqual(inspect.call_args.args[0], "C:/llama/llama-server.exe")
+        self.assertEqual(self.client.get("/api/llm-server-options").status_code, 401)
 
     def test_windows_autostart_schedule_follows_saved_setting(self):
         session = self.setup()[0]

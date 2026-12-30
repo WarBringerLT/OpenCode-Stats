@@ -40,6 +40,132 @@ ERROR_HINTS = (
 )
 READY_HINTS = ("listening on", "server is listening", "main: server is listening")
 HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?$")
+HELP_OPTION = re.compile(r"(?<![\w-])--[A-Za-z0-9][A-Za-z0-9-]*|(?<![\w-])-[A-Za-z][A-Za-z0-9-]*")
+_OPTION_CACHE_LOCK = threading.Lock()
+_OPTION_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def parse_llama_help(output: str) -> list[dict]:
+    """Parse llama.cpp's aligned --help text without assuming a fixed option set."""
+    options = []
+    category = "General"
+    current = None
+
+    def finish():
+        if current is None:
+            return
+        description = " ".join(current.pop("_description", [])).strip()
+        primary = next((name for name in current["aliases"]
+                        if name.startswith("--") and not name.startswith("--no-")),
+                       current["aliases"][0])
+        syntax = current["syntax"]
+        choices_match = re.search(r"[\[{]([^}\]]+)[}\]]", syntax)
+        choices = []
+        if choices_match:
+            choices = [value.strip() for value in re.split(r"[|,]", choices_match.group(1))
+                       if value.strip()]
+        name = primary.lstrip("-")
+        dangerous = any(part in name for part in (
+            "tools", "agent", "mcp", "connect", "service-sock", "private-urls",
+            "media-path", "models-dir", "models-preset",
+        ))
+        sensitive = any(part in name for part in (
+            "api-key", "hf-token", "connect-code",
+        ))
+        one_shot = name in {
+            "help", "usage", "version", "list-devices", "cache-list", "completion-bash",
+            "completion-fish", "completion-powershell",
+        }
+        options.append({
+            "name": name,
+            "aliases": current["aliases"],
+            "syntax": syntax,
+            "takes_value": bool(syntax),
+            "choices": choices,
+            "category": current["category"],
+            "description": description[:3000],
+            "risk": "high" if dangerous else "sensitive" if sensitive
+            else "oneshot" if one_shot else "normal",
+        })
+
+    for line in output.splitlines():
+        if line.startswith("-----") and line.endswith("-----"):
+            finish()
+            current = None
+            category = line.strip("- ").strip() or "General"
+            continue
+        if line.startswith("-") and not line.startswith("---"):
+            finish()
+            declaration = line[:40]
+            matches = list(HELP_OPTION.finditer(declaration))
+            if not matches:
+                current = None
+                continue
+            tail = declaration[matches[-1].end():]
+            syntax_parts = re.split(r"\s{2,}", tail, maxsplit=1)
+            syntax = syntax_parts[0].strip(" ,\t")
+            first_description = syntax_parts[1].strip() if len(syntax_parts) > 1 else ""
+            description = " ".join(part for part in (
+                first_description, line[40:].strip() if len(line) > 40 else ""
+            ) if part)
+            current = {
+                "aliases": list(dict.fromkeys(match.group(0) for match in matches)),
+                "syntax": syntax,
+                "category": category,
+                "_description": [description] if description else [],
+            }
+            continue
+        if current is not None and line.strip():
+            current["_description"].append(line.strip())
+    finish()
+    unique = {}
+    for option in options:
+        unique[option["name"]] = option
+    return list(unique.values())
+
+
+def inspect_llama_executable(executable: str) -> dict:
+    """Read --version/--help from the explicitly selected local binary."""
+    if not isinstance(executable, str) or not executable.strip() or len(executable) > 1024:
+        raise ValueError("Choose a llama-server executable first.")
+    path = Path(executable).expanduser()
+    try:
+        path = path.resolve(strict=True)
+        stat = path.stat()
+    except OSError as exc:
+        raise ValueError(f"Could not inspect the selected executable: {exc}") from exc
+    if not path.is_file():
+        raise ValueError("The selected llama-server executable is not a file.")
+    cache_key = (str(path), stat.st_size, stat.st_mtime_ns)
+    with _OPTION_CACHE_LOCK:
+        cached = _OPTION_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    kwargs = {"capture_output": True, "text": True, "encoding": "utf-8",
+              "errors": "replace", "timeout": 15, "shell": False}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        version = subprocess.run([str(path), "--version"], **kwargs)
+        help_result = subprocess.run([str(path), "--help"], **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("llama-server did not finish its version/help check within 15 seconds.") from exc
+    except OSError as exc:
+        raise ValueError(f"Could not run the selected llama-server executable: {exc}") from exc
+    help_text = (help_result.stdout or "") + "\n" + (help_result.stderr or "")
+    options = parse_llama_help(help_text)
+    if not options:
+        raise ValueError("This executable returned no parseable command-line options from --help.")
+    result = {
+        "executable": str(path),
+        "version": ((version.stdout or "") + (version.stderr or "")).strip()[:1000],
+        "options": options,
+        "count": len(options),
+    }
+    with _OPTION_CACHE_LOCK:
+        _OPTION_CACHE.clear()
+        _OPTION_CACHE[cache_key] = result
+    return result
 
 
 def is_hf_repo(value: str) -> bool:
@@ -83,10 +209,30 @@ def validate_server(value: object) -> dict:
                 item = float(item)
             except ValueError:
                 pass
-        if isinstance(item, (dict, list)) or item is None:
+        if item is None or isinstance(item, dict):
             raise ValueError(f"Argument --{key} must have a simple value.")
         if key == "metrics" and not isinstance(item, bool):
             raise ValueError("metrics must be a checkbox value.")
+        if isinstance(item, list):
+            if not item or len(item) > 64:
+                raise ValueError(f"Argument --{key} needs 1–64 values.")
+            nested = isinstance(item[0], list)
+            if nested and (len(item) > 32 or any(not isinstance(group, list)
+                                                  or not 1 <= len(group) <= 16
+                                                  for group in item)):
+                raise ValueError(f"Repeated argument --{key} has an invalid value group.")
+            groups = item if nested else [item]
+            for group in groups:
+                if any(isinstance(value, (list, dict, bool)) or value is None
+                       or not isinstance(value, (str, int, float)) for value in group):
+                    raise ValueError(f"Argument --{key} values must be text or numbers.")
+                if any(isinstance(value, str) and (len(value) > 2048 or "\x00" in value)
+                       for value in group):
+                    raise ValueError(f"Argument --{key} contains an oversized or invalid value.")
+                if any(isinstance(value, float) and not math.isfinite(value) for value in group):
+                    raise ValueError(f"Argument --{key} values must be finite.")
+            clean_args[key] = item
+            continue
         if isinstance(item, str) and (len(item) > 2048 or "\x00" in item):
             raise ValueError(f"Argument --{key} is too long or contains a null byte.")
         if isinstance(item, (int, float)) and not isinstance(item, bool):
@@ -127,12 +273,12 @@ def validate_server(value: object) -> dict:
     if "port" not in clean_args or isinstance(clean_args["port"], bool) or not isinstance(clean_args["port"], int) or not 1 <= clean_args["port"] <= 65535:
         raise ValueError("Port must be an integer from 1 to 65535.")
     if (isinstance(clean_args["ctx-size"], bool) or not isinstance(clean_args["ctx-size"], int)
-            or clean_args["ctx-size"] not in {8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}):
-        raise ValueError("Context size must be one of 8K, 16K, 32K, 64K, 128K, 256K, 512K, or 1024K.")
+            or not 0 <= clean_args["ctx-size"] <= 2_147_483_647):
+        raise ValueError("Context size must be an integer from 0 to 2147483647.")
     if isinstance(clean_args["parallel"], bool) or not isinstance(clean_args["parallel"], int) or not 1 <= clean_args["parallel"] <= 1024:
         raise ValueError("Parallel must be an integer from 1 to 1024.")
-    if isinstance(clean_args["reasoning-budget"], bool) or not isinstance(clean_args["reasoning-budget"], int) or clean_args["reasoning-budget"] < 0:
-        raise ValueError("Reasoning budget must be a non-negative integer.")
+    if isinstance(clean_args["reasoning-budget"], bool) or not isinstance(clean_args["reasoning-budget"], int) or clean_args["reasoning-budget"] < -1:
+        raise ValueError("Reasoning budget must be -1 (unlimited) or a non-negative integer.")
     if isinstance(clean_args.get("temp", DEFAULT_ARGS["temp"]), bool) or not isinstance(clean_args.get("temp", DEFAULT_ARGS["temp"]), (int, float)) or not 0 <= clean_args.get("temp", DEFAULT_ARGS["temp"]) <= 2:
         raise ValueError("Temperature must be a number between 0 and 2.")
     if isinstance(clean_args.get("top-k", DEFAULT_ARGS["top-k"]), bool) or not isinstance(clean_args.get("top-k", DEFAULT_ARGS["top-k"]), int) or clean_args.get("top-k", DEFAULT_ARGS["top-k"]) < 0:
@@ -140,9 +286,18 @@ def validate_server(value: object) -> dict:
     if isinstance(clean_args.get("top-p", DEFAULT_ARGS["top-p"]), bool) or not isinstance(clean_args.get("top-p", DEFAULT_ARGS["top-p"]), (int, float)) or not 0 <= clean_args.get("top-p", DEFAULT_ARGS["top-p"]) <= 1:
         raise ValueError("Top-p must be a number between 0 and 1.")
     effort = clean_args["reasoning-effort"]
-    if not isinstance(effort, str) or effort.lower() not in {"auto", "low", "medium", "high"}:
-        raise ValueError("Reasoning effort must be Auto, Low, Medium, or High.")
+    if not isinstance(effort, str) or effort.lower() not in {
+            "default", "auto", "minimal", "low", "medium", "high", "xhigh", "max"}:
+        raise ValueError("Reasoning effort must be a supported llama-server effort level.")
     clean_args["reasoning-effort"] = effort.lower()
+    gpu_layers = clean_args.get("n-gpu-layers")
+    if gpu_layers is not None and (
+            isinstance(gpu_layers, bool)
+            or not isinstance(gpu_layers, (str, int))
+            or (isinstance(gpu_layers, int) and gpu_layers < 0)
+            or (isinstance(gpu_layers, str) and gpu_layers.lower() not in {"auto", "all"}
+                and not re.fullmatch(r"\d+", gpu_layers))):
+        raise ValueError("GPU layers must be a non-negative integer, auto, or all.")
     for key, minimum in (("n-cpu-moe", 0), ("sleep-idle-seconds", -1)):
         if key in clean_args and (isinstance(clean_args[key], bool) or not isinstance(clean_args[key], int) or clean_args[key] < minimum):
             raise ValueError(f"{key} must be an integer of at least {minimum}.")
@@ -197,6 +352,12 @@ def build_command(server: dict) -> list[str]:
         if isinstance(value, bool):
             if value:
                 command.append(option)
+        elif isinstance(value, list):
+            if value and isinstance(value[0], list):
+                for group in value:
+                    command.extend([option, *(str(item) for item in group)])
+            else:
+                command.extend([option, *(str(item) for item in value)])
         elif value != "":
             command.extend([option, str(value)])
     return command
