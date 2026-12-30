@@ -444,6 +444,62 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(urls, ["http://127.0.0.1:9001/props",
                                 "http://127.0.0.1:9001/slots"])
 
+    def test_native_sleep_skips_slots_poll_unless_awake_count_exceeds_target(self):
+        class Process:
+            def __init__(self, pid): self.pid = pid
+            def poll(self): return None
+
+        controller = LlamaServerController()
+        first = server(id="first")
+        second = server(id="second", name="Second")
+        first_runtime = controller._entry(first)
+        second_runtime = controller._entry(second)
+        first_runtime["process"] = Process(101)
+        second_runtime["process"] = Process(102)
+        self.assertFalse(controller.should_poll_slots(
+            first, [first, second], {"mode": "native", "max_active": 2}))
+        self.assertTrue(controller.should_poll_slots(
+            first, [first, second], {"mode": "native", "max_active": 1}))
+        second_runtime["standby_restart_pending"] = True
+        self.assertTrue(controller.should_poll_slots(
+            first, [first, second], {"mode": "native", "max_active": 1}))
+        self.assertFalse(controller.should_poll_slots(
+            second, [first, second], {"mode": "native", "max_active": 1}))
+        self.assertTrue(controller.should_poll_slots(
+            second, [first, second], {"mode": "switch", "max_active": 1}))
+
+    def test_metrics_poll_can_read_props_without_resetting_native_idle_timer(self):
+        class Process:
+            pid = 456
+            def poll(self): return None
+
+        class Response:
+            def __init__(self, body): self.body = body
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, limit): return self.body
+
+        entry = server(args={"port": 9001, "ctx-size": 65536, "metrics": True})
+        controller = LlamaServerController()
+        controller._entry(entry)["process"] = Process()
+        urls = []
+
+        def open_url(url, timeout):
+            urls.append(url)
+            if url.endswith("/metrics"):
+                return Response(b"llamacpp:requests_processing 2\n")
+            return Response(b'{"is_sleeping":false}')
+
+        opener = type("Opener", (), {"open": lambda self, url, timeout:
+                                     open_url(url, timeout)})()
+        with patch("llama_server_controller.build_opener", return_value=opener):
+            controller.poll_metrics(entry, poll_slots=False)
+        self.assertEqual(urls, ["http://127.0.0.1:9001/props",
+                                "http://127.0.0.1:9001/metrics"])
+        metrics = controller.snapshot(entry)["metrics"]
+        self.assertFalse(metrics["slots_available"])
+        self.assertEqual(metrics["active_requests"], 2)
+
     def test_local_model_uses_model_option(self):
         with tempfile.TemporaryDirectory() as folder:
             model = Path(folder) / "model.gguf"

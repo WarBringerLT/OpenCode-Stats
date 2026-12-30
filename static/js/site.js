@@ -1882,25 +1882,38 @@ function managedActivityNote(server){
     return "Idle · request slots are clear; native sleep will release model memory after the configured delay.";
   }
   if(server?.status==="running"){
+    if((llmManagerSettings.mode||"native")==="native"){
+      return "Native sleep is active · slot polling pauses at or below the awake limit so idle timers can expire.";
+    }
     return "Request activity is not yet verified by this server build.";
   }
   return "";
 }
 function updateManagedSummary(){
-  const processing=managedServers.filter(server=>Number(server.metrics?.active_requests)>0).length;
+  const activeCount=server=>{
+    const raw=server.metrics?.active_requests??server.metrics?.values?.requests_processing;
+    const count=Number(raw);
+    return Number.isFinite(count)?count:null;
+  };
+  const processing=managedServers.filter(server=>(activeCount(server)??0)>0).length;
+  const activityUnknown=managedServers.some(server=>
+    ["running","starting"].includes(server.status)&&server.metrics?.sleeping!==true
+    &&activeCount(server)===null
+  );
   const awake=managedServers.filter(server=>
     ["running","starting"].includes(server.status)&&server.metrics?.sleeping!==true
   ).length;
+  const target=Math.max(1,Number(llmManagerSettings.max_active)||1);
+  const mode=llmManagerSettings.mode||"native";
   const unverified=managedServers.filter(server=>
     server.status==="running"&&server.metrics?.sleeping!==true&&server.metrics?.slots_available!==true
   ).length;
-  const target=Math.max(1,Number(llmManagerSettings.max_active)||1);
-  const mode=llmManagerSettings.mode||"native";
+  const showUnverified=mode==="switch"||awake>target;
   let summary=mode==="native"
-    ?`${processing} processing · ${awake} awake · ${managedServers.length} configured · target ${target}`
+    ?`${processing} processing${activityUnknown?" observed":""} · ${awake} awake · ${managedServers.length} configured · target ${target}`
     :`${managedServers.filter(server=>server.status==="running").length} ready · ${managedServers.length} configured · cap ${target}`;
   if(mode==="native"&&awake>target) summary+=` · standby transition`;
-  if(mode==="native"&&unverified) summary+=` · ${unverified} unverified`;
+  if(showUnverified&&unverified) summary+=` · ${unverified} unverified`;
   text($("#llm-managed-summary"),summary);
 }
 function updateManagedCardActivity(card,server){

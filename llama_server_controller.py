@@ -919,7 +919,31 @@ class LlamaServerController:
             runtime = self._runtime.get(server_id)
             return bool(runtime and runtime["metrics"].get("sleeping") is True)
 
-    def poll_metrics(self, server: dict) -> None:
+    def should_poll_slots(self, server: dict, servers: list[dict],
+                          manager: dict | None = None) -> bool:
+        """Poll /slots only when needed; llama.cpp treats it as model activity."""
+        manager = manager or {}
+        if manager.get("mode", "native") != "native":
+            return True
+        maximum = manager.get("max_active", 1)
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or not 1 <= maximum <= 32:
+            maximum = 1
+        with self._lock:
+            runtime = self._runtime.get(server.get("id"))
+            if runtime is None or runtime.get("standby_restart_pending"):
+                return False
+            awake = 0
+            for item in servers:
+                if not item.get("enabled") or not item.get("desired_running"):
+                    continue
+                state = self._runtime.get(item.get("id"))
+                process = state.get("process") if state else None
+                if (process is not None and process.poll() is None
+                        and state["metrics"].get("sleeping") is not True):
+                    awake += 1
+            return awake > maximum
+
+    def poll_metrics(self, server: dict, *, poll_slots: bool = True) -> None:
         """Poll local sleep/slot state and optional metrics; never follow redirects or proxies."""
         server_id = server.get("id")
         if not isinstance(server_id, str):
@@ -951,7 +975,7 @@ class LlamaServerController:
         if sleeping is True:
             # /props is sleep-safe; /slots could wake a sleeping model.
             slots_available, active_requests = True, 0
-        elif sleeping is False:
+        elif sleeping is False and poll_slots:
             try:
                 with opener.open(f"http://127.0.0.1:{port}/slots", timeout=METRICS_TIMEOUT) as response:
                     active_requests = parse_active_slots(
@@ -966,6 +990,8 @@ class LlamaServerController:
                 available = "pp_tps" in values or "tg_tps" in values
             except (OSError, URLError, HTTPError, ValueError, TypeError):
                 pass
+        if active_requests is None:
+            active_requests = values.get("requests_processing")
         with self._lock:
             if runtime["process"] is process:
                 runtime["metrics"] = {"enabled": enabled, "available": available,
