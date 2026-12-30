@@ -1,0 +1,20 @@
+.ca-open{display:block;width:100%;margin-top:18px;padding:12px;border:1px solid rgba(var(--accent-rgb),.4);border-radius:11px;background:rgba(var(--accent-rgb),.07);color:var(--accent);font-size:12px;font-weight:750;text-align:center}
+.ca-open:hover,.ca-open:focus-visible{background:rgba(var(--accent-rgb),.14)}
+.ca-dialog{width:min(620px,calc(100vw - 28px));max-height:min(90vh,900px);padding:26px 28px;color:var(--text);background:var(--surface);border:1px solid rgba(var(--accent-rgb),.4);border-radius:20px;box-shadow:0 30px 100px rgba(0,0,0,.6)}
+.ca-dialog::backdrop{background:rgba(4,5,8,.78)}
+.ca-dialog p,.ca-guide li{color:var(--muted);font-size:13px;line-height:1.7}
+.ca-dialog strong{color:var(--text)}
+.ca-header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.ca-header h2{font-size:27px;letter-spacing:-1px;margin:8px 0 14px}
+.ca-header button{border:1px solid var(--line);border-radius:9px;background:var(--surface2);color:var(--text);padding:6px 10px}
+.ca-dialog .ca-warning{padding:12px 14px;border-radius:10px;background:rgba(246,147,91,.08);border:1px solid rgba(246,147,91,.35)}
+.ca-download{display:grid;gap:11px;margin:20px 0;padding:17px;background:var(--surface2);border:1px solid var(--line);border-radius:12px;font-size:11px;color:var(--muted)}
+.ca-download a{display:block;width:fit-content;padding:10px 16px;border-radius:9px;background:var(--accent);color:var(--bg);font-size:12px;font-weight:800;text-decoration:none}
+.ca-download code{display:inline-block;max-width:100%;margin-top:5px;overflow-wrap:anywhere;color:var(--text);font-size:11px}
+.ca-tabs{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:16px}
+.ca-tabs button{border:1px solid var(--line);border-radius:8px;background:var(--surface2);color:var(--text);font-size:11px;font-weight:700;padding:9px 12px}
+.ca-tabs button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:rgba(var(--accent-rgb),.1)}
+.ca-guide h3{font-size:15px;margin:0 0 8px}.ca-guide ol{padding-left:22px;margin:0}.ca-guide li{padding-bottom:6px}
+.ca-guide code{font-size:11px;overflow-wrap:anywhere;color:var(--text)}
+.ca-dialog .ca-footer{margin:18px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:11px}
+@media(max-width:600px){.ca-dialog{padding:19px}.ca-header h2{font-size:23px}.ca-tabs button{flex:1 1 40%}}

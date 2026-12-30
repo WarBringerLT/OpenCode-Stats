@@ -75,6 +75,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_filter_rejects_credentials_and_database_sidecars(self):
         for name in (".env", ".env.production", "secret.key", "owner.pem",
+                     "ca.crt", "server.cer", "ca.der", "certs/lan.crt",
                      "opencode.db-wal", "recovery-code.txt", "AI_MODELS/private.gguf"):
             with self.subTest(name=name):
                 self.assertFalse(allowed_path(Path(name)))

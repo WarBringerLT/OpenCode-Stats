@@ -7,6 +7,8 @@ let setupMode = false;
 let recoveryMode = false;
 let stats = null;
 let config = null;
+let siteAccessState = null;
+let pendingSiteAccess = null;
 let selectedServer = null;
 let checkingServers = false;
 let lastHash = null;
@@ -1507,6 +1509,89 @@ function renderConfig(settings) {
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
+function siteAccessAdvice(host) {
+   return host==="127.0.0.1"
+     ?"Safest: only this computer can open the site. Other devices cannot connect."
+     :host==="0.0.0.0"
+       ?"All interfaces: LAN and VPN devices may connect; port forwarding or a public route could also expose it remotely. Check your firewall."
+       :"One interface: any device with a route to this IP may connect, including remote devices if this address is public. Check VPN, routing and firewall rules.";
+}
+async function loadSiteAccess(){
+   try {
+     const state=await api("/api/site-access");
+     siteAccessState=state;
+     const select=$("#site-access-host");
+     select.replaceChildren(...state.addresses.map(item=>{
+       const option=make("option","",item.label);option.value=item.host;return option;
+     }));
+     select.value=state.saved.host;
+     $("#site-access-port").value=state.saved.port;
+     text($("#site-access-advice"),siteAccessAdvice(select.value));
+     text($("#site-access-current"),`Running: https://${state.active.host}:${state.active.port} · Saved: https://${state.saved.host}:${state.saved.port}`);
+     text($("#site-access-status"),select.value
+       ?state.overridden?"Environment variables control this server. Remove the overrides before editing Site Access."
+         :state.saved.host!==state.active.host||state.saved.port!==state.active.port
+           ?"Saved changes are waiting for a restart.":""
+       :"Saved address is no longer available on this computer. Choose a current interface.");
+     select.disabled=state.overridden;
+     $("#site-access-port").disabled=state.overridden;
+     $("#site-access-save").disabled=state.overridden;
+   }catch(error){text($("#site-access-status"),error.message);}
+}
+function reviewSiteAccess(){
+   if(!siteAccessState) return;
+   const host=$("#site-access-host").value;
+   const port=Number($("#site-access-port").value);
+   const status=$("#site-access-status");
+   if(!host||!Number.isInteger(port)||port<1||port>65535){
+     text(status,"Choose an available interface and a port between 1 and 65535.");
+     return;
+   }
+   if(host===siteAccessState.saved.host&&port===siteAccessState.saved.port){
+     text(status,"This address and port are already saved.");
+     return;
+   }
+   pendingSiteAccess={host,port};
+   text($("#site-access-summary"),`Change from ${siteAccessState.saved.host}:${siteAccessState.saved.port} to ${host}:${port}?`);
+   $("#site-access-confirm").showModal();
+}
+async function confirmSiteAccess(){
+   const selected=pendingSiteAccess;
+   if(!selected) return;
+   const button=$("#site-access-confirm-save");
+   button.disabled=true;
+   try{
+     const result=await api("/api/site-access",{method:"PUT",body:JSON.stringify(selected)});
+     $("#site-access-confirm").close();
+     siteAccessState.saved=result.saved;
+     text($("#site-access-current"),`Running: https://${siteAccessState.active.host}:${siteAccessState.active.port} · Saved: https://${selected.host}:${selected.port}`);
+     if(result.restart_required){
+       text($("#site-access-restart-summary"),`Saved ${selected.host}:${selected.port}. Restart now to use this address and port?`);
+       text($("#site-access-status"),"Saved; the running address has not changed yet.");
+       $("#site-access-restart").showModal();
+     }else{
+       text($("#site-access-status"),"Saved. The running address and port already match.");
+     }
+   }catch(error){
+     $("#site-access-confirm").close();
+     text($("#site-access-status"),error.message);
+   }finally{button.disabled=false;pendingSiteAccess=null;}
+}
+async function restartAfterSiteAccess(){
+   $("#site-access-restart").close();
+   const status=$("#site-access-status");
+   const saved=siteAccessState.saved;
+   const hostname=saved.host==="0.0.0.0"?window.location.hostname:saved.host;
+   const destination=`https://${hostname}:${saved.port}/`;
+   const remoteToLoopback=saved.host==="127.0.0.1"&&!["localhost","127.0.0.1"].includes(window.location.hostname);
+   text(status,`Restarting. ${remoteToLoopback
+     ?`This device cannot access loopback on the server; open https://127.0.0.1:${saved.port}/ on the server itself.`
+     :`After restart, open ${destination} if this page does not reconnect.`}`);
+   try{
+     await api("/api/service/restart",{method:"POST",body:"{}"});
+     if(!remoteToLoopback) window.setTimeout(()=>{window.location.assign(destination);},4000);
+   }catch(error){text(status,error.message);}
+}
 async function saveConfig() {
   const servers=[...$("#server-fields").children].map(row=>({
     name:row.children[0].value.trim(),url:row.children[1].value.trim()
@@ -1784,6 +1869,19 @@ function llmTab(name, remember=true) {
   if(remember) sessionStorage.setItem("stats.llm-tab",name);
   if(name==="managed") loadManagedServers();
   if(name==="monitoring") loadServers();
+}
+function configTab(name, remember=true) {
+   const valid=["data","connectivity","access","appearance","maintenance"];
+   if(!valid.includes(name)) name="data";
+   document.querySelectorAll("[data-config-tab]").forEach(button=>{
+     const active=button.dataset.configTab===name;
+     button.setAttribute("aria-selected",String(active));
+     button.tabIndex=active?0:-1;
+   });
+   valid.forEach(tab=>$("#config-panel-"+tab).classList.toggle("hidden",tab!==name));
+   $("#config-general-actions").classList.toggle("hidden",name==="access");
+   if(name==="access"&&token&&!siteAccessState) loadSiteAccess();
+   if(remember) sessionStorage.setItem("stats.config-tab",name);
 }
 function serverSpinner(label="Loading endpoints…") {
   const wrap=make("div","server-loading");
@@ -2678,6 +2776,7 @@ function view(name) {
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
+  if(name==="config") configTab(sessionStorage.getItem("stats.config-tab")||"data",false);
   if(name==="servers"){
     const tab=sessionStorage.getItem("stats.llm-tab")||"settings";
     llmTab(tab,false);
@@ -2728,6 +2827,27 @@ function ensureChartControls() {
     if(axis[index] && !axis[index].id) axis[index].id=id;
   });
 }
+function suggestedCaOs(agent,platform,touchPoints){
+  if (/iPad|iPhone|iPod/i.test(agent) || (platform==="MacIntel" && touchPoints>1)) return "ios";
+  if (/Android/i.test(agent)) return "android";
+  if (/Windows/i.test(agent)) return "windows";
+  if (/Linux/i.test(agent)) return "ubuntu";
+  return null; // Only a suggestion: the user can always select any device.
+}
+function initCaOnboarding(){
+  const dialog=$("#ca-dialog");
+  const tabs=[...dialog.querySelectorAll("[data-ca-os]")];
+  const guides=[...dialog.querySelectorAll("[data-ca-guide]")];
+  const select=os=>{
+    for(const tab of tabs) tab.setAttribute("aria-pressed",String(tab.dataset.caOs===os));
+    for(const guide of guides) guide.hidden=guide.dataset.caGuide!==os;
+  };
+  for(const tab of tabs) tab.addEventListener("click",()=>select(tab.dataset.caOs));
+  select(suggestedCaOs(navigator.userAgent,navigator.platform,navigator.maxTouchPoints));
+  $("#ca-open").addEventListener("click",()=>dialog.showModal());
+  $("#config-ca-open").addEventListener("click",()=>dialog.showModal());
+  $("#ca-close").addEventListener("click",()=>dialog.close());
+}
 document.addEventListener("DOMContentLoaded",async()=>{
   showLoading("Loading interface…", 22);
   ensureChartControls();
@@ -2742,6 +2862,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
     window.dispatchEvent(new CustomEvent("stats:snow-setting",{detail:{enabled}}));
   });
   $("#auth-form").addEventListener("submit",authenticate);
+  initCaOnboarding();
   const trustHelp = $("#trust-help");
   const setTrustHelp = open => {
     trustHelp.setAttribute("aria-expanded",String(open));
@@ -2759,7 +2880,10 @@ document.addEventListener("DOMContentLoaded",async()=>{
     const input=$("#password");
     input.type=input.type==="password"?"text":"password";
   });
-  document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>view(button.dataset.view)));
+  document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>{
+    view(button.dataset.view);
+    if(button.dataset.configTarget) configTab(button.dataset.configTarget);
+  }));
   $("#mobile-menu").addEventListener("click",toggleSidebar);
   $("#sidebar-backdrop").addEventListener("click",closeSidebar);
   document.querySelectorAll("[data-series]").forEach(button=>button.addEventListener("click",()=>{
@@ -2957,6 +3081,19 @@ document.addEventListener("DOMContentLoaded",async()=>{
       llmTab(tabs[next].dataset.llmTab);
     });
   });
+  document.querySelectorAll("[data-config-tab]").forEach(button=>{
+    button.addEventListener("click",()=>configTab(button.dataset.configTab));
+    button.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs=[...document.querySelectorAll("[data-config-tab]")];
+      const index=tabs.indexOf(button);
+      const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:
+        (index+(event.key==="ArrowRight"?1:tabs.length-1))%tabs.length;
+      tabs[next].focus();
+      configTab(tabs[next].dataset.configTab);
+    });
+  });
   document.querySelectorAll("[data-update-frequency]").forEach(button=>{
     button.addEventListener("click",()=>{
       setUpdateFrequency(button.dataset.updateFrequency);
@@ -2976,6 +3113,17 @@ document.addEventListener("DOMContentLoaded",async()=>{
   window.setInterval(()=>{if(token) loadLlmMetrics();},5_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
+  $("#site-access-host").addEventListener("change",event=>
+    text($("#site-access-advice"),siteAccessAdvice(event.target.value)));
+  $("#site-access-refresh").addEventListener("click",loadSiteAccess);
+  $("#site-access-save").addEventListener("click",reviewSiteAccess);
+  $("#site-access-cancel").addEventListener("click",()=>$("#site-access-confirm").close());
+  $("#site-access-confirm-save").addEventListener("click",confirmSiteAccess);
+  $("#site-access-later").addEventListener("click",()=>{
+    $("#site-access-restart").close();
+    text($("#site-access-status"),"Saved. It will take effect the next time the server starts.");
+  });
+  $("#site-access-restart-now").addEventListener("click",restartAfterSiteAccess);
   $("#save-llm-manager").addEventListener("click",saveLlmManager);
   $("#llm-manager-mode").addEventListener("change",updateLlmManagerHelp);
   $("#logout").addEventListener("click",signOut);
@@ -3004,6 +3152,11 @@ document.addEventListener("DOMContentLoaded",async()=>{
     serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
+    $("#ca-open").classList.toggle("hidden",!status.ca_available);
+    $("#config-ca-open").classList.toggle("hidden",!status.ca_available);
+    $("#config-ca-unavailable").classList.toggle("hidden",Boolean(status.ca_available));
+    text($("#ca-fingerprint"),status.ca_fingerprint?
+      status.ca_fingerprint.match(/.{2}/g).join(":").toUpperCase():"Unavailable");
     $("#trust-option").classList.toggle("hidden",setupMode || recoveryMode);
     $("#recovery-group").classList.toggle("hidden",!recoveryMode);
     $("#recovery-code").required=recoveryMode;

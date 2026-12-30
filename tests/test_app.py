@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from analytics import read_day, read_stats
 from app import create_app, kill_all_llama_server_processes, validate_endpoint
 from recovery import stage_recovery
+from scripts.create_tls import create_tls
 
 
 def b64(data):
@@ -724,6 +725,88 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('id="loading-screen"', body)
         self.assertIn('id="loading-message"', body)
         self.assertIn('class="loading-logo" src="/static/favicon.svg?v=', body)
+        css_hash = hashlib.sha256((Path(__file__).resolve().parents[1] /
+                                   "static/css/configuration.css").read_bytes()).hexdigest()[:12]
+        self.assertIn("/static/css/configuration.css?v=" + css_hash, body)
+
+    def test_configuration_sections_keep_existing_controls(self):
+        from html.parser import HTMLParser
+
+        class Sections(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.panels = {}
+                self.current = None
+                self.ids = []
+
+            def handle_starttag(self, tag, attrs):
+                attributes = dict(attrs)
+                identifier = attributes.get("id")
+                if identifier:
+                    self.ids.append(identifier)
+                if tag == "section" and identifier and identifier.startswith("config-panel-"):
+                    self.current = identifier
+                    self.panels[identifier] = []
+                if self.current and identifier:
+                    self.panels[self.current].append(identifier)
+
+            def handle_endtag(self, tag):
+                if tag == "section" and self.current:
+                    self.current = None
+
+        page = self.client.get("/").get_data(as_text=True)
+        parsed = Sections()
+        parsed.feed(page)
+        self.assertEqual(len(parsed.ids), len(set(parsed.ids)))
+        self.assertEqual(set(parsed.panels), {
+            "config-panel-data", "config-panel-connectivity",
+            "config-panel-access", "config-panel-appearance", "config-panel-maintenance"})
+        for panel, controls in {
+            "data": ("db-path", "refresh-interval"),
+            "connectivity": ("server-fields", "add-server", "config-ca-open"),
+            "access": ("site-access-host", "site-access-port", "site-access-save",
+                       "site-access-refresh"),
+            "appearance": ("theme-choice", "accent-picker", "config-snow-group",
+                           "snow-effects-enabled"),
+            "maintenance": ("autostart-enabled", "update-check-options",
+                            "service-restart", "service-shutdown"),
+        }.items():
+            for control in controls:
+                self.assertIn(control, parsed.panels["config-panel-" + panel])
+        accent_end = page.index("</article>", page.index('id="accent-picker"'))
+        self.assertLess(accent_end, page.index('id="config-snow-group"'))
+        self.assertIn('data-config-target="connectivity"', page)
+
+    def test_site_access_is_authenticated_validated_and_preserves_settings(self):
+        from site_access import read_site_access
+
+        self.assertEqual(self.client.get("/api/site-access").status_code, 401)
+        session = self.setup()[0]
+        self.assertEqual(session.get("/api/site-access")[1]["saved"],
+                         {"host": "127.0.0.1", "port": 8787})
+        addresses = [{"host": "127.0.0.1", "label": "This computer"},
+                     {"host": "10.13.2.9", "label": "Test VPN"},
+                     {"host": "0.0.0.0", "label": "All"}]
+        with patch("app.interface_addresses", return_value=addresses), \
+             patch("site_access.interface_addresses", return_value=addresses):
+            for host, port in (("8.8.8.8", 8787), ("localhost", 8787),
+                               ("10.13.2.9", 0), ("0.0.0.0", True),
+                               ("127.0.0.1", "8787")):
+                self.assertEqual(session.put("/api/site-access",
+                                             {"host": host, "port": port})[0], 400)
+            self.assertEqual(session.put("/api/site-access",
+                                         {"host": "10.13.2.9", "port": 8787})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app"),
+                             {"host": "10.13.2.9", "port": 8787})
+            self.assertEqual(session.put("/api/config", {
+                "database": str(self.source), "servers": [], "refresh_interval": 45})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app")["host"], "10.13.2.9")
+            with patch.dict(os.environ, {"OPENCODE_STATS_HOST": "127.0.0.1"}):
+                self.assertEqual(session.put("/api/site-access",
+                                             {"host": "0.0.0.0", "port": 8787})[0], 409)
+            self.assertEqual(session.put("/api/site-access",
+                                         {"host": "0.0.0.0", "port": 8787})[0], 200)
+            self.assertEqual(read_site_access(self.folder / "app")["host"], "0.0.0.0")
 
     def test_mobile_install_metadata_and_icons(self):
         page = self.client.get("/")
@@ -754,6 +837,59 @@ class DashboardTests(unittest.TestCase):
         apple_icon = self.client.get("/static/icons/icon-180.png")
         self.assertEqual(apple_icon.status_code, 200)
         apple_icon.close()
+
+    def test_ca_download_is_public_only_after_setup_and_matches_active_tls(self):
+        tls_dir = self.folder / "test-tls"
+        create_tls(tls_dir, "192.168.196.81")
+        app = create_app(self.folder / "app", enable_monitor=False,
+                         ca_cert_path=tls_dir / "ca.crt",
+                         tls_cert_path=tls_dir / "server.crt")
+        app.testing = True
+        self.client = app.test_client()
+        self.assertEqual(self.client.get("/ca.crt").status_code, 404)
+        self.assertFalse(self.client.get("/api/status").json["ca_available"])
+        self.assertNotIn(b"BEGIN PRIVATE KEY", self.client.get("/").data)
+        self.setup()
+        status = self.client.get("/api/status").json
+        self.assertTrue(status["ca_available"])
+        from cryptography import x509
+        expected = x509.load_pem_x509_certificate((tls_dir / "ca.crt").read_bytes())
+        self.assertEqual(status["ca_fingerprint"],
+                         expected.fingerprint(hashes.SHA256()).hex())
+        download = self.client.get("/ca.crt")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.data, (tls_dir / "ca.crt").read_bytes())
+        self.assertEqual(download.headers["Cache-Control"], "no-store")
+        self.assertIn("attachment;", download.headers["Content-Disposition"])
+        self.assertNotIn(b"PRIVATE KEY", download.data)
+        self.assertEqual(self.client.get("/ca.key").status_code, 404)
+        download.close()
+        html = self.client.get("/").get_data(as_text=True)
+        self.assertIn('href="/ca.crt"', html)
+        self.assertIn('data-ca-os="android"', html)
+        self.assertIn('data-ca-os="ios"', html)
+        self.assertIn('data-ca-os="windows"', html)
+        self.assertIn('data-ca-os="ubuntu"', html)
+
+        # Never serve extra PEM blocks or invalid CA data as the trust anchor.
+        original = (tls_dir / "ca.crt").read_bytes()
+        (tls_dir / "ca.crt").write_bytes(original + (tls_dir / "ca.key").read_bytes())
+        extra = self.client.get("/ca.crt")
+        self.assertEqual(extra.data, original)
+        self.assertNotIn(b"PRIVATE KEY", extra.data)
+        extra.close()
+        (tls_dir / "ca.crt").write_bytes((tls_dir / "server.crt").read_bytes())
+        self.assertEqual(self.client.get("/ca.crt").status_code, 404)
+        self.assertFalse(self.client.get("/api/status").json["ca_available"])
+        (tls_dir / "ca.crt").write_bytes((tls_dir / "ca.key").read_bytes())
+        self.assertEqual(self.client.get("/ca.crt").status_code, 404)
+
+    def test_ca_help_is_absent_when_no_ca_is_configured(self):
+        self.setup()
+        status = self.client.get("/api/status").json
+        self.assertFalse(status["ca_available"])
+        self.assertIsNone(status["ca_fingerprint"])
+        self.assertEqual(self.client.get("/ca.crt").status_code, 404)
 
     def test_settings_encrypted_and_unsafe_probes_refused(self):
         session = self.setup()[0]

@@ -92,7 +92,8 @@ def service_answers(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         opener = opener or urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirect(),
             urllib.request.HTTPSHandler(context=context)).open
-        with opener(f"https://{host}:{port}/api/status", timeout=timeout) as response:
+        address = f"[{host}]" if ":" in host else host
+        with opener(f"https://{address}:{port}/api/status", timeout=timeout) as response:
             import json
             payload = json.loads(response.read(16_384).decode("utf-8"))
             return isinstance(payload, dict) and isinstance(payload.get("setup"), bool) and isinstance(payload.get("version"), str)
@@ -130,7 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.remove:
         remove_task()
     else:
-        ensure_running(args.root)
+        sys.path.insert(0, str(args.root.resolve()))
+        from site_access import effective_site_access
+        data_dir = Path(os.environ.get("OPENCODE_STATS_DATA") or args.root / "data")
+        bind = effective_site_access(data_dir)
+        ensure_running(args.root, host=DEFAULT_HOST if bind["host"] == "0.0.0.0" else bind["host"],
+                       port=bind["port"])
     return 0
 
 

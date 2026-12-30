@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "dist"
 EXCLUDED_DIRS = {".git", ".venv", "__pycache__", "data", "ai_models", ".tls", "dist", "build"}
 EXCLUDED_SUFFIXES = {
-    ".pyc", ".sqlite", ".sqlite3", ".db", ".log", ".key", ".pem", ".p12", ".pfx",
+    ".pyc", ".sqlite", ".sqlite3", ".db", ".log", ".key", ".pem", ".crt", ".cer",
+    ".der", ".p12", ".pfx",
     ".db-wal", ".db-shm", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm",
 }
 
