@@ -763,9 +763,9 @@ class DashboardTests(unittest.TestCase):
             "config-panel-access", "config-panel-appearance", "config-panel-maintenance"})
         for panel, controls in {
             "data": ("db-path", "refresh-interval"),
-            "connectivity": ("server-fields", "add-server", "config-ca-open"),
+            "connectivity": ("server-fields", "add-server"),
             "access": ("site-access-host", "site-access-port", "site-access-save",
-                       "site-access-refresh"),
+                       "site-access-refresh", "config-ca-open"),
             "appearance": ("theme-choice", "accent-picker", "config-snow-group",
                            "snow-effects-enabled"),
             "maintenance": ("autostart-enabled", "update-check-options",
@@ -837,6 +837,16 @@ class DashboardTests(unittest.TestCase):
         apple_icon = self.client.get("/static/icons/icon-180.png")
         self.assertEqual(apple_icon.status_code, 200)
         apple_icon.close()
+        worker = self.client.get("/static/service-worker.js")
+        self.assertEqual(worker.status_code, 200)
+        self.assertIn("javascript", worker.mimetype)
+        worker_body = worker.get_data(as_text=True)
+        worker.close()
+        self.assertIn('addEventListener("fetch"', worker_body)
+        self.assertNotIn("caches.", worker_body)
+        script = (Path(__file__).resolve().parents[1] /
+                  "static/js/site.js").read_text(encoding="utf-8")
+        self.assertIn('serviceWorker.register("/static/service-worker.js")', script)
 
     def test_ca_download_is_public_only_after_setup_and_matches_active_tls(self):
         tls_dir = self.folder / "test-tls"

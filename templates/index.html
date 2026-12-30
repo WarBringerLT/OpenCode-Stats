@@ -187,7 +187,7 @@
         <section id="view-config" class="view hidden"><div class="page-heading"><div><div class="eyebrow">SYSTEM / SETTINGS</div><h1>Make it <em>yours.</em></h1><p>Only the configuration is stored here. OpenCode stays the source of truth.</p></div></div>
           <nav class="llm-tabs" role="tablist" aria-label="Configuration sections">
             <button id="config-tab-data" class="llm-tab" type="button" role="tab" aria-selected="true" aria-controls="config-panel-data" data-config-tab="data">Data &amp; refresh</button>
-            <button id="config-tab-connectivity" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-connectivity" data-config-tab="connectivity">Connectivity &amp; trust</button>
+            <button id="config-tab-connectivity" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-connectivity" data-config-tab="connectivity">Endpoint Monitoring</button>
             <button id="config-tab-access" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-access" data-config-tab="access">Site access</button>
             <button id="config-tab-appearance" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-appearance" data-config-tab="appearance">Appearance</button>
             <button id="config-tab-maintenance" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="config-panel-maintenance" data-config-tab="maintenance">Updates &amp; service</button>
@@ -200,14 +200,13 @@
             </div>
           </section>
           <section id="config-panel-connectivity" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-connectivity">
-            <div class="llm-section-intro"><div><div class="eyebrow">02 / CONNECTIONS</div><h2>Connectivity &amp; trust</h2><p>Manage the private endpoints you monitor and help new devices trust this workspace.</p></div><span class="llm-section-mark" aria-hidden="true">◉</span></div>
+            <div class="llm-section-intro"><div><div class="eyebrow">02 / MONITORING</div><h2>Endpoint Monitoring</h2><p>Manage the private model endpoints this dashboard checks for health.</p></div><span class="llm-section-mark" aria-hidden="true">◉</span></div>
             <div class="settings-grid">
-             <article class="panel"><div class="panel-head"><div><div class="eyebrow">ENDPOINT MONITORING</div><h2>Server checks</h2></div><span class="panel-symbol">◉</span></div><p class="panel-description">Check trusted local model endpoints. Private endpoints from OpenCode are imported; only private addresses and localhost are allowed.</p><div id="server-fields"></div><button id="add-server" class="secondary">+ Add endpoint</button></article>
-             <article class="panel"><div class="panel-head"><div><div class="eyebrow">DEVICE TRUST</div><h2>Trusted HTTPS</h2></div><span class="panel-symbol">◇</span></div><p class="panel-description">A new device can download this installation’s public CA certificate before sign-in. Verify its fingerprint against the server through a separate trusted route before installing it.</p><button id="config-ca-open" class="secondary hidden" type="button">Download CA &amp; view device instructions ↗</button><small id="config-ca-unavailable" class="setting-note">Certificate download is available when this workspace uses its local CA.</small></article>
+             <article class="panel"><div class="panel-head"><div><div class="eyebrow">MODEL ENDPOINTS</div><h2>Server checks</h2></div><span class="panel-symbol">◉</span></div><p class="panel-description">Check trusted local model endpoints. Private endpoints from OpenCode are imported; only private addresses and localhost are allowed.</p><div id="server-fields"></div><button id="add-server" class="secondary">+ Add endpoint</button></article>
             </div>
           </section>
           <section id="config-panel-access" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-access">
-            <div class="llm-section-intro"><div><div class="eyebrow">03 / NETWORK</div><h2>Site access</h2><p>Choose which network interface serves this dashboard. Changes take effect after a restart.</p></div><span class="llm-section-mark" aria-hidden="true">◎</span></div>
+            <div class="llm-section-intro"><div><div class="eyebrow">03 / NETWORK</div><h2>Site access</h2><p>Choose which network interface serves this dashboard. Changes take effect after a restart; the Device Trust card below also provides the public CA certificate that new devices need.</p></div><span class="llm-section-mark" aria-hidden="true">◎</span></div>
             <div class="site-access-layout">
               <article class="panel"><div class="panel-head"><div><div class="eyebrow">LISTEN ADDRESS</div><h2>Where can you reach this site?</h2></div><span class="panel-symbol">⌁</span></div>
                 <p class="panel-description">Only addresses currently assigned to this computer are offered. A VPN address may appear here when its adapter is connected.</p>
@@ -227,6 +226,7 @@
                 <p><strong>Every interface · 0.0.0.0</strong><br>Listens on all IPv4 interfaces. Other local devices may reach it; port forwarding, VPN routes or public exposure could also make it reachable remotely. Never assume it is internet-safe.</p>
                 <p>Keep HTTPS certificate trust and a strong owner password in place. A port or interface change can break existing links, and a newly selected address may need a refreshed server certificate. Environment overrides can recover a misconfigured installation.</p>
               </aside>
+              <article class="panel site-trust-card"><div class="panel-head"><div><div class="eyebrow">DEVICE TRUST</div><h2>Trusted HTTPS</h2></div><span class="panel-symbol">◇</span></div><p class="panel-description">A new device can download this installation’s public CA certificate before sign-in. Verify its fingerprint against the server through a separate trusted route before installing it.</p><button id="config-ca-open" class="secondary hidden" type="button">Download CA &amp; view device instructions ↗</button><small id="config-ca-unavailable" class="setting-note">Certificate download is available when this workspace uses its local CA.</small></article>
             </div>
           </section>
           <section id="config-panel-appearance" class="llm-tab-panel hidden" role="tabpanel" aria-labelledby="config-tab-appearance">
