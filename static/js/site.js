@@ -1502,7 +1502,7 @@ function renderConfig(settings) {
   const manager=settings.llm_manager||{max_active:1,mode:"native",idle_seconds:60};
   $("#llm-max-active").value=manager.max_active||1;
   $("#llm-manager-mode").value=manager.mode||"native";
-  $("#llm-sleep-idle").value=manager.idle_seconds||60;
+  $("#llm-manager-idle-seconds").value=manager.idle_seconds||60;
   $("#server-fields").replaceChildren();
   settings.servers.forEach(s=>serverField(s.name,s.url));
 }
@@ -1524,7 +1524,7 @@ async function saveConfig() {
 async function saveLlmManager() {
   const status=$("#llm-manager-status");
   const max=Number($("#llm-max-active").value);
-  const idle=Number($("#llm-sleep-idle").value);
+  const idle=Number($("#llm-manager-idle-seconds").value);
   if(!Number.isInteger(max)||max<1||max>32){text(status,"Choose 1–32 ready models.");return;}
   if(!Number.isInteger(idle)||idle<5||idle>3600){text(status,"Sleep delay must be 5–3600 seconds.");return;}
   const button=$("#save-llm-manager");button.disabled=true;text(status,"Saving…");
@@ -1762,6 +1762,19 @@ function renderServers(entries, pingFinished=false) {
   });
   renderLatency(entries.find(s=>s.url===selectedServer));
 }
+function llmTab(name, remember=true) {
+  const valid=["settings","managed","monitoring"];
+  if(!valid.includes(name)) name="settings";
+  document.querySelectorAll("[data-llm-tab]").forEach(button=>{
+    const selected=button.dataset.llmTab===name;
+    button.setAttribute("aria-selected",String(selected));
+    button.tabIndex=selected?0:-1;
+  });
+  valid.forEach(tab=>$("#llm-panel-"+tab).classList.toggle("hidden",tab!==name));
+  if(remember) sessionStorage.setItem("stats.llm-tab",name);
+  if(name==="managed") loadManagedServers();
+  if(name==="monitoring") loadServers();
+}
 function serverSpinner(label="Loading endpoints…") {
   const wrap=make("div","server-loading");
   wrap.setAttribute("role","status");
@@ -1822,6 +1835,8 @@ let suggestedLlmExecutable="";
 let suggestedModelDirectory="";
 let availableModels=[];
 let selectedModelPath="";
+let llamaOptionCatalog=[];
+let llamaOptionExecutable="";
 
 function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
@@ -1851,8 +1866,11 @@ async function loadManagedServers(){
 function renderManagedServers(){
   const mount=$("#managed-servers");
   mount.replaceChildren();
+  const running=managedServers.filter(server=>server.status==="running").length;
+  text($("#llm-tab-count"),String(managedServers.length));
+  text($("#llm-managed-summary"),`${running} running · ${managedServers.length} configured`);
   if(!managedServers.length){
-    mount.append(make("p","llm-note","No managed servers yet. Create one with “+ Create LLM Server”, or import a JSON array of server definitions."));
+    mount.append(make("p","llm-note","No managed servers yet. Create a server to configure its model and launch settings, or import a JSON array of definitions."));
     return;
   }
   managedServers.forEach(server=>mount.append(renderManagedCard(server)));
@@ -1925,7 +1943,8 @@ function renderManagedCard(server){
   return card;
 }
 async function loadLlmMetrics(){
-  if($("#view-servers").classList.contains("hidden")) return;
+  if($("#view-servers").classList.contains("hidden") ||
+     $("#llm-panel-managed").classList.contains("hidden")) return;
   try{
     const result=await api("/api/llm-servers/metrics");
     (result.servers||[]).forEach(server=>{
@@ -2076,27 +2095,60 @@ function setLlmAdvanced(open){
   toggle.textContent=open?"▾  Hide advanced settings":"▸  Show advanced settings";
 }
 function updateLlmCtxLabel(){
-  text($("#llm-ctx-value"),ctxStopLabel(CTX_STOPS[Number($("#llm-ctx-slider").value)]));
+  const exactInput=$("#llm-ctx-exact");
+  const sliderIndex=Number($("#llm-ctx-slider")?.value);
+  const fallback=Number.isInteger(sliderIndex)?CTX_STOPS[sliderIndex]:CTX_STOPS[3];
+  const exact=Number(exactInput?.value??fallback);
+  text($("#llm-ctx-value"),Number.isInteger(exact)&&exact>=0?ctxStopLabel(exact):"—");
+}
+function syncLlmCtxFromSlider(){
+  const value=CTX_STOPS[Number($("#llm-ctx-slider").value)];
+  const exactInput=$("#llm-ctx-exact");
+  if(exactInput) exactInput.value=String(value);
+  updateLlmCtxLabel();
+}
+function syncLlmCtxFromExact(){
+  const exactInput=$("#llm-ctx-exact");
+  if(!exactInput) return updateLlmCtxLabel();
+  const exact=Number(exactInput.value);
+  if(!Number.isInteger(exact)||exact<0) return updateLlmCtxLabel();
+  let closest=0;
+  CTX_STOPS.forEach((value,index)=>{
+    if(Math.abs(value-exact)<Math.abs(CTX_STOPS[closest]-exact)) closest=index;
+  });
+  $("#llm-ctx-slider").value=String(closest);
+  updateLlmCtxLabel();
 }
 function updateLlmBudget(fromSlider=false){
   const input=$("#llm-budget"),slider=$("#llm-budget-slider");
   if(fromSlider) input.value=slider.value;
   const budget=Number(input.value);
-  if(Number.isInteger(budget)&&budget>=0){
-    slider.max=String(Math.max(131072,Math.ceil(budget/1024)*1024));
-    slider.value=String(budget);
-    text($("#llm-budget-value"),ctxStopLabel(budget));
+  if(Number.isInteger(budget)&&budget>=-1){
+    slider.max=String(Math.max(131072,Math.ceil(Math.max(0,budget)/1024)*1024));
+    slider.value=String(Math.max(0,budget));
+    text($("#llm-budget-value"),budget===-1?"Unlimited":ctxStopLabel(budget));
   }else text($("#llm-budget-value"),"—");
 }
-function addLlmPairRow(container,key="",value="",kind="arg"){
+function addLlmPairRow(container,key="",value="",kind="arg",metadata=null){
   const row=make("div","llm-pair-row");
   row.dataset.kind=kind;
   const keyInput=make("input");
   keyInput.type="text";keyInput.value=key;keyInput.spellcheck=false;keyInput.autocomplete="off";keyInput.maxLength=64;
   keyInput.placeholder=kind==="arg"?"argument name, e.g. n-cpu-moe":"variable name, e.g. LLAMA_CACHE";
-  const valueInput=make("input");
-  valueInput.type="text";valueInput.value=value;valueInput.spellcheck=false;valueInput.autocomplete="off";valueInput.maxLength=2048;
-  valueInput.placeholder=kind==="arg"?"value":"value";
+  const valueInput=metadata?.choices?.length?make("select"):make("input");
+  if(valueInput.tagName==="SELECT"){
+    valueInput.append(llmOption("Choose a value…"));
+    metadata.choices.forEach(choice=>valueInput.append(llmOption(choice,choice)));
+    if(value&&!metadata.choices.includes(String(value)))
+      valueInput.append(llmOption(String(value),String(value)));
+  }else{
+    valueInput.type=metadata?.risk==="sensitive"?"password":"text";
+    valueInput.value=Array.isArray(value)?JSON.stringify(value):value;
+    valueInput.spellcheck=false;valueInput.autocomplete="off";valueInput.maxLength=2048;
+  }
+  if(valueInput.tagName==="SELECT") valueInput.value=value||"";
+  valueInput.placeholder=kind==="arg"?(metadata?.takes_value?metadata.syntax||"value":"true / false"):"value";
+  valueInput.title=metadata?.description||"";
   const remove=make("button","llm-pair-remove","×");
   remove.type="button";
   remove.title="Remove "+(kind==="arg"?"argument":"variable");
@@ -2104,6 +2156,94 @@ function addLlmPairRow(container,key="",value="",kind="arg"){
   remove.addEventListener("click",()=>row.remove());
   row.append(keyInput,valueInput,remove);
   container.append(row);
+  return row;
+}
+function llmOptionIsDedicated(name){
+  return LLM_MANAGED_ARGS.has(name)||name in LLM_ADVANCED_FIELDS||
+    ["host","model","hf","hf-repo"].includes(name);
+}
+function renderLlmOptionBrowser(){
+  const mount=$("#llm-option-list");
+  if(!mount) return;
+  mount.replaceChildren();
+  const query=$("#llm-option-filter").value.trim().toLowerCase();
+  const options=llamaOptionCatalog.filter(option=>!llmOptionIsDedicated(option.name)&&
+    (!query||`${option.name} ${option.aliases.join(" ")} ${option.syntax} ${option.description} ${option.category}`
+      .toLowerCase().includes(query)));
+  if(!options.length){
+    mount.append(make("p","llm-note",llamaOptionCatalog.length?
+      "No matching options. You can still add a custom argument below.":
+      "Discover this executable's options to browse its available flags."));
+    return;
+  }
+  const groups=new Map();
+  options.forEach(option=>{
+    if(!groups.has(option.category)) groups.set(option.category,[]);
+    groups.get(option.category).push(option);
+  });
+  groups.forEach((items,category)=>{
+    const group=make("details","llm-option-group");
+    group.open=Boolean(query);
+    group.append(make("summary","",`${category} · ${items.length} options`));
+    const entries=make("div","llm-option-entries");
+    items.forEach(option=>{
+      const item=make("div","llm-option-entry");
+      const add=make("button","llm-option-add");
+      add.type="button";
+      add.append(make("code","",`--${option.name}${option.syntax?` ${option.syntax}`:""}`));
+      if(option.risk==="high") add.append(make("span","llm-option-risk","Review risk"));
+      else if(option.risk==="sensitive") add.append(make("span","llm-option-sensitive","Sensitive"));
+      else if(option.risk==="oneshot") add.append(make("span","llm-option-risk","One-shot"));
+      add.title=`${option.aliases.join(", ")}\n${option.description}`;
+      add.addEventListener("click",()=>{
+        if(option.risk==="high"&&!window.confirm(
+          `This option can expose powerful tools, private-network access, or service capabilities:\n\n`+
+          `--${option.name}\n${option.description.slice(0,500)}\n\nAdd it anyway?`)) return;
+        if(option.name==="api-key"&&!window.confirm(
+          "This secret is stored encrypted, but passing it as --api-key may expose it in local process listings. Prefer LLAMA_API_KEY or --api-key-file. Add the CLI argument anyway?")) return;
+        if(option.risk==="oneshot"&&!window.confirm(
+          `--${option.name} is intended for a one-shot command and may prevent the server from starting. Add it anyway?`)) return;
+        const exists=[...$("#llm-extra-args").children].some(row=>
+          row.children[0].value.trim()===option.name);
+        if(exists){showToast(`--${option.name} is already configured.`,"error");return;}
+        const row=addLlmPairRow($("#llm-extra-args"),option.name,
+          option.takes_value?"":"true","arg",option);
+        row.children[1].focus();
+      });
+      item.append(add);
+      if(option.description) item.append(make("small","",option.description));
+      if(option.aliases.length>1) item.append(make("small","llm-option-aliases",
+        `Aliases: ${option.aliases.join(", ")}`));
+      if(option.name==="api-key") item.append(make("small","llm-option-aliases",
+        "Prefer LLAMA_API_KEY or --api-key-file to avoid exposing the secret in process arguments."));
+      entries.append(item);
+    });
+    group.append(entries);
+    mount.append(group);
+  });
+}
+async function discoverLlmOptions(force=false){
+  const executable=$("#llm-executable").value.trim();
+  const status=$("#llm-option-status"),button=$("#llm-discover-options");
+  if(!status||!button||!$("#llm-option-list")) return;
+  if(!executable){text(status,"Choose the llama-server executable first.");return;}
+  if(!force&&llamaOptionExecutable===executable&&llamaOptionCatalog.length){
+    renderLlmOptionBrowser();return;
+  }
+  button.disabled=true;
+  text(status,"Running this executable's --version and --help (bounded to 15 seconds each)…");
+  try{
+    const result=await api(`/api/llm-server-options?executable=${encodeURIComponent(executable)}`);
+    llamaOptionExecutable=executable;
+    llamaOptionCatalog=Array.isArray(result.options)?result.options:[];
+    text(status,`${result.count} options discovered · ${result.version||"version unavailable"}`);
+    renderLlmOptionBrowser();
+  }catch(error){
+    llamaOptionExecutable="";
+    llamaOptionCatalog=[];
+    text(status,error.message);
+    renderLlmOptionBrowser();
+  }finally{button.disabled=false;}
 }
 function collectLlmPairs(container){
   const errors=[];
@@ -2119,9 +2259,16 @@ function collectLlmPairs(container){
       if(!LLM_ARG_NAME.test(key)) return reject(`Argument names use lowercase letters, digits and dashes (got "${key||"blank"}").`);
       if(LLM_MANAGED_ARGS.has(key)||["host","model","hf","hf-repo"].includes(key)) return reject(`Argument "${key}" already has its own control in this form.`);
       if(Object.hasOwn(result,key)) return reject(`Duplicate argument "${key}".`);
-      // A literal true/false keeps flag-only llama.cpp switches round-trippable.
-      result[key]=value==="true"?true:value==="false"?false:
-        value!==""&&Number.isFinite(Number(value))?Number(value):value;
+      if(value.startsWith("[")){
+        let parsed;
+        try{parsed=JSON.parse(value);}catch(_){return reject(`Argument "${key}" must use valid JSON array syntax for multiple values.`);}
+        if(!Array.isArray(parsed)) return reject(`Argument "${key}" multi-values must be a JSON array.`);
+        result[key]=parsed;
+      }else{
+        // Literal true/false keeps flag-only switches round-trippable.
+        result[key]=value==="true"?true:value==="false"?false:
+          value!==""&&Number.isFinite(Number(value))?Number(value):value;
+      }
     }else{
       if(!LLM_ENV_NAME.test(key)) return reject(`Environment variable names must start with a letter or underscore and contain only letters, digits and underscores (got "${key||"blank"}").`);
       if(Object.hasOwn(result,key)) return reject(`Duplicate environment variable "${key}".`);
@@ -2159,9 +2306,14 @@ function collectLlmServerForm(){
   const parallelValue=$("#llm-parallel").value.trim();
   const parallel=Number(parallelValue);
   if(!parallelValue||!Number.isInteger(parallel)||parallel<1||parallel>1024) fail($("#llm-parallel"),"Parallel slots must be an integer from 1 to 1024.");
+  const exactContext=$("#llm-ctx-exact");
+  const contextValue=(exactContext?.value??String(CTX_STOPS[Number($("#llm-ctx-slider").value)])).trim();
+  const context=Number(contextValue);
+  if(!contextValue||!Number.isInteger(context)||context<0||context>2147483647)
+    fail(exactContext||$("#llm-ctx-slider"),"Context size must be a whole number from 0 to 2147483647.");
   const budgetValue=$("#llm-budget").value.trim();
   const budget=Number(budgetValue);
-  if(!budgetValue||!Number.isInteger(budget)||budget<0) fail($("#llm-budget"),"Reasoning budget must be a whole number of tokens (0 disables it).");
+  if(!budgetValue||!Number.isInteger(budget)||budget< -1) fail($("#llm-budget"),"Reasoning budget must be -1 (unlimited) or a non-negative whole number.");
   const tempValue=$("#llm-temp").value.trim();
   const temp=Number(tempValue);
   if(tempValue&&(!Number.isFinite(temp)||temp<0||temp>2)) fail($("#llm-temp"),"Temperature must be a number between 0 and 2.");
@@ -2173,7 +2325,8 @@ function collectLlmServerForm(){
   if(topPValue&&(!Number.isFinite(topP)||topP<0||topP>1)) fail($("#llm-top-p"),"Top-p must be a number between 0 and 1.");
   const nGpuValue=$("#llm-n-gpu").value.trim();
   const nGpu=Number(nGpuValue);
-  if(nGpuValue&&(!Number.isInteger(nGpu)||nGpu<0)) fail($("#llm-n-gpu"),"GPU layers must be a whole number (blank leaves the llama.cpp default).");
+  if(nGpuValue&&!/^(?:auto|all|\d+)$/i.test(nGpuValue))
+    fail($("#llm-n-gpu"),"GPU layers must be a non-negative whole number, auto, or all.");
   const advanced={};
   for(const [key,id] of Object.entries(LLM_ADVANCED_FIELDS)){
     const input=$("#"+id),value=input.value.trim();
@@ -2187,7 +2340,7 @@ function collectLlmServerForm(){
     }else advanced[key]=value;
   }
   const args={
-    "ctx-size":CTX_STOPS[Number($("#llm-ctx-slider").value)],
+    "ctx-size":context,
     port,parallel,
     "reasoning-effort":$("#llm-effort").value,
     "reasoning-budget":budget
@@ -2195,7 +2348,7 @@ function collectLlmServerForm(){
   if(tempValue) args.temp=temp;
   if(topKValue) args["top-k"]=topK;
   if(topPValue) args["top-p"]=topP;
-  if(nGpuValue) args["n-gpu-layers"]=nGpu;
+  if(nGpuValue) args["n-gpu-layers"]=/^\d+$/.test(nGpuValue)?nGpu:nGpuValue.toLowerCase();
   args.metrics=$("#llm-metrics").checked;
   Object.assign(args,advanced);
   if($("#llm-no-mmproj-offload").checked) args["no-mmproj-offload"]=true;
@@ -2207,6 +2360,10 @@ function collectLlmServerForm(){
     invalid.forEach(input=>input.setAttribute("aria-invalid","true"));
     throw Error(problems.join("\n"));
   }
+  const bindHosts=host.split(",").map(value=>value.trim().toLowerCase()).filter(Boolean);
+  if(bindHosts.some(value=>!["127.0.0.1","localhost","::1","[::1]"].includes(value))&&
+     !window.confirm("This llama-server will listen beyond loopback. Other devices may reach its inference API, depending on your firewall and network. Continue with this host binding?"))
+    throw Error("Server creation cancelled because the selected host is not loopback-only.");
   return{name,executable,model_path:modelPath,model_source:source,model_directory:directory,
     download_model:source==="huggingface"&&$("#llm-download-model").checked,
     mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:env.result,
@@ -2219,6 +2376,8 @@ function openLlmServerDialog(server=null){
   clearLlmFormErrors();
   $("#llm-extra-args").replaceChildren();
   $("#llm-env-vars").replaceChildren();
+  const optionFilter=$("#llm-option-filter");
+  if(optionFilter) optionFilter.value="";
   text($("#llm-dialog-title"),server?`Edit "${server.name}"`:"Create a new LLM Server");
   text($("#llm-dialog-subtitle"),server?
     "Changes apply when the server is next started or restarted.":
@@ -2234,16 +2393,21 @@ function openLlmServerDialog(server=null){
   $("#llm-mmproj").replaceChildren(llmOption("None"));
   selectedModelPath="";
   $("#llm-host").value=server?.host||"127.0.0.1";
-  const ctxValue=Number(args["ctx-size"]);
+  const ctxValue=Number(args["ctx-size"]??65536);
   let ctxIndex=CTX_STOPS.indexOf(ctxValue);
   if(ctxIndex<0){
     ctxIndex=3; // Default 64K when the stored value is not a slider stop.
     CTX_STOPS.forEach((stop,index)=>{if(Math.abs(stop-ctxValue)<Math.abs(CTX_STOPS[ctxIndex]-ctxValue)) ctxIndex=index;});
   }
   $("#llm-ctx-slider").value=String(ctxIndex);
+  const exactContext=$("#llm-ctx-exact");
+  if(exactContext) exactContext.value=String(Number.isInteger(ctxValue)&&ctxValue>=0?ctxValue:65536);
   updateLlmCtxLabel();
   const effort=String(args["reasoning-effort"]??"").toLowerCase();
-  $("#llm-effort").value=server?(["auto","low","medium","high"].includes(effort)?effort:"auto"):"low";
+  const effortOptions=["default","auto","minimal","low","medium","high","xhigh","max"];
+  $("#llm-effort").replaceChildren(...effortOptions.map(value=>
+    llmOption(value==="default"?"Default (model-defined)":value[0].toUpperCase()+value.slice(1),value)));
+  $("#llm-effort").value=server?(effortOptions.includes(effort)?effort:"default"):"low";
   $("#llm-budget").value=args["reasoning-budget"]??16384;
   updateLlmBudget();
   $("#llm-port").value=args.port??8080;
@@ -2267,12 +2431,17 @@ function openLlmServerDialog(server=null){
   $("#llm-enabled").checked=server?server.enabled!==false:true;
   $("#llm-desired").checked=server?server.desired_running!==false:true;
   Object.entries(args).forEach(([key,value])=>{
-    if(!LLM_MANAGED_ARGS.has(key)) addLlmPairRow($("#llm-extra-args"),key,String(value),"arg");
+    if(!LLM_MANAGED_ARGS.has(key))
+      addLlmPairRow($("#llm-extra-args"),key,Array.isArray(value)?JSON.stringify(value):String(value),"arg",
+        llamaOptionCatalog.find(option=>option.name===key)||null);
   });
   Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
   setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
   $("#llm-server-dialog").showModal();
   setLlmModelSource();
+  if(llamaOptionExecutable!==$("#llm-executable").value.trim()||!llamaOptionCatalog.length)
+    discoverLlmOptions();
+  else renderLlmOptionBrowser();
   $("#llm-name").focus();
 }
 async function submitLlmServerForm(event){
@@ -2365,7 +2534,12 @@ function view(name) {
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
-  if(name==="servers"){ loadServers(true); loadManagedServers(); }
+  if(name==="servers"){
+    const tab=sessionStorage.getItem("stats.llm-tab")||"settings";
+    llmTab(tab,false);
+    loadManagedServers();
+    loadServers();
+  }
   if(name==="changelog") ensureChangelogFeed();
   if(name==="dashboard") syncCalendarScroll();
   window.scrollTo({top:0,behavior:"smooth"});
@@ -2561,9 +2735,12 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#llm-folder-path").addEventListener("keydown",event=>{
     if(event.key==="Enter"){event.preventDefault();loadLlmFolder(event.currentTarget.value.trim());}
   });
-  $("#llm-ctx-slider").addEventListener("input",updateLlmCtxLabel);
+  $("#llm-ctx-slider").addEventListener("input",syncLlmCtxFromSlider);
+  $("#llm-ctx-exact")?.addEventListener("input",syncLlmCtxFromExact);
   $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
   $("#llm-budget").addEventListener("input",()=>updateLlmBudget());
+  $("#llm-discover-options")?.addEventListener("click",()=>discoverLlmOptions(true));
+  $("#llm-option-filter")?.addEventListener("input",renderLlmOptionBrowser);
   $("#llm-server-form").addEventListener("click",event=>{
     const help=event.target.closest(".llm-help");
     const open=help&&!help.classList.contains("llm-help-open");
@@ -2610,6 +2787,19 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#check-updates-now").addEventListener("click",()=>checkForUpdates({manual:true}));
   $("#service-restart").addEventListener("click",()=>serviceControl("restart"));
   $("#service-shutdown").addEventListener("click",()=>serviceControl("shutdown"));
+  document.querySelectorAll("[data-llm-tab]").forEach(button=>{
+    button.addEventListener("click",()=>llmTab(button.dataset.llmTab));
+    button.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      const tabs=[...document.querySelectorAll("[data-llm-tab]")];
+      const index=tabs.indexOf(button);
+      const next=event.key==="Home"?0:event.key==="End"?tabs.length-1:
+        (index+(event.key==="ArrowRight"?1:tabs.length-1))%tabs.length;
+      tabs[next].focus();
+      llmTab(tabs[next].dataset.llmTab);
+    });
+  });
   document.querySelectorAll("[data-update-frequency]").forEach(button=>{
     button.addEventListener("click",()=>{
       setUpdateFrequency(button.dataset.updateFrequency);
@@ -2622,9 +2812,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   window.setInterval(()=>{
     if(token && !$("#view-servers").classList.contains("hidden")){
-      if(!checkingServers) loadServers();
-      // Managed statuses move on their own (starting → running/failed), so poll them too.
-      loadManagedServers();
+      if(!$("#llm-panel-monitoring").classList.contains("hidden")&&!checkingServers) loadServers();
+      if(!$("#llm-panel-managed").classList.contains("hidden")) loadManagedServers();
     }
   },60_000);
   window.setInterval(()=>{if(token) loadLlmMetrics();},5_000);
@@ -2652,6 +2841,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
   try {
     const status=await api("/api/status");
     text($("#app-version"),status.version);
+    const supervisorVersionNode=$("#supervisor-version");
+    if(supervisorVersionNode) text(supervisorVersionNode,status.supervisor_version||"unknown");
     serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);

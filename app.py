@@ -30,7 +30,9 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request
 
 from analytics import read_day, read_stats
-from llama_server_controller import LlamaServerController, find_llama_server_executable, validate_server
+from llama_server_controller import (LlamaServerController, find_llama_server_executable,
+                                     inspect_llama_executable, validate_server)
+from llama_server_supervisor import SupervisorClient
 from model_library import default_model_directory, list_folders, list_models
 from recovery import RECOVERY_AAD
 from scripts import windows_autostart
@@ -238,6 +240,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
         app_version = "0.1.0"
+    try:
+        supervisor_version = (Path(__file__).resolve().parent / "SUPERVISOR_VERSION").read_text(
+            encoding="ascii").strip()
+    except OSError:
+        supervisor_version = "unknown"
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
     root.mkdir(parents=True, exist_ok=True)
     db_path = root / "stats.sqlite3"
@@ -259,7 +266,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     attempts: dict[str, deque] = defaultdict(deque)
     update_progress_lock = threading.Lock()
     update_progress = {"stage": "idle", "downloaded": 0, "total": 0, "error": ""}
-    llama_controller = LlamaServerController(app.logger)
+    # The detached supervisor owns llama child handles, console readers and
+    # metrics polling across a dashboard/update process restart. Test apps that
+    # explicitly disable background monitoring retain an in-process controller.
+    llama_controller = (SupervisorClient(root, secret, app.logger) if enable_monitor
+                        else LlamaServerController(app.logger))
     app.extensions["llama_server_controller"] = llama_controller
 
     def set_update_progress(stage: str, downloaded: int = 0, total: int = 0, error: str = "") -> None:
@@ -430,8 +441,6 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     configured = list(get_config(acc[3]).get("llama_servers", [])) if acc else []
                     manager = get_config(acc[3]).get("llm_manager", {}) if acc else {}
                 llama_controller.reconcile(configured, manager)
-                with ThreadPoolExecutor(max_workers=8) as executor:
-                    list(executor.map(llama_controller.poll_metrics, configured))
             except Exception:
                 app.logger.exception("LLM server watchdog cycle failed")
             time.sleep(5)
@@ -640,7 +649,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def status():
         return jsonify({"setup": account() is not None,
                         "recovery": recovery_row() is not None, "iterations": ITERATIONS,
-                        "version": app_version})
+                        "version": app_version, "supervisor_version": supervisor_version})
 
     @app.post("/api/challenge")
     def challenge():
@@ -1220,6 +1229,13 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def llama_models_get():
         try:
             return jsonify(list_models(request.args.get("directory")))
+        except (ValueError, OSError) as exc:
+            return fail(str(exc), 400)
+
+    @app.get("/api/llm-server-options")
+    def llama_server_options_get():
+        try:
+            return jsonify(inspect_llama_executable(request.args.get("executable", "")))
         except (ValueError, OSError) as exc:
             return fail(str(exc), 400)
 

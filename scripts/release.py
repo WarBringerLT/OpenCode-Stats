@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import zipfile
@@ -44,10 +45,14 @@ def tracked_files() -> list[Path]:
     return sorted(selected, key=lambda p: p.relative_to(ROOT).as_posix().lower())
 
 
-def build(version: str) -> Path:
+def build(version: str, supervisor_version: str | None = None) -> Path:
     version = version.removeprefix("v")
     if not version or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_" for c in version):
         raise ValueError("Version may contain only letters, digits, dot, dash and underscore.")
+    supervisor_version = supervisor_version or (ROOT / "SUPERVISOR_VERSION").read_text(
+        encoding="ascii").strip()
+    if not re.fullmatch(r"\d+\.[0-9]", supervisor_version):
+        raise ValueError("Supervisor version must have the form major.minor with a one-digit minor.")
     files = tracked_files()
     if not files:
         raise RuntimeError("No tracked project files found. Run this from a Git checkout.")
@@ -55,10 +60,11 @@ def build(version: str) -> Path:
     destination = OUTPUT / f"OpenCode-Stats_{version}.zip"
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for path in files:
-            if path.name.lower() == "version":
+            if path.name.lower() in {"version", "supervisor_version"}:
                 continue
             archive.write(path, path.relative_to(ROOT).as_posix())
         archive.writestr("VERSION", version + "\n")
+        archive.writestr("SUPERVISOR_VERSION", supervisor_version + "\n")
     print(f"Created {destination} ({len(files)} tracked files; root README.md included).")
     return destination
 
@@ -66,9 +72,11 @@ def build(version: str) -> Path:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="Release version, for example 1.2.0")
+    parser.add_argument("--supervisor-version",
+                        help="Supervisor version to embed (normally calculated from the latest release).")
     args = parser.parse_args()
     try:
-        build(args.version)
+        build(args.version, args.supervisor_version)
     except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as exc:
         print(f"Release build failed: {exc}", file=sys.stderr)
         raise SystemExit(1)
