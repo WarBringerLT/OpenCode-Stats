@@ -2,7 +2,7 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — Site access settings are implemented and locally verified; the feature branch's commits are still unpushed.
+active — Site access implemented and locally verified; pushed as PR #45, awaiting CI auto-merge and the release workflow.
 
 ## Goal
 - **Objective:** Let the owner choose the HTTPS bind address (loopback, one active IPv4 interface including VPN, or `0.0.0.0`) and port in a new Site access Configuration tab, with warnings before saving, a separate restart prompt, and a new site certificate under the same CA when the IP changes.
@@ -26,13 +26,13 @@ active — Site access settings are implemented and locally verified; the featur
 
 ## Done (verified)
 - [x] Prior effort closed: guarded native `/slots` polling merged as PR #44 (`944f105`, `57ca96c`).
-- [x] CA download onboarding, certificate/release exclusion, Configuration tabs and the snowfall card committed locally (`f7f1469`, `5cbe660`, `f3c3b51`, `2d33a64`) — unpushed.
+- [x] CA download onboarding, certificate/release exclusion, Configuration tabs and the snowfall card (`f7f1469`, `5cbe660`, `f3c3b51`, `2d33a64`).
 - [x] Site access implemented: interface/port picker with per-address risk advice, encrypted save with availability pre-check, startup bind, leaf reissuance, watchdog/reset port awareness. 101 tests OK, `compileall`, `node --check`, chart/config logic tests and `git diff --check` pass; browser preview confirmed the review and restart dialogs, tab switching and responsive layout; staged-path audit found no certificates, keys or data files.
+- [x] Branch pushed and PR #45 opened against `master` (owner approved); the auto-merge workflow merges it once CI passes, then dispatches the release.
 
 ## Failed / blocked (do not repeat)
 - One earlier full-suite run hit a SQLite handle leak in a new test (fixed by closing the handle) plus an intermittent HTTPS startup failure; isolated and subsequent full runs pass.
 
 ## Next
-1. Owner decision: push `feat/ca-download-onboarding` (5 local commits) and open/update its PR, or hold.
-2. After merge, let the release workflow publish; if Actions cannot, use the `Build-Release.bat` fallback after checking existing tags.
+1. Confirm PR #45's CI auto-merges and the release workflow publishes the merged version; if Actions cannot publish, use the `Build-Release.bat` fallback after checking existing tags.
 <!-- When complete, set Status to complete and replace these steps with “None — complete.” -->
