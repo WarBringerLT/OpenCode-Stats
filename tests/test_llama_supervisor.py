@@ -95,6 +95,46 @@ class LlamaSupervisorTests(unittest.TestCase):
         with self.assertRaises((URLError, ssl.SSLError, ConnectionResetError)):
             opener.open(request, timeout=2)
 
+    def test_desired_state_updates_serialize_with_watchdog_reconciliation(self):
+        enabled = validate_server({
+            "id": "guarded", "name": "Guarded", "executable": "llama-server",
+            "model_path": "owner/model", "model_source": "huggingface",
+            "download_model": True, "args": {"port": 9911},
+            "enabled": True, "desired_running": True,
+        })
+        disabled = {**enabled, "enabled": False, "desired_running": False}
+        entered, release, second_done = threading.Event(), threading.Event(), threading.Event()
+        observed = []
+
+        def reconcile(servers, manager, preferred_id=None):
+            observed.append(servers[0]["enabled"])
+            if servers[0]["enabled"]:
+                entered.set()
+                release.wait(1)
+
+        with patch.object(self.service.controller, "reconcile", side_effect=reconcile):
+            first = threading.Thread(target=self.service.dispatch, args=({
+                "op": "reconcile", "servers": [enabled], "manager": {},
+            },))
+
+            def disarm():
+                self.service.dispatch({
+                    "op": "reconcile", "servers": [disabled], "manager": {},
+                })
+                second_done.set()
+
+            second = threading.Thread(target=disarm)
+            first.start()
+            self.assertTrue(entered.wait(1))
+            second.start()
+            self.assertFalse(second_done.wait(.05))
+            release.set()
+            first.join(1)
+            second.join(1)
+        self.assertEqual(observed, [True, False])
+        self.assertTrue(second_done.is_set())
+        self.assertFalse(self.service._servers[0]["enabled"])
+
     def test_supervisor_authentication_key_is_bound_to_installation(self):
         with tempfile.TemporaryDirectory() as other:
             other_dir = Path(other)

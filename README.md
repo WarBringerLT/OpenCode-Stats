@@ -197,6 +197,10 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   processing and generation tokens/second; unsupported older builds show no
   rates. The ready-model limit applies to processes managed here; it does not
   control unrelated llama-server processes you start outside the dashboard.
+  The red **Kill all llama-server.exe** action requires confirmation, disables
+  all managed definitions before stopping every matching process on this
+  computer (including unmanaged ones), and leaves them disabled until you
+  intentionally enable one again.
 - **Configuration → Auto-start**: on Windows, the checked setting installs a
   per-user Task Scheduler entry triggered at sign-in and repeated every five
   minutes. It checks the local status endpoint and starts `run.py` only if this

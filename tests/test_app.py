@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from analytics import read_day, read_stats
-from app import create_app, validate_endpoint
+from app import create_app, kill_all_llama_server_processes, validate_endpoint
 from recovery import stage_recovery
 
 
@@ -335,6 +335,74 @@ class DashboardTests(unittest.TestCase):
         page = self.client.get(f"/llm-console?server={server_id}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"OpenCode-Stats - Console", page.data)
+
+    def test_kill_all_disables_managed_servers_before_killing_all_process_names(self):
+        page = self.client.get("/")
+        self.assertIn(b"Kill all llama-server.exe", page.data)
+        self.assertIn(b"llm-kill-all-dialog", page.data)
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        payload = {
+            "name": "Kill-all test", "executable": "C:/llama/llama-server.exe",
+            "model_path": "org/model-gguf", "host": "127.0.0.1",
+            "model_source": "huggingface", "download_model": True,
+            "args": {"port": 9001}, "enabled": True, "desired_running": True,
+        }
+        with patch.object(controller, "request_start"):
+            status, first = session.post("/api/llm-servers", payload)
+            second_payload = {**payload, "name": "Kill-all test two", "args": {"port": 9002}}
+            status2, second = session.post("/api/llm-servers", second_payload)
+        self.assertEqual(status, 201)
+        self.assertEqual(status2, 201)
+        status, _ = session.post("/api/llm-servers/kill-all", {})
+        self.assertEqual(status, 400)
+        self.assertTrue(all(item["enabled"] and item["desired_running"]
+                            for item in session.get("/api/llm-servers")[1]["servers"]))
+        events = []
+        with patch("app.windows_taskkill_available", return_value=True), \
+             patch("app.kill_all_llama_server_processes",
+                   side_effect=lambda: (
+                       events.append("kill"),
+                       (True, "Windows terminated all matching llama-server.exe processes."))[1]) as kill, \
+             patch.object(controller, "reconcile",
+                           side_effect=lambda *args: events.append("disarm")) as reconcile:
+            result_status, result = session.post("/api/llm-servers/kill-all", {"confirm": True})
+        self.assertEqual(result_status, 200)
+        self.assertEqual(result["managed_servers_disabled"], 2)
+        kill.assert_called_once_with()
+        self.assertEqual(events, ["disarm", "kill"])
+        self.assertTrue(all(not item["enabled"] and not item["desired_running"]
+                            for item in reconcile.call_args.args[0]))
+        saved = session.get("/api/llm-servers")[1]["servers"]
+        self.assertEqual({item["id"] for item in saved}, {
+            first["server"]["id"], second["server"]["id"]})
+        self.assertTrue(all(not item["enabled"] and not item["desired_running"]
+                            for item in saved))
+        self.assertEqual(self.client.post("/api/llm-servers/kill-all", json={}).status_code, 401)
+
+    def test_kill_all_process_helper_uses_static_taskkill_argv_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            taskkill = Path(folder) / "System32" / "taskkill.exe"
+            taskkill.parent.mkdir()
+            taskkill.write_bytes(b"synthetic")
+            with patch.dict(os.environ, {"SystemRoot": folder}), \
+                 patch("app.windows_taskkill_available", return_value=True), \
+                 patch("app.subprocess.run", return_value=type(
+                     "Result", (), {"returncode": 0, "stdout": "terminated", "stderr": ""})()) as run:
+                success, message = kill_all_llama_server_processes()
+            self.assertTrue(success)
+            self.assertIn("terminated all matching", message)
+            self.assertEqual(run.call_args.args[0], [
+                str(taskkill), "/F", "/IM", "llama-server.exe"])
+            self.assertFalse(run.call_args.kwargs["shell"])
+            with patch.dict(os.environ, {"SystemRoot": folder}), \
+                 patch("app.windows_taskkill_available", return_value=True), \
+                 patch("app.subprocess.run", return_value=type(
+                     "Result", (), {"returncode": 128, "stdout": "", "stderr":
+                                    'ERROR: The process "llama-server.exe" not found.'})()):
+                success, message = kill_all_llama_server_processes()
+            self.assertTrue(success)
+            self.assertIn("No llama-server.exe processes", message)
 
     def test_llm_manager_settings_are_validated_encrypted_and_returned(self):
         session = self.setup()[0]

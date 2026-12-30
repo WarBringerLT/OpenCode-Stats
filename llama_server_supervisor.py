@@ -312,10 +312,12 @@ class SupervisorService:
 
     def _watchdog(self) -> None:
         while not self._shutdown.wait(5):
-            with self._desired_lock:
-                servers, manager = list(self._servers), dict(self._manager)
             try:
-                self.controller.reconcile(servers, manager)
+                # Keep desired-state snapshots and their reconciliation atomic
+                # with explicit dashboard commands such as kill-all.
+                with self._desired_lock:
+                    servers, manager = list(self._servers), dict(self._manager)
+                    self.controller.reconcile(servers, manager)
                 for server in servers:
                     self.controller.poll_metrics(server)
             except Exception:
@@ -340,14 +342,14 @@ class SupervisorService:
                 self._servers = list(message["servers"])
                 self._manager = dict(message.get("manager") or {})
                 servers, manager = list(self._servers), dict(self._manager)
-            self.controller.reconcile(servers, manager,
-                                       message.get("preferred_id"))
+                self.controller.reconcile(servers, manager,
+                                           message.get("preferred_id"))
         elif operation == "request_start":
             with self._desired_lock:
                 self._servers = list(message["servers"])
                 self._manager = dict(message.get("manager") or {})
                 servers, manager = list(self._servers), dict(self._manager)
-            self.controller.request_start(message["server_id"], servers, manager)
+                self.controller.request_start(message["server_id"], servers, manager)
         elif operation == "stop":
             target = message["server"]
             with self._desired_lock:
