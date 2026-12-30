@@ -246,6 +246,42 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(stops, ["first"])
         self.assertEqual(starts, ["second", "second"])
 
+    def test_native_sleep_starts_every_desired_server_and_does_not_suspend_processing(self):
+        class Process:
+            def __init__(self, pid): self.alive = True; self.pid = pid
+            def poll(self): return None if self.alive else 0
+
+        controller = LlamaServerController()
+        first = server(id="first")
+        second = server(id="second", name="Second")
+        starts, stops = [], []
+
+        def fake_start(item, manager=None):
+            runtime = controller._entry(item)
+            runtime["process"] = Process(len(starts) + 100)
+            runtime["status"] = "running"
+            runtime["metrics"]["sleeping"] = False
+            starts.append((item["id"], manager["idle_seconds"]))
+            return controller.snapshot(item)
+
+        def fake_stop(item):
+            stops.append(item["id"])
+            controller._entry(item)["process"].alive = False
+            return controller.snapshot(item)
+
+        manager = {"max_active": 1, "mode": "native", "idle_seconds": 300}
+        with patch.object(controller, "start", side_effect=fake_start), \
+             patch.object(controller, "stop", side_effect=fake_stop):
+            controller.reconcile([first, second], manager)
+            controller.reconcile([first, second], manager)
+            first_runtime = controller._entry(first)
+            first_runtime["metrics"].update(slots_available=True, active_requests=1)
+            controller.reconcile([first, second], manager)
+        self.assertEqual(starts, [("first", 300), ("second", 300)])
+        self.assertEqual(stops, [])
+        self.assertEqual(controller.snapshot(first)["status"], "running")
+        self.assertEqual(controller.snapshot(second)["status"], "running")
+
     def test_slot_activity_overrides_conflicting_metrics_when_selecting_victim(self):
         class Process:
             pid = 123

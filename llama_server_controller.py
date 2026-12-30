@@ -702,6 +702,30 @@ class LlamaServerController:
                 process = self._runtime[server["id"]]["process"]
                 return process is not None and process.poll() is None
 
+        # Native sleep is a per-server idle policy, not a ready-process pool:
+        # keep every desired child alive so each endpoint can wake independently
+        # and return to standby after its own idle timeout. The configured
+        # concurrent-model target is observational for direct endpoints.
+        if manager.get("mode", "native") == "native":
+            now = time.monotonic()
+            for server in eligible:
+                if is_running(server):
+                    with self._lock:
+                        runtime = self._runtime[server["id"]]
+                        if runtime["status"] in {"suspended", "stopped"}:
+                            runtime["status"] = "running"
+                            runtime["error"] = ""
+                    continue
+                with self._lock:
+                    retry_at = self._runtime[server["id"]]["retry_at"]
+                if now >= retry_at:
+                    self.start(server, manager)
+            with self._lock:
+                stale = [sid for sid in self._runtime if sid not in active]
+            for server_id in stale:
+                self.forget(server_id)
+            return
+
         def is_awake(server):
             with self._lock:
                 sleeping = self._runtime[server["id"]]["metrics"].get("sleeping") is True

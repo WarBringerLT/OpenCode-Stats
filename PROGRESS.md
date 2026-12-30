@@ -2,32 +2,29 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-complete — guarded kill-all refreshes stale detached supervisor code after all matching processes are stopped.
+complete — native-sleep mode launches all desired managed servers and reports processing versus standby without stopping models to enforce a ready-process cap.
 
 ## Goal
-- **Objective:** Add a red, confirmed dashboard action that disables all managed definitions and force-stops all matching Windows processes without letting the supervisor restart them; refresh a detached stale supervisor after a successful kill.
-- **Verify:** Test confirmation/authentication, persistent managed disablement, supervisor synchronization ordering/restart, static no-shell process invocation, and no-process idempotence; run project checks.
-- **Scope:** Managed LLM server UI/API, supervisor synchronization, tests, docs. Preserve local `VERSION`, `SUPERVISOR_VERSION`, and `Build-Release.bat`; do not include those release edits.
+- **Objective:** In native-sleep mode, keep every enabled/desired server process launched and let llama.cpp independently sleep/wake it; show active slot usage instead of stopping models to enforce a ready-process cap.
+- **Verify:** Confirm all native desired models start with manager sleep settings, no in-flight/native processes are stopped by the target, processing/standby is reflected in the UI, switch mode keeps existing cap behavior, and run project checks.
+- **Scope:** LLM manager scheduler, status UI, docs and focused tests. Preserve local `VERSION`, `SUPERVISOR_VERSION`, and `Build-Release.bat`; do not include those release edits.
 
 ## Decisions
-- Require both a modal acknowledgement and an encrypted API `confirm: true` flag.
-- Persist all managed definitions disabled/not-desired and get supervisor acknowledgement before invoking fixed-argv Windows `taskkill.exe`.
-- Serialize supervisor watchdog reconciliations with explicit desired-state updates so a stale watchdog snapshot cannot relaunch a process after kill-all.
-- After a successful global kill, retire the detached supervisor; lazily start a fresh supervisor on the next explicit server action so dashboard updates do not leave old scheduler code running.
-- On failures, leave managed definitions disabled and report the incomplete kill rather than risk autorestart.
+- Native sleep's `--sleep-idle-seconds` loads a model at process startup, then unloads after idle; it is not cold/on-demand startup.
+- `/slots` polling is observational for native mode because direct server endpoints can accept concurrent requests before the watchdog sees them. Never interrupt active inference to satisfy the target.
+- Preserve Dashboard switch mode's safe idle-only ready-process cap.
 
 ## Key files / sources
-- `templates/index.html`, `static/js/site.js`, `static/css/llm-servers.css` — red button and confirmation dialog.
-- `app.py:llama_servers_kill_all`, `kill_all_llama_server_processes` — encrypted endpoint and Windows process termination.
-- `llama_server_supervisor.py:SupervisorService` — watchdog/desired-state synchronization.
-- `tests/test_app.py`, `tests/test_llama_supervisor.py` — guardrail and process-control coverage.
+- `llama_server_controller.py:LlamaServerController._reconcile` — native startup vs dashboard-switch capacity behavior.
+- `static/js/site.js`, `templates/index.html`, `static/css/llm-servers.css` — concurrent processing and standby state.
+- `docs/architecture.md`, `README.md` — native sleep and observational-target contract.
+- `tests/test_llama_server_controller.py` — scheduler behavior.
 
 ## Done (verified)
-- [x] Added the red action and confirmation dialog with explicit checkbox acknowledgement.
-- [x] Added an authenticated, encrypted-confirmation endpoint that persists disabled/not-desired state, synchronizes with the supervisor, then invokes fixed-argv `taskkill.exe` without a shell.
-- [x] Serialized dashboard changes and supervisor reconcile/start operations to prevent stale watchdog desired state from restarting managed processes during kill-all.
-- [x] A successful kill retires the detached supervisor; the next explicit server action lazily starts a fresh worker. Failure to retire it is reported without re-arming definitions.
-- [x] Full verification passed: 88 Python tests, `compileall`, both JavaScript syntax checks, chart tests, and `git diff --check`.
+- [x] Native mode now launches every enabled/desired server and leaves sleep/wake to each server's configured native idle timer; Dashboard switch retains its ready-process cap.
+- [x] Managed cards show Processing, Standby, idle slot-clear, or unverified activity. The summary reports observed processing count and whether the target is exceeded.
+- [x] Updated UI and docs to state that the native-mode target is observational for direct endpoints and does not interrupt in-flight requests.
+- [x] Full checks passed: 89 Python tests, `compileall`, JavaScript syntax/chart tests, and `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - None.
