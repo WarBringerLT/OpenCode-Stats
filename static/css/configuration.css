@@ -2,11 +2,15 @@
    group room to grow without the former three-column settings grid. */
 #view-config .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 #view-config .settings-grid .panel{padding:clamp(20px,2vw,28px);min-width:0}
-#config-panel-connectivity .settings-grid,
-#config-panel-appearance .settings-grid{grid-template-columns:minmax(0,900px)}
+#config-panel-connectivity .settings-grid{grid-template-columns:minmax(0,900px)}
+#config-panel-appearance .settings-grid{grid-template-columns:minmax(0,1.5fr) minmax(245px,1fr);align-items:start;max-width:900px}
+#config-snow-group .snow-setting{padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);margin-top:18px;cursor:pointer}
 #view-config .llm-tab-panel{min-height:240px}
 #view-config .settings-actions{flex-wrap:wrap;margin-top:20px}
 .settings-save-note{color:var(--muted);font-size:11px;line-height:1.5;margin-right:auto;max-width:350px}
+@media(max-width:1100px){
+  #config-panel-appearance .settings-grid{grid-template-columns:minmax(0,1fr)}
+}
 @media(max-width:760px){
   #view-config .settings-grid{grid-template-columns:minmax(0,1fr)}
   #view-config .settings-actions{justify-content:flex-start}

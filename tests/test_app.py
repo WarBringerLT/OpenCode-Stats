@@ -764,12 +764,15 @@ class DashboardTests(unittest.TestCase):
         for panel, controls in {
             "data": ("db-path", "refresh-interval"),
             "connectivity": ("server-fields", "add-server", "config-ca-open"),
-            "appearance": ("theme-choice", "accent-picker", "snow-effects-enabled"),
+            "appearance": ("theme-choice", "accent-picker", "config-snow-group",
+                           "snow-effects-enabled"),
             "maintenance": ("autostart-enabled", "update-check-options",
                             "service-restart", "service-shutdown"),
         }.items():
             for control in controls:
                 self.assertIn(control, parsed.panels["config-panel-" + panel])
+        accent_end = page.index("</article>", page.index('id="accent-picker"'))
+        self.assertLess(accent_end, page.index('id="config-snow-group"'))
         self.assertIn('data-config-target="connectivity"', page)
 
     def test_mobile_install_metadata_and_icons(self):
