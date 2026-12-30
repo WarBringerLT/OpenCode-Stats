@@ -329,7 +329,7 @@ class SupervisorService:
         self._watchdog_thread.start()
 
     def _watchdog(self) -> None:
-        while not self._shutdown.wait(5):
+        while not self._shutdown.wait(1):
             try:
                 # Keep desired-state snapshots and their reconciliation atomic
                 # with explicit dashboard commands such as kill-all.

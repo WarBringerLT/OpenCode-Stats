@@ -1231,7 +1231,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def llama_server_metrics_get():
         config = get_config(account()[3])
         return jsonify({"servers": [
-            {"id": server["id"], "status": server["status"], "metrics": server["metrics"]}
+            {"id": server["id"], "status": server["status"], "metrics": server["metrics"],
+             "standby_pending": server.get("standby_pending", False)}
             for server in llama_server_snapshot(config)
         ]})
 

@@ -133,10 +133,10 @@
             <button id="llm-tab-monitoring" class="llm-tab" type="button" role="tab" aria-selected="false" aria-controls="llm-panel-monitoring" data-llm-tab="monitoring">Monitoring &amp; Response Time</button>
           </nav>
           <section id="llm-panel-settings" class="llm-tab-panel" role="tabpanel" aria-labelledby="llm-tab-settings">
-            <div class="llm-section-intro"><div><div class="eyebrow">01 / CAPACITY &amp; MEMORY</div><h2>Global LLM Server Settings</h2><p>Set the observed processing target and how each enabled server releases memory while idle. These are manager-wide defaults; each server keeps its own launch configuration.</p></div><span class="llm-section-mark" aria-hidden="true">⚙</span></div>
+            <div class="llm-section-intro"><div><div class="eyebrow">01 / CAPACITY &amp; MEMORY</div><h2>Global LLM Server Settings</h2><p>Set how many managed models should remain awake and how each enabled server releases memory while idle. These are manager-wide defaults; each server keeps its own launch configuration.</p></div><span class="llm-section-mark" aria-hidden="true">⚙</span></div>
             <article class="panel llm-managed-panel">
             <div class="llm-manager-settings">
-              <label for="llm-max-active"><span id="llm-max-active-label">CONCURRENT PROCESSING TARGET</span><small id="llm-max-active-help">Native sleep starts every enabled server; this target observes active models but cannot serialize requests sent directly to server ports.</small></label>
+              <label for="llm-max-active"><span id="llm-max-active-label">MAX AWAKE MODELS</span><small id="llm-max-active-help">Native sleep starts every enabled server; confirmed-idle excess models are restarted with a short sleep delay. Busy or unverified models are not interrupted.</small></label>
               <input id="llm-max-active" type="number" min="1" max="32" step="1" value="1" inputmode="numeric">
               <label for="llm-manager-mode"><span>MEMORY MODE</span><small>How idle model memory is released</small></label>
               <select id="llm-manager-mode"><option value="native">Native sleep · wakes on request</option><option value="switch">Dashboard switch · stop/start</option></select>
