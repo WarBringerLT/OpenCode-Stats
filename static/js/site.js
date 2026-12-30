@@ -2851,6 +2851,9 @@ function initCaOnboarding(){
 document.addEventListener("DOMContentLoaded",async()=>{
   showLoading("Loading interface…", 22);
   ensureChartControls();
+  if(window.isSecureContext&&"serviceWorker" in navigator){
+    navigator.serviceWorker.register("/static/service-worker.js").catch(()=>{});
+  }
   appearance();
   $("#theme-choice").addEventListener("change",event=>{
     document.documentElement.dataset.theme=event.target.value;

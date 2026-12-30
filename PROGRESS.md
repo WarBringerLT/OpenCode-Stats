@@ -2,33 +2,34 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — Site access certificate-coverage hardening implemented and verified on `fix/site-access-cert-guidance`; PR pending auto-merge and release.
+active — Configuration tab restructure (Endpoint Monitoring rename, Device Trust moved to Site access) plus a pass-through service worker for Android "Install app" implemented on `fix/config-tab-endpoint-monitoring`; verification pending, then PR/auto-merge/release.
 
 ## Goal
-- **Objective:** Fix the reported Site access issues (picker not reflecting the live bind, Review button unclickable, untrusted CA) and make a `0.0.0.0` bind serve a leaf certificate covering every current interface IP, with docs that prevent the same confusion.
-- **Verify:** Full Python suite, compileall, node checks, `git diff --check`; live server verified on `0.0.0.0:8787` with a reissued SAN-complete certificate and an unlocked Site access UI.
-- **Scope:** `tls_manager.py`, `static/js/site.js`, README/architecture docs, tests, PROGRESS.md. Never rewrite custom certificates; keep `.tls/`, keys and `data/` out of git; no CA installed on the owner's main machine (owner tests from other devices).
+- **Objective:** Rename the "Connectivity & trust" Configuration tab to "Endpoint Monitoring", move the Device Trust (CA download) card into the Site access tab, and make the PWA installable as an app on Android Chrome (owner has the CA installed and the site trusted, but Chrome offers no "Install app").
+- **Verify:** Full Python suite, compileall, `node --check`, chart tests, `git diff --check`; live check that `/static/service-worker.js` is served and the manifest/icons still pass.
+- **Scope:** `templates/index.html`, `static/css/configuration.css`, `static/service-worker.js` (new), `static/js/site.js`, tests, docs, PROGRESS.md. The service worker must never cache — private stats stay `no-store`. Keep internal tab keys unchanged (saved sessionStorage state must not break).
 
 ## Decisions
-- The live misconfiguration was the README env-override recipe (`OPENCODE_STATS_HOST/PORT/TLS_CERT/KEY` in the launch shell): overrides lock the UI and skip leaf reissuance -> fixed live by writing `site_access=0.0.0.0:8787` into the encrypted config and restarting without overrides (backup kept in Temp); overrides remain a recovery path, but custom-cert SAN gaps now warn at startup.
-- Owner tests from a laptop and an Android phone; the CA is intentionally not installed on the main machine — CA installs are per-device owner actions.
-- Custom certificates stay never-rewritten: a startup warning lists uncovered bind/interface addresses instead of failing or reissuing.
+- Rename is label-only: the tab key stays `connectivity` (site.js valid list, `data-config-tab`, test fixtures) so remembered tab state and tests survive; panel heading/eyebrow follow the new label and the card eyebrow becomes "MODEL ENDPOINTS" to avoid duplication.
+- Device Trust card moves into `.site-access-layout` as a full-width (`grid-column:1/-1`) third row; IDs `config-ca-open`/`config-ca-unavailable` move with it, so no JS rewiring is needed.
+- Android install fix: Chrome's install-prompt algorithm still expects a real fetch handler (empty no-op handlers are ignored; Chrome 108+ removed the SW requirement only for menu installs, but a June 2026 real-device report shows Android still falls back to a plain shortcut without one). Mitigation: `static/service-worker.js` forwards every request untouched (`respondWith(fetch(request))`), installs no cache, registered only in a secure context with a silent catch. CSP needs no change (`script-src 'self'` covers worker-src fallback); `/static/` is already public so registration works pre-sign-in.
 
 ## Key files / sources
-- `tls_manager.py` — `desired_addresses`, `covered_addresses`, `warn_custom_cert_coverage`; `server_credentials` warns on custom-cert SAN gaps.
-- `static/js/site.js` — overridden-state message now names the env overrides and the restart step.
-- `README.md`, `docs/architecture.md` — manual-credential trade-offs, startup warning, generated-credential auto-coverage for `0.0.0.0`.
-- `tests/test_tls.py` — advisory-warning coverage (uncovered, covered, missing file, never rewrites).
+- `templates/index.html` — tab label, panel intro, card relocation.
+- `static/service-worker.js`, `static/js/site.js` — pass-through worker + guarded registration.
+- `tests/test_app.py` — panel control expectations moved; PWA test now asserts the worker is served, has a fetch handler, no `caches.`, and is registered by site.js.
+- `docs/architecture.md` — tab list, Device Trust placement, service-worker paragraph.
 
 ## Done (verified)
-- [x] Prior effort closed: CA download onboarding + Site access shipped as PR #45 (`118dc07`), released v1.6.5 — Verified by: release tag containing the merge commit.
-- [x] Live server fixed: clean restart without env overrides, saved bind `0.0.0.0:8787`, `server.crt` reissued with SANs for all 8 current addresses, Site access UI unlocked — Verified by: process env inspection, cert SAN parse, `/api/status` over TLS.
-- [x] Hardening implemented: custom-cert coverage warning, clearer overridden UI message, docs, tests — Verified by: 102 tests OK, compileall, `node --check`, chart tests, `git diff --check`.
+- [x] Prior effort closed: cert-coverage hardening shipped as PR #46 (`aa03647`), released v1.6.6; owner confirmed the phone trusts the site over the LAN — Verified by: tag containing the merge commit; owner report.
+- [x] Tab rename + card move implemented — Verified by: grep shows no stale "Connectivity" labels; pending full test run.
+- [x] Pass-through service worker + registration + tests + docs implemented — Verified by: pending full test run.
 
 ## Failed / blocked (do not repeat)
-- An earlier CA install never reached this machine's stores (fingerprint absent from every store) -> never assume a CA install succeeded without verifying the store; treat it as a per-device owner action.
+- An earlier CA install never reached this machine's stores -> treat CA installs as per-device owner actions, verified out of band.
+- Do not add a caching service worker: it would violate the no-store privacy contract for private stats.
 
 ## Next
-1. After the PR auto-merges and the release workflow publishes, verify the tag, then confirm the laptop/Android devices trust the CA and connect without warnings.
-2. Optional housekeeping with owner approval: delete orphaned remote `feat/ca-download-onboarding` head (`02a1d13`); clean temp diagnostics.
+1. Run the verification suite; fix anything red; commit, push, open the PR, confirm auto-merge + release.
+2. Owner follow-up after release: update the live install, reopen the site on the phone and retry Chrome ⋮ menu → "Install app" (a previously installed home-screen shortcut may need removing first); if Chrome still offers only a shortcut, the blocker is device-side (check `chrome://inspect` installability via remote debugging or try a hostname origin).
 <!-- When complete, set Status to complete and replace these steps with "None — complete." -->

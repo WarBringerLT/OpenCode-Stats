@@ -14,6 +14,7 @@
 .site-access-layout select{min-height:144px;max-height:220px;overflow:auto}
 .site-access-layout select option{padding:9px 7px;border-radius:5px}
 .site-access-layout select option:checked{background:rgba(var(--accent-rgb),.25);color:var(--text)}
+.site-access-layout .site-trust-card{grid-column:1/-1}
 .site-access-advice{padding:14px;margin:16px 0;border-left:3px solid var(--accent);border-radius:0 8px 8px 0;background:rgba(var(--accent-rgb),.08);color:var(--text);font-size:12px;line-height:1.6}
 .site-access-current,.site-access-status{color:var(--muted);font-size:11px;line-height:1.6;margin:15px 0}
 .site-access-status:not(:empty){color:var(--accent)}
