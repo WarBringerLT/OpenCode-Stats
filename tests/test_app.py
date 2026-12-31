@@ -827,6 +827,19 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(manifest["start_url"], "/")
         self.assertEqual(manifest["scope"], "/")
         self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual([shot["src"] for shot in manifest["screenshots"]],
+                         [f"/static/screenshots/{name}.png" for name in ("overview", "activity", "models")])
+        for shot in manifest["screenshots"]:
+            self.assertEqual(shot["form_factor"], "narrow")
+            self.assertTrue(shot["label"].strip())
+            self.assertEqual(shot["type"], "image/png")
+            self.assertEqual(shot["sizes"], "824x1680")
+            with self.client.get(shot["src"]) as image:
+                self.assertEqual(image.status_code, 200)
+                self.assertEqual(image.mimetype, shot["type"])
+                self.assertEqual(image.data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(int.from_bytes(image.data[16:20], "big"), 824)
+                self.assertEqual(int.from_bytes(image.data[20:24], "big"), 1680)
         for icon in manifest["icons"]:
             result = self.client.get(icon["src"])
             try:
