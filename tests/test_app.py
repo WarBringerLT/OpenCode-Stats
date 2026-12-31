@@ -338,6 +338,35 @@ class DashboardTests(unittest.TestCase):
         self.assertIn(b"OpenCode-Stats - Console", page.data)
         self.assertIn(b'id="console-wrap" type="checkbox" checked', page.data)
 
+    def test_llama_metrics_route_uses_compact_supervisor_snapshot_batch(self):
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "request_start"):
+            status, created = session.post("/api/llm-servers", {
+                "name": "Metrics test", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/model-gguf", "host": "127.0.0.1",
+                "model_source": "huggingface", "download_model": True,
+                "args": {"port": 9001, "metrics": False},
+                "enabled": True, "desired_running": True,
+            })
+        self.assertEqual(status, 201)
+        server_id = created["server"]["id"]
+        snapshot = {
+            "id": server_id, "status": "running",
+            "metrics": {"available": True, "values": {"pp_tps": 42.5}},
+            "standby_pending": False, "standby_error": "",
+        }
+        with patch.object(controller, "snapshots", return_value=[snapshot],
+                          create=True) as snapshots:
+            status, result = session.get("/api/llm-servers/metrics")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["servers"][0]["metrics"]["values"]["pp_tps"], 42.5)
+        definitions = snapshots.call_args.args[0]
+        self.assertEqual(definitions, [{
+            "id": server_id, "enabled": True, "args": {"metrics": False},
+        }])
+        self.assertEqual(snapshots.call_args.kwargs, {"log_limit": 0})
+
     def test_kill_all_disables_managed_servers_before_killing_all_process_names(self):
         page = self.client.get("/")
         self.assertIn(b"Kill all llama-server.exe", page.data)

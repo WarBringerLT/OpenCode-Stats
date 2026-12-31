@@ -435,6 +435,20 @@ def build_command(server: dict) -> list[str]:
     return command
 
 
+def effective_launch_args(server: dict, manager: dict | None = None) -> dict:
+    """Resolve native idle defaults without overwriting an explicit server value."""
+    launch_args = dict(server.get("args", {}))
+    manager = manager or {}
+    if manager.get("mode", "native") == "native":
+        idle = manager.get("idle_seconds", 60)
+        if isinstance(idle, int) and not isinstance(idle, bool) and idle >= 5:
+            if manager.get("_force_idle_seconds") is True:
+                launch_args["sleep-idle-seconds"] = idle
+            else:
+                launch_args.setdefault("sleep-idle-seconds", idle)
+    return launch_args
+
+
 def parse_metrics(text: str) -> dict:
     """Read only llama.cpp's documented Prometheus throughput/request gauges."""
     names = {
@@ -478,6 +492,22 @@ def parse_llama_timing_logs(lines) -> dict:
         if generation:
             values["tg_tps"] = float(generation.group(1))
     return values
+
+
+def parse_llama_activity_log(line: str) -> tuple[str, int] | None:
+    """Read slot start/release events without polling an endpoint that may reset idle."""
+    value = str(line)
+    started = re.search(
+        r"\blaunch_slot_:\s*id\s+\d+\s*\|\s*task\s+(\d+)\s*\|\s*processing task\b",
+        value, re.I)
+    if started:
+        return "start", int(started.group(1))
+    released = re.search(
+        r"\brelease:\s*id\s+\d+\s*\|\s*task\s+(\d+)\s*\|\s*stop processing\b",
+        value, re.I)
+    if released:
+        return "release", int(released.group(1))
+    return None
 
 
 def parse_active_slots(text: str) -> int | None:
@@ -534,10 +564,15 @@ class LlamaServerController:
                 "error": "", "retry_at": 0.0, "launched_at": 0.0,
                 "last_requested": 0.0, "active_since": 0.0,
                 "standby_restart_pending": False, "standby_restart_until": 0.0,
+                "standby_restart_failed": False, "standby_error": "",
+                "active_tasks": set(), "log_activity_seen": False,
+                "log_timing_values": {},
                 "metrics": {"enabled": False, "available": False,
-                                                    "values": {}, "sampled_at": None,
-                                                    "sleeping": None, "slots_available": False,
-                                                    "active_requests": None},
+                                                     "values": {}, "sampled_at": None,
+                                                     "sleeping": None, "slots_available": False,
+                                                     "active_requests": None,
+                                                     "activity_source": None,
+                                                     "activity_confirmed": False},
             })
 
     def _log(self, runtime: dict, line: str) -> None:
@@ -545,6 +580,33 @@ class LlamaServerController:
         if not line:
             return
         runtime["logs"].append(line[:2000])
+        timing = parse_llama_timing_logs((line,))
+        if timing:
+            runtime["log_timing_values"].update(timing)
+            metrics = runtime["metrics"]
+            values = dict(metrics.get("values") or {})
+            values.update(timing)
+            metrics.update(values=values, available=True,
+                           sampled_at=int(time.time() * 1000))
+        activity = parse_llama_activity_log(line)
+        if activity:
+            event, task_id = activity
+            runtime["log_activity_seen"] = True
+            if event == "start":
+                runtime["active_tasks"].add(task_id)
+                if runtime.get("standby_restart_pending"):
+                    runtime["standby_restart_until"] = 0.0
+            else:
+                runtime["active_tasks"].discard(task_id)
+            active = len(runtime["active_tasks"])
+            if active == 0 and runtime.get("standby_restart_pending"):
+                runtime["standby_restart_until"] = (
+                    time.monotonic() + NATIVE_STANDBY_RESTART_COOLDOWN)
+            metrics = runtime["metrics"]
+            metrics.update(active_requests=active, activity_source="logs",
+                           activity_confirmed=True,
+                           sampled_at=int(time.time() * 1000))
+            runtime["active_since"] = time.monotonic() if active else 0.0
         if any(hint in line.lower() for hint in ERROR_HINTS):
             runtime["error"] = line[:2000]
             if runtime["process"] and runtime["process"].poll() is None:
@@ -583,24 +645,19 @@ class LlamaServerController:
                         self.logger.warning("llama-server %s exited with code %s", server_id, code)
                 else:
                     runtime["status"] = "stopped"
+            runtime["active_tasks"].clear()
+            runtime["active_since"] = 0.0
             runtime["retry_at"] = time.monotonic() + RESTART_BACKOFF
             runtime["process"] = None
 
     def start(self, server: dict, manager: dict | None = None) -> dict:
         server = validate_server(server)
+        manager = manager or {}
         server_id = server.get("id")
         if not isinstance(server_id, str) or not server_id:
             raise ValueError("Server id is required.")
         runtime = self._entry(server)
-        manager = manager or {}
-        launch_args = dict(server["args"])
-        if manager.get("mode", "native") == "native":
-            idle = manager.get("idle_seconds", 60)
-            if isinstance(idle, int) and not isinstance(idle, bool) and idle >= 5:
-                if manager.get("_force_idle_seconds") is True:
-                    launch_args["sleep-idle-seconds"] = idle
-                else:
-                    launch_args.setdefault("sleep-idle-seconds", idle)
+        launch_args = effective_launch_args(server, manager)
         launch_server = {**server, "args": launch_args}
         with self._lock:
             process = runtime["process"]
@@ -609,7 +666,11 @@ class LlamaServerController:
             runtime["error"] = ""
             runtime["status"] = "starting"
             runtime["active_since"] = 0.0
+            runtime["active_tasks"].clear()
+            runtime["log_activity_seen"] = False
             runtime["standby_restart_pending"] = manager.get("_force_idle_seconds") is True
+            runtime["standby_restart_failed"] = False
+            runtime["standby_error"] = ""
             runtime["standby_restart_until"] = (
                 time.monotonic() + NATIVE_STANDBY_RESTART_COOLDOWN
                 if runtime["standby_restart_pending"] else 0.0
@@ -617,7 +678,8 @@ class LlamaServerController:
             runtime["metrics"] = {"enabled": server["args"].get("metrics") is True,
                                   "available": False, "values": {},
                                   "sampled_at": None, "sleeping": None,
-                                  "slots_available": False, "active_requests": None}
+                                  "slots_available": False, "active_requests": None,
+                                  "activity_source": None, "activity_confirmed": False}
         try:
             command = build_command(launch_server)
             env = {**os.environ, **server.get("env", {})}
@@ -764,18 +826,20 @@ class LlamaServerController:
                     runtime = self._runtime[server["id"]]
                     metrics = runtime["metrics"]
                     requests = metrics.get("active_requests")
-                    confirmed = metrics.get("slots_available") is True
-                    if requests is None and metrics.get("available"):
+                    confirmed = (metrics.get("activity_confirmed") is True
+                                 or metrics.get("slots_available") is True)
+                    if requests is None:
                         values = metrics.get("values", {})
                         if "requests_processing" in values:
                             requests = values["requests_processing"]
                             confirmed = True
                     return requests, confirmed, runtime.get("active_since", 0.0), \
                         runtime["last_requested"], runtime.get("standby_restart_pending", False), \
-                        runtime.get("standby_restart_until", 0.0)
+                        runtime.get("standby_restart_until", 0.0), \
+                        runtime.get("standby_restart_failed", False)
 
             def native_priority(server):
-                requests, confirmed, active_since, requested, _, _ = activity(server)
+                requests, confirmed, active_since, requested, _, _, _ = activity(server)
                 return (
                     confirmed and isinstance(requests, (int, float)) and requests > 0,
                     active_since if active_since else requested,
@@ -789,8 +853,8 @@ class LlamaServerController:
             for server in reversed(awake[maximum:]):
                 if len(victims) >= excess:
                     break
-                requests, confirmed, _, _, pending, restart_until = activity(server)
-                if pending or now < restart_until:
+                requests, confirmed, _, _, pending, restart_until, restart_failed = activity(server)
+                if pending or restart_failed or now < restart_until:
                     continue
                 if not confirmed or not isinstance(requests, (int, float)):
                     continue
@@ -848,11 +912,12 @@ class LlamaServerController:
                     metrics = runtime["metrics"]
                     if metrics.get("sleeping") is True:
                         idle = True
+                    elif metrics.get("activity_confirmed"):
+                        idle = metrics.get("active_requests") == 0
                     elif metrics.get("slots_available"):
                         idle = metrics.get("active_requests") == 0
                     else:
-                        idle = (metrics.get("available")
-                                and metrics.get("values", {}).get("requests_processing") == 0)
+                        idle = metrics.get("values", {}).get("requests_processing") == 0
                 if not idle:
                     safe_slots = False
                     break
@@ -904,10 +969,12 @@ class LlamaServerController:
                 status = "disabled" if not server.get("enabled") else "stopped"
                 pid, logs, error = None, [], ""
                 standby_pending = False
+                standby_error = ""
                 metrics = {"enabled": server.get("args", {}).get("metrics") is True,
                            "available": False, "values": {}, "sampled_at": None,
                            "sleeping": None, "slots_available": False,
-                           "active_requests": None}
+                           "active_requests": None, "activity_source": None,
+                           "activity_confirmed": False}
             else:
                 process = runtime["process"]
                 alive = process is not None and process.poll() is None
@@ -923,12 +990,16 @@ class LlamaServerController:
                 error = runtime["error"]
                 metrics = dict(runtime.get("metrics", {}))
                 standby_pending = runtime.get("standby_restart_pending", False)
+                standby_error = runtime.get("standby_error", "")
                 if not alive:
                     metrics.update(available=False, values={}, sampled_at=None, sleeping=None,
-                                   slots_available=False, active_requests=None)
+                                   slots_available=False, active_requests=None,
+                                   activity_source=None, activity_confirmed=False)
                     standby_pending = False
+                    standby_error = ""
             return {**server, "status": status, "pid": pid, "logs": logs, "error": error,
                     "standby_pending": standby_pending,
+                    "standby_error": standby_error,
                     "metrics": metrics}
 
     def _is_sleeping(self, server_id: str) -> bool:
@@ -973,7 +1044,8 @@ class LlamaServerController:
             if process is None or process.poll() is not None:
                 runtime["metrics"] = {"enabled": enabled, "available": False,
                                       "values": {}, "sampled_at": None, "sleeping": None,
-                                      "slots_available": False, "active_requests": None}
+                                      "slots_available": False, "active_requests": None,
+                                      "activity_source": None, "activity_confirmed": False}
                 return
             port = args.get("port")
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
@@ -1008,23 +1080,37 @@ class LlamaServerController:
             except (OSError, URLError, HTTPError, ValueError, TypeError):
                 pass
         with self._lock:
-            if runtime["process"] is not process:
-                return
-            timing_values = parse_llama_timing_logs(runtime["logs"].tail(MAX_LOG_LINES))
-        values.update(timing_values)
-        if active_requests is None:
-            active_requests = values.get("requests_processing")
-        with self._lock:
             if runtime["process"] is process:
+                latest_timing = parse_llama_timing_logs(runtime["logs"].tail(MAX_LOG_LINES))
+                latest_timing.update(runtime.get("log_timing_values", {}))
+                for key in ("pp_tps", "tg_tps"):
+                    if key in latest_timing:
+                        values[key] = latest_timing[key]
+                    elif key not in values or values[key] <= 0:
+                        previous = runtime.get("metrics", {}).get("values", {}).get(key)
+                        if isinstance(previous, (int, float)) and not isinstance(previous, bool) and previous > 0:
+                            values[key] = previous
+                log_activity_seen = runtime.get("log_activity_seen", False)
+                log_active_requests = len(runtime.get("active_tasks", ()))
+                if slots_available:
+                    activity_source = "slots"
+                elif log_activity_seen:
+                    active_requests = log_active_requests
+                    activity_source = "logs"
+                elif "requests_processing" in values:
+                    active_requests = values["requests_processing"]
+                    activity_source = "metrics"
+                else:
+                    activity_source = None
+                available = "pp_tps" in values or "tg_tps" in values
                 runtime["metrics"] = {"enabled": enabled, "available": available,
                                       "values": values, "sampled_at": int(time.time() * 1000),
                                       "sleeping": sleeping, "slots_available": slots_available,
-                                      "active_requests": active_requests}
-                observed_requests = active_requests
-                if observed_requests is None and available:
-                    observed_requests = values.get("requests_processing")
-                if observed_requests is not None:
-                    if observed_requests > 0:
+                                      "active_requests": active_requests,
+                                      "activity_source": activity_source,
+                                      "activity_confirmed": activity_source is not None}
+                if active_requests is not None:
+                    if active_requests > 0:
                         if runtime.get("active_since", 0.0) <= 0:
                             runtime["active_since"] = time.monotonic()
                     else:
@@ -1032,6 +1118,19 @@ class LlamaServerController:
                 if sleeping is True:
                     runtime["standby_restart_pending"] = False
                     runtime["standby_restart_until"] = 0.0
+                    runtime["standby_restart_failed"] = False
+                    runtime["standby_error"] = ""
+                elif active_requests is not None and active_requests > 0:
+                    runtime["standby_restart_until"] = 0.0
+                elif (runtime.get("standby_restart_pending")
+                      and runtime.get("standby_restart_until", 0.0) > 0
+                      and time.monotonic() >= runtime["standby_restart_until"]):
+                    runtime["standby_restart_pending"] = False
+                    runtime["standby_restart_until"] = 0.0
+                    runtime["standby_restart_failed"] = True
+                    runtime["standby_error"] = (
+                        "Sleep was not confirmed by llama-server /props after the idle transition. "
+                        "The process remains available; check this build's sleep support.")
 
     def forget(self, server_id: str) -> None:
         with self._lock:

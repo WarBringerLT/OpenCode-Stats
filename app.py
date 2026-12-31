@@ -483,6 +483,17 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def llama_server_snapshot(config: dict) -> list[dict]:
         return [llama_controller.snapshot(server) for server in config.get("llama_servers", [])]
 
+    def llama_server_metrics_snapshot(config: dict) -> list[dict]:
+        servers = [{
+            "id": server["id"],
+            "enabled": server.get("enabled", True),
+            "args": {"metrics": server.get("args", {}).get("metrics") is True},
+        } for server in config.get("llama_servers", [])]
+        batch_snapshot = getattr(llama_controller, "snapshots", None)
+        if callable(batch_snapshot):
+            return batch_snapshot(servers, log_limit=0)
+        return [llama_controller.snapshot(server, log_limit=0) for server in servers]
+
     def llama_watchdog_loop():
         while True:
             try:
@@ -1320,8 +1331,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         config = get_config(account()[3])
         return jsonify({"servers": [
             {"id": server["id"], "status": server["status"], "metrics": server["metrics"],
-             "standby_pending": server.get("standby_pending", False)}
-            for server in llama_server_snapshot(config)
+             "standby_pending": server.get("standby_pending", False),
+             "standby_error": server.get("standby_error", "")}
+            for server in llama_server_metrics_snapshot(config)
         ]})
 
     @app.get("/api/llm-servers/<server_id>/logs")

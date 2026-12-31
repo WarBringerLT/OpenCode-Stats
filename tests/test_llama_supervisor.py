@@ -21,9 +21,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class FakeProcess:
     pid = 4242
+    alive = True
 
     def poll(self):
-        return None
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.alive = False
 
 
 class LlamaSupervisorTests(unittest.TestCase):
@@ -81,6 +85,44 @@ class LlamaSupervisorTests(unittest.TestCase):
             after_restart.reconcile([definition], {"max_active": 1})
         start.assert_not_called()
         self.assertEqual(after_restart.snapshot(definition)["pid"], 4242)
+
+    def test_snapshot_batch_returns_current_metrics_in_one_supervisor_request(self):
+        definitions = [
+            validate_server({
+                "id": f"batch-{index}", "name": f"Batch {index}",
+                "executable": "llama-server", "model_path": "owner/model",
+                "model_source": "huggingface", "download_model": True,
+                "args": {"port": 9911 + index},
+            })
+            for index in range(2)
+        ]
+        for index, definition in enumerate(definitions):
+            runtime = self.service.controller._entry(definition)
+            runtime.update(
+                process=FakeProcess(), status="running",
+                metrics={"enabled": False, "available": True,
+                         "values": {"pp_tps": 10.0 + index},
+                         "sampled_at": 123456, "sleeping": False},
+            )
+        snapshots = self.client.snapshots(definitions, log_limit=0)
+        self.assertEqual([item["id"] for item in snapshots],
+                         ["batch-0", "batch-1"])
+        self.assertEqual([item["metrics"]["values"]["pp_tps"] for item in snapshots],
+                         [10.0, 11.0])
+
+    def test_snapshot_batch_falls_back_for_older_supervisor_owners(self):
+        definitions = [{"id": "first"}, {"id": "second"}]
+        with patch.object(
+                self.client, "_call",
+                side_effect=RuntimeError(
+                    "LLM process supervisor error: Unsupported supervisor operation.")), \
+             patch.object(
+                 self.client, "snapshot",
+                 side_effect=[{"id": "first"}, {"id": "second"}]) as snapshot:
+            result = self.client.snapshots(definitions, log_limit=0)
+        self.assertEqual(result, definitions)
+        self.assertEqual(snapshot.call_count, 2)
+        self.assertFalse(self.client._snapshots_batch_supported)
 
     def test_supervisor_rpc_rejects_missing_authentication(self):
         context = ssl.create_default_context(

@@ -1,32 +1,31 @@
 # PROGRESS
 
 ## Status
-complete — dashboard UI/UX polish and live llama-server timing are merged; working tree synced to master.
+complete — managed llama-server output, live speed metrics, and sleep/wake reporting now stay consistent across supervisor, API, and browser.
 
 ## Goal
-- **Objective:** Ship the interactive Overview dashboard and live LLM speed stats, then merge all outstanding work into master.
-- **Verify:** `node tests/test_charts.js`, full Python suite, `compileall`, `git diff --check`; merged PRs and published release tags.
-- **Scope:** Frontend plus `llama_server_controller` timing parsing only; OpenCode's database stays read-only; no manual `VERSION` bumps.
+- **Objective:** Make managed llama-server lifecycle state and live console/speed reporting consistent and responsive from child process through supervisor, API, and WebUI.
+- **Verify:** Focused regressions plus full Python, compile, JavaScript, and diff checks.
+- **Scope:** `llama_server_controller.py`, `llama_server_supervisor.py`, relevant `app.py` routes, managed-server/console frontend, and tests. Keep OpenCode source DB read-only; preserve local version edits; no release/version changes.
 
 ## Decisions
-- Interactive stat cards reuse the delegated `[data-view]` handler; the tokens stat toggles billions/millions in JS state -> smallest diff, keyboard-accessible via `role`/`tabindex`.
-- Sidebar icons are inline `currentColor` SVGs -> follow the accent colour in every theme, unlike emoji.
-- Live rates are parsed from llama-server log lines (`parse_llama_timing_logs`) and merged into metrics snapshots -> speed stats work even when the metrics endpoint is disabled.
-- `VERSION`/`SUPERVISOR_VERSION` stay at master values; published tags are the version source.
+- Treat the detached supervisor as the sole owner of child process state, logs, and metrics; verify every web-process snapshot against supervisor replies.
+- Keep polling safe for llama.cpp native idle timers: do not use `/slots` in Native sleep mode unless required to enforce the awake target.
+- Use captured console output as the throughput source of truth when available, and keep gauges stable when a poll has no newer sample.
 
 ## Key files / sources
-- `static/js/site.js:llmSpeedText,formatProcessedTokens` — live speed text states and the tokens scale toggle.
-- `llama_server_controller.py:parse_llama_timing_logs` — log-line rate extraction merged into snapshots.
-- `static/js/llm-console.js:renderLogs` — initial console scroll pinned to the latest log.
-- `docs/architecture.md` — auth/session and data-handling contract honoured throughout.
+- `llama_server_controller.py:build_command,start,poll_metrics,reconcile` — CLI arguments, process state, sleep detection, and output-derived rates.
+- `llama_server_supervisor.py:SupervisorClient,_dispatch,run_supervisor` — RPC transport and detached process ownership.
+- `app.py:/api/llm-servers/metrics,/api/llm-servers/{id}/logs` — authenticated API boundary.
+- `static/js/site.js:loadLlmMetrics,renderManagedCard` and `static/js/llm-console.js` — live card/console updates.
+- `docs/architecture.md:Managed llama-server processes` — lifecycle and security contract.
 
 ## Done (verified)
-- [x] Interactive overview stat cards, SVG sidebar icons and workspace tag move merged as PR #55 — Verified by: CI pass, auto-merge `06f3753`, tag v1.7.4.
-- [x] Live llama-server timing rates, "waiting for timing" states and console scroll/wrap fixes merged — Verified by: 103 Python tests OK, `node tests/test_charts.js`, `node --check`, `compileall`.
-- [x] Outstanding WIP reconciled against master; stale local `VERSION`/`SUPERVISOR_VERSION` bumps dropped per repo rules.
+- [x] Existing live speed card persistence follow-up merged as PR #68 — Verified by: GitHub CI success; current branch starts from updated `origin/master`.
+- [x] Native sleep and lazy-tensor CLI behavior, output-derived task activity/rates, timeout reporting for unconfirmed sleep, compact batched metrics snapshots, and structured console timing summaries — Verified by: `python -m unittest discover -s tests -v` (111 tests), `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`, `node --check static/js/site.js`, `node --check static/js/llm-console.js`, `node tests/test_charts.js`, and `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - None.
 
 ## Next
-None — complete.
+None — complete. Local `VERSION` and `SUPERVISOR_VERSION` edits remain untouched and uncommitted.
