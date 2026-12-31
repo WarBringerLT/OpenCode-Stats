@@ -1282,6 +1282,10 @@ async function checkForUpdates({manual=false}={}) {
     if(manual) showToast("Couldn’t check GitHub releases. Please try again.", "error");
   } finally { scheduleUpdateCheck(); }
 }
+function setUpdateNowLabel(label,{spinner=false}={}) {
+  $("#update-now-label").textContent=label;
+  $("#update-now-spinner").classList.toggle("hidden",!spinner);
+}
 async function installUpdate() {
   if(!releaseInfo?.available||!releaseInfo.asset_url) {
     showToast(releaseInfo?.available?"This release does not have a downloadable ZIP yet.":"No downloadable update is available.");
@@ -1289,17 +1293,14 @@ async function installUpdate() {
   }
   const buttons=[$("#update-now"),$("#install-update")];
   buttons.forEach(button=>{button.disabled=true;});
-  $("#update-now").textContent="Preparing update…";
+  setUpdateNowLabel("Preparing update…");
   $("#install-update").textContent="Preparing update…";
   const progress=$("#update-progress");
   const downloadProgress=$("#update-download-progress");
-  const installProgress=$("#update-install-progress");
   const progressBar=$("#update-progress-bar");
   const progressSize=$("#update-progress-size");
-  const progressMessage=$("#update-progress-message");
   progress.classList.remove("hidden");
   downloadProgress.classList.remove("hidden");
-  installProgress.classList.add("hidden");
   progressSize.textContent="Preparing download…";
   progressBar.removeAttribute("value");
   let requestAccepted=false;
@@ -1320,7 +1321,6 @@ async function installUpdate() {
       if(state) {
         if(state.stage==="downloading") {
           downloadProgress.classList.remove("hidden");
-          installProgress.classList.add("hidden");
           const downloaded=Number(state.downloaded)||0;
           const total=Number(state.total)||0;
           progressSize.textContent=total?
@@ -1333,8 +1333,7 @@ async function installUpdate() {
           progressBar.removeAttribute("value");
         } else if(state.stage==="installing") {
           downloadProgress.classList.add("hidden");
-          installProgress.classList.remove("hidden");
-          progressMessage.textContent="Installing update…";
+          setUpdateNowLabel("Installing update…",{spinner:true});
         }
       }
       if(requestError) throw requestError;
@@ -1343,8 +1342,7 @@ async function installUpdate() {
         const status=await response.json();
         if(response.ok && status.version===releaseInfo.latest) {
           downloadProgress.classList.add("hidden");
-          installProgress.classList.remove("hidden");
-          progressMessage.textContent="✅ Updated! Restarting...";
+          setUpdateNowLabel("✅ Updated! Restarting...");
           $("#update-check-status").textContent="✅ Updated! Restarting...";
           await new Promise(resolve=>setTimeout(resolve,900));
           location.reload();
@@ -1353,15 +1351,14 @@ async function installUpdate() {
       } catch (_) { /* The dashboard is restarting. */ }
       if(requestAccepted && !$("#update-progress").classList.contains("hidden")) {
         downloadProgress.classList.add("hidden");
-        installProgress.classList.remove("hidden");
-        progressMessage.textContent="Installing update…";
+        setUpdateNowLabel("Installing update…",{spinner:true});
       }
       await new Promise(resolve=>setTimeout(resolve,350));
     }
     throw Error("The update did not come back online. Restart the dashboard manually.");
   } catch(error) {
     buttons.forEach(button=>{button.disabled=false;});
-    $("#update-now").textContent="Update Now";
+    setUpdateNowLabel("Update Now");
     $("#install-update").textContent="Download & Install Update";
     progress.classList.add("hidden");
     $("#update-check-status").textContent=error.message;
