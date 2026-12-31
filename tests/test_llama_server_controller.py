@@ -182,6 +182,22 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(parse_llama_timing_logs(lines),
                          {"pp_tps": 431.74, "tg_tps": 33.57})
 
+    def test_llama_timing_log_parser_reads_compact_live_generation_lines(self):
+        lines = [
+            "54.57.858.138 I slot print_timing: id 0 | task 42019 | "
+            "n_gen = 2181, tg = 24.59 t/s, tg_3s = 24.83 t/s",
+            "54.54.837.173 I slot print_timing: id 0 | task 42019 | "
+            "n_gen = 2106, tg = 24.58 t/s, tg_3s = 25.11 t/s",
+            "43.37.918.599 I slot print_timing: id 0 | task 39472 | "
+            "prompt eval time = 1438.35 ms / 53 tokens "
+            "(27.14 ms per token, 36.85 tokens per second)",
+            "43.37.918.603 I slot print_timing: id 0 | task 39472 | "
+            "eval time = 54221.44 ms / 1317 tokens "
+            "(41.20 ms per token, 24.27 tokens per second)",
+        ]
+        self.assertEqual(parse_llama_timing_logs(lines),
+                         {"pp_tps": 36.85, "tg_tps": 24.58})
+
     def test_ready_model_limit_switches_only_a_metrics_confirmed_idle_process(self):
         class Process:
             def __init__(self): self.alive = True; self.pid = 123
