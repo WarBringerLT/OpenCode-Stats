@@ -2069,6 +2069,7 @@ async function loadManagedServers(){
   try{
     const result=await api("/api/llm-servers");
     managedServers=Array.isArray(result?.servers)?result.servers:[];
+    managedServers.forEach(server=>updateManagedTiming(server,server.logs));
     if(result?.manager) llmManagerSettings=result.manager;
     suggestedLlmExecutable=result?.suggested_executable||"";
     suggestedModelDirectory=result?.model_directory||"";
@@ -2091,6 +2092,31 @@ function renderManagedServers(){
     return;
   }
   managedServers.forEach(server=>mount.append(renderManagedCard(server)));
+}
+function parseManagedTiming(logs){
+  const rates={};
+  for(const line of Array.isArray(logs)?logs:[]){
+    const raw=String(line);
+    const livePrompt=raw.match(/\bprompt processing,\s*n_tokens\s*=\s*(\d+).*?\bt\s*=\s*([\d.]+)\s*s\s*\/\s*([\d.]+)\s*tokens per second\b/i);
+    const promptEval=raw.match(/\bprompt eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens.*?([\d.]+)\s*tokens per second\b/i);
+    const generation=raw.match(/\btg\s*=\s*([\d.]+)\s*t\/s\b/i);
+    if(livePrompt) rates.pp_tps=Number(livePrompt[3]);
+    else if(promptEval) rates.pp_tps=Number(promptEval[3]);
+    if(generation) rates.tg_tps=Number(generation[1]);
+  }
+  return rates;
+}
+function updateManagedTiming(server,logs){
+  const values={...(server.metrics?.values||{})};
+  delete values.pp_tps;
+  delete values.tg_tps;
+  const parsed=parseManagedTiming(logs);
+  const prompt=latestLlmSpeed(server.id,"Prompt processing",parsed.pp_tps);
+  const generation=latestLlmSpeed(server.id,"Generation",parsed.tg_tps);
+  if(prompt!==null) values.pp_tps=prompt;
+  if(generation!==null) values.tg_tps=generation;
+  server.metrics={...(server.metrics||{}),values};
+  return server;
 }
 function renderManagedCard(server){
   const card=make("article","llm-card");
@@ -2123,7 +2149,7 @@ function renderManagedCard(server){
     const metrics=server.metrics||{};
     const values=metrics.values||{};
     const speed=make("div","llm-speed");
-    speed.hidden=status.cls!=="processing";
+    speed.hidden=status.cls!=="processing"&&!managedHasTiming(metrics);
     const prompt=make("span","");
     const generation=make("span","");
     prompt.dataset.metric="pp";
@@ -2178,7 +2204,8 @@ function latestLlmSpeed(serverId,label,value){
 function setLlmSpeed(element,label,value,metrics={},serverId=""){
   const rate=Number(value);
   const active=Number(metrics.active_requests??metrics.values?.requests_processing);
-  const waiting=Number.isFinite(active)&&active>0&&Number.isFinite(rate)&&rate===0;
+  const waiting=Number.isFinite(active)&&active>0&&
+    (value==null||(Number.isFinite(rate)&&rate===0));
   const latest=latestLlmSpeed(serverId,label,value);
   let heading=element.querySelector(".llm-speed-label");
   let figure=element.querySelector(".llm-speed-value");
@@ -2193,6 +2220,13 @@ function setLlmSpeed(element,label,value,metrics={},serverId=""){
     text(figure,"Waiting for timing");
   }
 }
+function managedHasTiming(metrics={}){
+  const values=metrics.values||{};
+  return ["pp_tps","tg_tps"].some(key=>{
+    const rate=Number(values[key]);
+    return Number.isFinite(rate)&&rate>0;
+  });
+}
 function llmSpeedText(label,value,metrics={}){
   const rate=Number(value);
   const active=Number(metrics.active_requests??metrics.values?.requests_processing);
@@ -2202,35 +2236,42 @@ function llmSpeedText(label,value,metrics={}){
   return `${label} ${Number.isFinite(rate)?rate.toFixed(1):"—"} tok/s`;
 }
 async function loadLlmMetrics(){
-  if($("#view-servers").classList.contains("hidden") ||
-     $("#llm-panel-managed").classList.contains("hidden")||llmMetricsRefreshing) return;
+  if(llmMetricsRefreshing||!hasManagedOutputTargets()) return;
   llmMetricsRefreshing=true;
   try{
-    const result=await api("/api/llm-servers/metrics");
+    const result=await api("/api/llm-servers/live-output");
     (result.servers||[]).forEach(server=>{
       const managed=managedServers.find(item=>item.id===server.id);
       if(managed){
         managed.status=server.status;
-        managed.metrics=server.metrics;
+        managed.metrics={...(managed.metrics||{}),...(server.metrics||{})};
         managed.standby_pending=server.standby_pending;
         managed.standby_error=server.standby_error||"";
       }
+      updateManagedTiming(managed||server,server.logs);
+      if(managed){
+        server.metrics=managed.metrics;
+      }
       const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
-      const values=server.metrics?.values||{};
+      const values=(managed||server).metrics?.values||{};
       if(!card) return;
       updateManagedCardActivity(card,server);
       const prompt=card.querySelector('[data-metric="pp"]');
       const generation=card.querySelector('[data-metric="tg"]');
       const speed=card.querySelector(".llm-speed");
       const processing=managedStatus(server).cls==="processing";
-      if(speed) speed.hidden=!processing;
-      if(processing&&prompt) setLlmSpeed(prompt,"Prompt processing",values.pp_tps,server.metrics,server.id);
-      if(processing&&generation) setLlmSpeed(generation,"Generation",values.tg_tps,server.metrics,server.id);
+      if(speed) speed.hidden=!processing&&!managedHasTiming((managed||server).metrics);
+      if(prompt) setLlmSpeed(prompt,"Prompt processing",values.pp_tps,(managed||server).metrics,server.id);
+      if(generation) setLlmSpeed(generation,"Generation",values.tg_tps,(managed||server).metrics,server.id);
       if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
     });
     updateManagedSummary();
   }catch(_){/* A temporarily stopped server has no live metrics. */}
   finally{llmMetricsRefreshing=false;}
+}
+function hasManagedOutputTargets(){
+  return managedServers.some(server=>server.enabled===true&&server.desired_running===true&&
+    ["running","starting"].includes(server.status));
 }
 async function managedAction(server,action,button){
   if(action==="edit"){openLlmServerDialog(server);return;}

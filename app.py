@@ -494,6 +494,38 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return batch_snapshot(servers, log_limit=0)
         return [llama_controller.snapshot(server, log_limit=0) for server in servers]
 
+    def llama_server_live_output(config: dict) -> list[dict]:
+        servers = [{
+            "id": server["id"],
+            "enabled": True,
+            "desired_running": True,
+            "args": {},
+        } for server in config.get("llama_servers", [])
+            if server.get("enabled", True) is True and server.get("desired_running") is True]
+        if not servers:
+            return []
+        batch_snapshot = getattr(llama_controller, "snapshots", None)
+        snapshots = (batch_snapshot(servers, log_limit=20) if callable(batch_snapshot) else
+                     [llama_controller.snapshot(server, log_limit=20) for server in servers])
+        output = []
+        for server in snapshots:
+            if server.get("status") != "running":
+                continue
+            metrics = server.get("metrics", {})
+            output.append({
+                "id": server["id"],
+                "status": server["status"],
+                "logs": server.get("logs", [])[-20:],
+                "metrics": {
+                    key: metrics.get(key)
+                    for key in ("active_requests", "sleeping", "slots_available",
+                                "activity_source", "activity_confirmed")
+                },
+                "standby_pending": server.get("standby_pending", False),
+                "standby_error": server.get("standby_error", ""),
+            })
+        return output
+
     def llama_watchdog_loop():
         while True:
             try:
@@ -1335,6 +1367,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
              "standby_error": server.get("standby_error", "")}
             for server in llama_server_metrics_snapshot(config)
         ]})
+
+    @app.get("/api/llm-servers/live-output")
+    def llama_server_live_output_get():
+        config = get_config(account()[3])
+        return jsonify({"servers": llama_server_live_output(config)})
 
     @app.get("/api/llm-servers/<server_id>/logs")
     def llama_server_logs_get(server_id: str):

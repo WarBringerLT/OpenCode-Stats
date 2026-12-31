@@ -142,19 +142,19 @@ The controller polls the managed child's fixed loopback `/props` endpoint.
 Because `/slots` can count as model activity and reset llama.cpp's native idle
 timer, it is polled in native mode only while awake models exceed the target;
 the standby-transition child is not polled. Dashboard switch continues polling
-`/slots` to verify idle requests. The supervisor also reads task-start/release
-events from child output so processing state and throughput remain available
-without `/slots` or **Collect speed stats**. Prompt and generation samples are
-updated as timing lines arrive and retained across polls that contain no newer
-sample. The browser requests the compact metrics snapshot once per second; the
-console window requests new output once per second. `/metrics` is polled only
-when **Collect speed stats** is enabled. Requests use no proxies or redirects
-and have short timeouts. The supported metrics are
-`llamacpp:prompt_tokens_seconds` and
-`llamacpp:predicted_tokens_seconds`; they are llama.cpp's average prompt and
-generation throughput gauges, not reconstructed per-request traces. Only the
-latest numeric rates, task activity, and confirmed sleep state are retained in
-memory; prompts and metrics history are not retained. The `--metrics` flag and
+`/slots` to verify idle requests. The supervisor reads task-start/release events
+from child output for processing state, but does not parse throughput rates.
+When at least one model is enabled and desired-running, the browser requests
+`/api/llm-servers/live-output` once per second. That one response contains each
+running model's latest 20 log lines and compact activity/sleep state; the client
+extracts prompt and generation rates and retains the latest parsed values across
+polls with no new timing line. The site sends no live-output request when no
+model is enabled and desired-running. The separate console window continues to
+request its own output once per second. `/metrics` is polled only when **Collect
+speed stats** is enabled, for request-activity fallback rather than throughput.
+Requests use no proxies or redirects and have short timeouts. Only latest
+numeric rates, task activity, and confirmed sleep state are retained in memory;
+prompts and metrics history are not retained. The `--metrics` flag and
 `/metrics` endpoint are documented in
 [llama.cpp's server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
 The **Kill all llama-server.exe** action requires an explicit modal acknowledgement.

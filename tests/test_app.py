@@ -367,6 +367,50 @@ class DashboardTests(unittest.TestCase):
         }])
         self.assertEqual(snapshots.call_args.kwargs, {"log_limit": 0})
 
+    def test_llama_live_output_returns_last_20_lines_only_for_enabled_desired_models(self):
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "request_start"):
+            status, created = session.post("/api/llm-servers", {
+                "name": "Live output model", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/model-gguf", "host": "127.0.0.1",
+                "model_source": "huggingface", "download_model": True,
+                "args": {"port": 9001}, "enabled": True, "desired_running": True,
+            })
+            disabled_status, _ = session.post("/api/llm-servers", {
+                "name": "Disabled model", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/other-gguf", "host": "127.0.0.1",
+                "model_source": "huggingface", "download_model": True,
+                "args": {"port": 9002}, "enabled": False, "desired_running": False,
+            })
+        self.assertEqual((status, disabled_status), (201, 201))
+        server_id = created["server"]["id"]
+        logs = [f"line {index}" for index in range(25)]
+        snapshot = {
+            "id": server_id, "status": "running", "logs": logs,
+            "metrics": {"active_requests": 1, "sleeping": False,
+                        "slots_available": False, "values": {"pp_tps": 999}},
+        }
+        with patch.object(controller, "snapshots", return_value=[snapshot],
+                          create=True) as snapshots:
+            status, result = session.get("/api/llm-servers/live-output")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(result["servers"]), 1)
+        self.assertEqual(result["servers"][0]["logs"], logs[-20:])
+        self.assertNotIn("values", result["servers"][0]["metrics"])
+        self.assertEqual(snapshots.call_args.kwargs, {"log_limit": 20})
+        self.assertEqual(snapshots.call_args.args[0], [{
+            "id": server_id, "enabled": True, "desired_running": True, "args": {},
+        }])
+
+    def test_llama_live_output_skips_supervisor_when_no_model_is_enabled_and_desired(self):
+        session = self.setup()[0]
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "snapshots", create=True) as snapshots:
+            status, result = session.get("/api/llm-servers/live-output")
+        self.assertEqual((status, result), (200, {"servers": []}))
+        snapshots.assert_not_called()
+
     def test_kill_all_disables_managed_servers_before_killing_all_process_names(self):
         page = self.client.get("/")
         self.assertIn(b"Kill all llama-server.exe", page.data)
