@@ -2099,11 +2099,18 @@ function renderManagedCard(server){
   top.append(badge);
   card.append(top);
   const meta=make("dl","llm-meta");
+  const modelName=String(server.model_path??"").replace(/[\\/]+$/,"").split(/[\\/]/).pop();
+  const args=server.args||{};
+  const lazyMode=String(args["lazy-mode"]??"").toLowerCase();
+  const lazyLabel=["1","true","on","yes"].includes(lazyMode)?"On":["0","false","off","no"].includes(lazyMode)?"Off":args["lazy-mode"]??"—";
   const rows=[
-    ["Model",server.model_path],
+    ["Model",modelName],
     ["Endpoint",`http://${server.host||"—"}:${server.args?.port??"?"}`],
-    ["Executable",server.executable],
-    ["Shape",`${ctxStopLabel(Number(server.args?.["ctx-size"])||0)} ctx · parallel ${server.args?.parallel??"?"} · ${server.env&&Object.keys(server.env).length?`env ${Object.keys(server.env).length}`:"no env"}`]
+    ["Reasoning",args["reasoning-effort"]??"—"],
+    ["Parallel slots",args.parallel??"—"],
+    ["Lazy mode",lazyLabel],
+    ["Sleep idle",args["sleep-idle-seconds"]!=null?`${args["sleep-idle-seconds"]} sec`:"—"],
+    ["Context",`${ctxStopLabel(Number(args["ctx-size"])||0)} ctx`]
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
   card.append(meta);
@@ -2115,8 +2122,8 @@ function renderManagedCard(server){
     const generation=make("span","");
     prompt.dataset.metric="pp";
     generation.dataset.metric="tg";
-    text(prompt,llmSpeedText("Prompt processing",values.pp_tps,metrics));
-    text(generation,llmSpeedText("Generation",values.tg_tps,metrics));
+    setLlmSpeed(prompt,"Prompt processing",values.pp_tps,metrics);
+    setLlmSpeed(generation,"Generation",values.tg_tps,metrics);
     speed.append(prompt,generation);
     const sampled=Number(metrics.sampled_at);
     speed.title=sampled
@@ -2163,6 +2170,19 @@ function llmSpeedText(label,value,metrics={}){
     return `${label} · waiting for timing`;
   }
   return `${label} ${Number.isFinite(rate)?rate.toFixed(1):"—"} tok/s`;
+}
+function setLlmSpeed(element,label,value,metrics={}){
+  const rate=Number(value);
+  const active=Number(metrics.active_requests??metrics.values?.requests_processing);
+  const waiting=Number.isFinite(active)&&active>0&&Number.isFinite(rate)&&rate===0;
+  const heading=make("span","llm-speed-label",label);
+  const figure=make("strong","llm-speed-value");
+  element.replaceChildren(heading,figure);
+  if(waiting){
+    text(figure,"Waiting");
+  }else{
+    figure.append(document.createTextNode(Number.isFinite(rate)?rate.toFixed(1):"—"),make("small","llm-speed-unit"," tok/s"));
+  }
 }
 async function loadLlmMetrics(){
   if($("#view-servers").classList.contains("hidden") ||
