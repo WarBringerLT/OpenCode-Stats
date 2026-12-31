@@ -107,21 +107,21 @@
     <div class="main-frame">
       <header class="topbar">
         <div class="breadcrumb"><button id="mobile-menu" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">☰</button><span>WORKSPACE</span><span class="slash">/</span><strong id="breadcrumb">Overview</strong></div>
+          <div id="update-banner" class="update-banner hidden" role="status">
+            <div class="update-info">
+              <strong class="update-title">New Update is Available!</strong>
+              <span class="update-versions">Current version: <b id="update-current" class="update-current"></b><span class="update-version-sep" aria-hidden="true">|</span>Latest Available: <b id="update-latest" class="update-latest"></b></span>
+            </div>
+            <div id="update-progress" class="update-progress hidden" aria-live="polite">
+              <div id="update-download-progress">
+                <div class="update-progress-label"><span>Downloading update…</span><span id="update-progress-size">0.00 MB / 0.00 MB</span></div>
+                <progress id="update-progress-bar" max="100" value="0" aria-label="Update download progress"></progress>
+              </div>
+            </div>
+            <button id="update-now" class="primary" type="button"><svg id="update-now-spinner" class="update-spinner hidden" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle></svg><span id="update-now-label">Update Now</span></button>
+          </div>
           <div class="header-actions"><button id="refresh" title="Refresh data" aria-label="Refresh data">↻</button><button id="account-menu" class="avatar" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Account menu">OS</button><div id="account-panel" class="account-panel hidden" role="menu" aria-label="Account menu"><div class="account-head"><strong>LOCAL OWNER</strong><small>Personal workspace · this tab</small></div><div class="account-row"><span>Session</span><small>Expires after 30 min idle</small></div><div class="account-row"><span>Data</span><small>Live from your OpenCode database</small></div><div class="account-divider"></div><button id="account-change-password" type="button" role="menuitem">Change password</button><button id="account-signout" type="button" role="menuitem">Sign out</button></div></div>
       </header>
-      <div id="update-banner" class="update-banner hidden" role="status">
-        <div class="update-info">
-          <strong class="update-title">New Update is Available!</strong>
-          <span class="update-versions">Current version: <b id="update-current" class="update-current"></b><span class="update-version-sep" aria-hidden="true">|</span>Latest Available: <b id="update-latest" class="update-latest"></b></span>
-        </div>
-        <div id="update-progress" class="update-progress hidden" aria-live="polite">
-          <div id="update-download-progress">
-            <div class="update-progress-label"><span>Downloading update…</span><span id="update-progress-size">0.00 MB / 0.00 MB</span></div>
-            <progress id="update-progress-bar" max="100" value="0" aria-label="Update download progress"></progress>
-          </div>
-        </div>
-        <button id="update-now" class="primary" type="button"><svg id="update-now-spinner" class="update-spinner hidden" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle></svg><span id="update-now-label">Update Now</span></button>
-      </div>
       <main class="content">
         <section id="view-dashboard" class="view">
           <div class="page-heading"><div><div class="eyebrow">YOUR WORKSPACE <span class="tiny-line"></span> LIVE PULSE</div><h1>Your work, <em>in focus.</em></h1><p>A clearer picture of what you've been building.</p></div><div class="heading-aside"><span class="live-dot" id="db-health"></span><div class="heading-aside-copy"><small id="db-check-age">Awaiting first .db check…</small><small id="db-next-check" class="hidden"></small></div></div></div>
