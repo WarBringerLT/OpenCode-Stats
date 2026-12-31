@@ -81,6 +81,31 @@ const compact = (n) => new Intl.NumberFormat("en", {notation:"compact", maximumF
 const compactGrowing = (n) => Math.abs(Number(n)||0) >= 1_000_000_000
   ? new Intl.NumberFormat("en", {notation:"compact", minimumFractionDigits:5, maximumFractionDigits:5}).format(n || 0)
   : compact(n);
+// "Tokens processed" supports two display scales, switched by clicking the stat:
+// billions shows "12.35 Billion", millions shows only the "M" suffix.
+let processedTokensUnit = "B";
+let lastProcessedTokens = 0;
+const processedTokensParts = (n) => {
+  const value = Number(n) || 0;
+  const fixed = new Intl.NumberFormat("en", {minimumFractionDigits:2, maximumFractionDigits:2}).format(processedTokensUnit === "B" ? value/1_000_000_000 : value/1_000_000);
+  return {amount:fixed, unit: processedTokensUnit === "B" ? " Billion" : "M"};
+};
+const formatProcessedTokens = (n, unit=processedTokensUnit) => {
+  const value = Number(n) || 0;
+  const fixed = new Intl.NumberFormat("en", {minimumFractionDigits:2, maximumFractionDigits:2}).format(unit === "B" ? value/1_000_000_000 : value/1_000_000);
+  return unit === "B" ? fixed + " Billion" : fixed + "M";
+};
+function paintProcessedTokens() {
+  const node = $("#stat-input");
+  if (!node) return;
+  const parts = processedTokensParts(lastProcessedTokens);
+  node.replaceChildren(parts.amount, make("span", "stat-unit", parts.unit));
+  node.setAttribute("aria-label", `Tokens processed ${formatProcessedTokens(lastProcessedTokens)}. Activate to switch between billions and millions.`);
+}
+function toggleProcessedTokensUnit() {
+  processedTokensUnit = processedTokensUnit === "B" ? "M" : "B";
+  paintProcessedTokens();
+}
 const bytes = (value) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4-value.length%4)%4)), c => c.charCodeAt(0));
 const b64 = (value) => btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 function unbytes(value) {
@@ -793,7 +818,8 @@ function renderDashboard(data) {
   $("#db-alert").classList.add("hidden");
   const t = data.tokens;
   text($("#stat-sessions"),fmt(data.sessions));
-  text($("#stat-input"),compactGrowing(t.tokens_input + t.tokens_cache_read));
+  lastProcessedTokens = t.tokens_input + t.tokens_cache_read;
+  paintProcessedTokens();
   text($("#stat-output"),compactGrowing(t.tokens_output));
   text($("#stat-user"),"~" + compact(data.user_tokens_estimate));
   text($("#stat-messages"),fmt(data.messages.user));
@@ -2886,6 +2912,21 @@ document.addEventListener("DOMContentLoaded",async()=>{
   document.querySelectorAll("[data-view]").forEach(button=>button.addEventListener("click",()=>{
     view(button.dataset.view);
     if(button.dataset.configTarget) configTab(button.dataset.configTarget);
+  }));
+  // Dashboard stat cards: the tokens value toggles billions/millions; other
+  // cards either scroll to a panel or open another dashboard view.
+  $("#stat-input").addEventListener("click",toggleProcessedTokensUnit);
+  $("#stat-input").addEventListener("keydown",event=>{
+    if(event.key==="Enter"||event.key===" "){event.preventDefault();toggleProcessedTokensUnit();}
+  });
+  document.querySelectorAll(".stat-card[data-scroll-to]").forEach(card=>{
+    card.addEventListener("click",()=>{
+      const target=$(card.dataset.scrollTo);
+      if(target) target.scrollIntoView({behavior:"smooth",block:"start"});
+    });
+  });
+  document.querySelectorAll('.stat-card[role="button"]').forEach(card=>card.addEventListener("keydown",event=>{
+    if(event.key==="Enter"||event.key===" "){event.preventDefault();card.click();}
   }));
   $("#mobile-menu").addEventListener("click",toggleSidebar);
   $("#sidebar-backdrop").addEventListener("click",closeSidebar);
