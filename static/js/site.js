@@ -2119,12 +2119,20 @@ function parseManagedTiming(logs){
   const rates={};
   for(const line of Array.isArray(logs)?logs:[]){
     const raw=String(line);
+    if(/\btask\s+\d+\s*\|\s*stop processing:/i.test(raw)){
+      delete rates.pp_tps;
+      delete rates.tg_tps;
+      rates.finished=true;
+      continue;
+    }
+    if(/\blaunch_slot_:/i.test(raw)) rates.finished=false;
+    if(rates.finished===true) continue;
     const livePrompt=raw.match(/\bprompt processing,\s*n_tokens\s*=\s*(\d+).*?\bt\s*=\s*([\d.]+)\s*s\s*\/\s*([\d.]+)\s*tokens per second\b/i);
     const promptEval=raw.match(/\bprompt eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens.*?([\d.]+)\s*tokens per second\b/i);
     const generation=raw.match(/\btg\s*=\s*([\d.]+)\s*t\/s\b/i);
-    if(livePrompt) rates.pp_tps=Number(livePrompt[3]);
-    else if(promptEval) rates.pp_tps=Number(promptEval[3]);
-    if(generation) rates.tg_tps=Number(generation[1]);
+    if(livePrompt){rates.pp_tps=Number(livePrompt[3]);rates.finished=false;}
+    else if(promptEval){rates.pp_tps=Number(promptEval[3]);rates.finished=false;}
+    if(generation){rates.tg_tps=Number(generation[1]);rates.finished=false;}
   }
   return rates;
 }
@@ -2133,8 +2141,15 @@ function updateManagedTiming(server,logs){
   delete values.pp_tps;
   delete values.tg_tps;
   const parsed=parseManagedTiming(logs);
-  const prompt=latestLlmSpeed(server.id,"Prompt processing",parsed.pp_tps);
-  const generation=latestLlmSpeed(server.id,"Generation",parsed.tg_tps);
+  if(parsed.finished===true){
+    managedSpeedRates.delete(`${server.id}:Prompt processing`);
+    managedSpeedRates.delete(`${server.id}:Generation`);
+    server.timing_finished=true;
+  }else if(parsed.finished===false){
+    server.timing_finished=false;
+  }
+  const prompt=server.timing_finished?null:latestLlmSpeed(server.id,"Prompt processing",parsed.pp_tps);
+  const generation=server.timing_finished?null:latestLlmSpeed(server.id,"Generation",parsed.tg_tps);
   if(prompt!==null) values.pp_tps=prompt;
   if(generation!==null) values.tg_tps=generation;
   server.metrics={...(server.metrics||{}),values};
@@ -2172,7 +2187,7 @@ function renderManagedCard(server){
     const metrics=server.metrics||{};
     const values=metrics.values||{};
     const speed=make("div","llm-speed");
-    speed.hidden=status.cls!=="processing"&&!managedHasTiming(metrics);
+    speed.hidden=server.timing_finished||(status.cls!=="processing"&&!managedHasTiming(metrics));
     const prompt=make("span","");
     const generation=make("span","");
     prompt.dataset.metric="pp";
@@ -2239,8 +2254,10 @@ function setLlmSpeed(element,label,value,metrics={},serverId=""){
   }
   if(latest!==null){
     figure.replaceChildren(document.createTextNode(latest.toFixed(1)),make("small","llm-speed-unit"," tok/s"));
-  }else if(!figure.textContent&&waiting){
+  }else if(waiting){
     text(figure,"Waiting for timing");
+  }else{
+    text(figure,"—");
   }
 }
 function managedHasTiming(metrics={}){
@@ -2283,7 +2300,8 @@ async function loadLlmMetrics(){
       const generation=card.querySelector('[data-metric="tg"]');
       const speed=card.querySelector(".llm-speed");
       const processing=managedStatus(server).cls==="processing";
-      if(speed) speed.hidden=!processing&&!managedHasTiming((managed||server).metrics);
+      if(speed) speed.hidden=(managed||server).timing_finished||
+        (!processing&&!managedHasTiming((managed||server).metrics));
       if(prompt) setLlmSpeed(prompt,"Prompt processing",values.pp_tps,(managed||server).metrics,server.id);
       if(generation) setLlmSpeed(generation,"Generation",values.tg_tps,(managed||server).metrics,server.id);
       if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;

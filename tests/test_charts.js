@@ -55,6 +55,31 @@ updateManagedTiming(liveTimingServer,[
 assert.equal(run('liveTimingServer.metrics.values.pp_tps'),175.98);
 run('updateManagedTiming(liveTimingServer,[])');
 assert.equal(run('liveTimingServer.metrics.values.pp_tps'),175.98);
+const finishLine="43.37.921.293 I slot release: id 0 | task 420198 | stop processing: n_tokens = 98357";
+assert.equal(run(`parseManagedTiming([
+  "125.06.745.338 I slot print_timing: prompt processing, n_tokens = 12288, progress = 0.75, t = 69.82 s / 175.98 tokens per second",
+  "125.06.746.100 I slot print_timing: n_gen = 25, tg = 22.41 t/s",
+  ${JSON.stringify(finishLine)}
+]).finished`),true);
+run(`updateManagedTiming(liveTimingServer,[${JSON.stringify(finishLine)}])`);
+assert.equal(run('liveTimingServer.timing_finished'),true);
+assert.equal(run('liveTimingServer.metrics.values.pp_tps'),undefined);
+assert.equal(run('liveTimingServer.metrics.values.tg_tps'),undefined);
+assert.equal(run('latestLlmSpeed("live-test","Prompt processing",undefined)'),null);
+assert.equal(run(`parseManagedTiming([
+  ${JSON.stringify(finishLine)},
+  "43.37.922.293 I slot print_timing: n_gen = 25, tg = 22.41 t/s"
+]).finished`),true);
+run('updateManagedTiming(liveTimingServer,[])');
+assert.equal(run('liveTimingServer.timing_finished'),true);
+run(`updateManagedTiming(liveTimingServer,[
+  ${JSON.stringify(finishLine)},
+  "43.38.001.293 I slot launch_slot_: id 0 | task 420199",
+  "43.38.002.293 I slot print_timing: n_gen = 25, tg = 33.41 t/s"
+])`);
+assert.equal(run('liveTimingServer.timing_finished'),false);
+assert.equal(run('liveTimingServer.metrics.values.tg_tps'),33.41);
+assert.equal(run('liveTimingServer.metrics.values.pp_tps'),undefined);
 assert.equal(run('hasManagedOutputTargets()'),false);
 run('managedServers=[{enabled:true,desired_running:true,status:"stopped"}]');
 assert.equal(run('hasManagedOutputTargets()'),false);

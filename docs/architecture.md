@@ -156,7 +156,9 @@ When at least one model is enabled and desired-running, the browser requests
 `/api/llm-servers/live-output` once per second. That one response contains each
 running model's latest 20 log lines and compact activity/sleep state; the client
 extracts prompt and generation rates and retains the latest parsed values across
-polls with no new timing line. The site sends no live-output request when no
+polls with no new timing line. A `task ... | stop processing:` release clears
+both displayed rates and hides the speed panel until a new request starts. The
+site sends no live-output request when no
 model is enabled and desired-running. The separate console window continues to
 request its own output once per second. `/metrics` is polled only when **Collect
 speed stats** is enabled, for request-activity fallback rather than throughput.
