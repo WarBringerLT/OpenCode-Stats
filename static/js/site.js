@@ -2207,20 +2207,23 @@ function renderManagedCard(server){
   if(server.error) card.append(make("p","llm-error",server.error));
   const enabled=server.enabled!==false;
   const actions=make("div","llm-actions");
-  const addButton=(label,action,cls,disabled)=>{
+  const controls=make("div","llm-actions-row");
+  const details=make("div","llm-actions-row");
+  const addButton=(row,label,action,cls,disabled)=>{
     const button=make("button","llm-btn"+(cls?" "+cls:""),label);
     button.type="button";
     button.disabled=Boolean(disabled);
     button.addEventListener("click",()=>managedAction(server,action,button));
-    actions.append(button);
+    row.append(button);
   };
-  addButton("▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed","suspended"].includes(server.status));
-  addButton("■ Stop","stop","",!["running","starting"].includes(server.status));
-  addButton("↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
-  addButton(enabled?"Disable":"Enable",enabled?"disable":"enable");
-  addButton("Edit","edit");
-  addButton("Open Console","console");
-  addButton("Delete","delete","llm-btn-danger");
+  addButton(controls,"▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed","suspended"].includes(server.status));
+  addButton(controls,"■ Stop","stop","",!["running","starting"].includes(server.status));
+  addButton(controls,"↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
+  addButton(controls,enabled?"Disable":"Enable",enabled?"disable":"enable");
+  addButton(details,"Edit","edit");
+  addButton(details,"Open Console","console");
+  addButton(details,"Delete","delete","llm-btn-danger");
+  actions.append(controls,details);
   card.append(actions);
   const monitoring=make("div","llm-card-monitor");
   const link=make("button","llm-monitor-link","View Uptime & Response (ms)");
@@ -2252,6 +2255,7 @@ function setLlmSpeed(element,label,value,metrics={},serverId=""){
     figure=make("strong","llm-speed-value");
     element.replaceChildren(heading,figure);
   }
+  figure.classList.toggle("llm-speed-waiting",latest===null&&waiting);
   if(latest!==null){
     figure.replaceChildren(document.createTextNode(latest.toFixed(1)),make("small","llm-speed-unit"," tok/s"));
   }else if(waiting){
@@ -2989,6 +2993,9 @@ function suggestedCaOs(agent,platform,touchPoints){
   if (/Linux/i.test(agent)) return "ubuntu";
   return null; // Only a suggestion: the user can always select any device.
 }
+function showCaSetupOnLogin(caAvailable,protocol,secureContext){
+  return Boolean(caAvailable) && !(protocol==="https:" && secureContext);
+}
 function initCaOnboarding(){
   const dialog=$("#ca-dialog");
   const tabs=[...dialog.querySelectorAll("[data-ca-os]")];
@@ -3325,7 +3332,8 @@ document.addEventListener("DOMContentLoaded",async()=>{
     serverVersion=status.version;
     setupMode=!status.setup;
     recoveryMode=Boolean(status.recovery);
-    $("#ca-open").classList.toggle("hidden",!status.ca_available);
+    $("#ca-open").classList.toggle("hidden",
+      !showCaSetupOnLogin(status.ca_available,window.location.protocol,window.isSecureContext));
     $("#config-ca-open").classList.toggle("hidden",!status.ca_available);
     $("#config-ca-unavailable").classList.toggle("hidden",Boolean(status.ca_available));
     text($("#ca-fingerprint"),status.ca_fingerprint?

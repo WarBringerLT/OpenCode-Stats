@@ -15,6 +15,10 @@ assert.equal(run('suggestedCaOs("Mozilla/5.0 (Macintosh)","MacIntel",5)'),"ios")
 assert.equal(run('suggestedCaOs("Mozilla/5.0 (Windows NT 10.0)","Win32",0)'),"windows");
 assert.equal(run('suggestedCaOs("Mozilla/5.0 (X11; Linux x86_64)","Linux",0)'),"ubuntu");
 assert.equal(run('suggestedCaOs("Unknown","Unknown",0)'),null);
+assert.equal(run('showCaSetupOnLogin(true,"https:",true)'),false);
+assert.equal(run('showCaSetupOnLogin(true,"https:",false)'),true);
+assert.equal(run('showCaSetupOnLogin(true,"http:",true)'),true);
+assert.equal(run('showCaSetupOnLogin(false,"https:",false)'),false);
 
 assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
 assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
