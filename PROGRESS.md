@@ -1,33 +1,35 @@
 # PROGRESS
 
 ## Status
-complete — prompt/generation rates are parsed client-side from a gated compact model-output endpoint.
+active — owner now requests a PR; rebased implementation onto current `origin/master` and verifying before publication.
 
 ## Goal
-- **Objective:** Parse prompt and generation timing in the client from recent model output, with no live-output polling when no enabled model is desired-running.
-- **Verify:** Exact prompt-processing regression, compact authenticated output endpoint, no-model poll suppression, and full Python/compile/JavaScript/diff checks.
-- **Scope:** `app.py`, `llama_server_controller.py`, `static/js/site.js`, architecture docs, and focused tests. Preserve local version-file edits and keep them out of the change.
+- **Objective:** Improve managed server monitoring and cards, overview charts/copy, persistent release-check throttling, and supervisor error handling in one coherent branch.
+- **Verify:** Focused synthetic API/UI tests, full Python tests/compile, JavaScript checks and diff audit.
+- **Scope:** App, supervisor, UI, documentation and tests. Preserve local version edits in the original checkout. Publish the requested PR from this feature branch, letting CI control the merge.
 
 ## Decisions
-- Treat the detached supervisor as the sole owner of child process state, logs, and metrics; verify every web-process snapshot against supervisor replies.
-- Keep polling safe for llama.cpp native idle timers: do not use `/slots` in Native sleep mode unless required to enforce the awake target.
-- Keep task activity parsing in the supervisor for lifecycle decisions; move throughput parsing to the client.
-- Reuse one gated live-output request that returns the last 20 lines for enabled, desired-running models; client-side rates persist across polls without a new sample.
+- Worktree branched from `origin/master` and cherry-picked the current checkout's latest console-timing commit; original checkout and its local version edits are untouched.
+- Owner initially chose local-only delivery, then explicitly requested a PR. The latest request authorizes push and PR creation; the repository's owner workflow may merge after CI passes.
+- `origin/master` now includes the previously cherry-picked timing change; `git rebase origin/master` skipped that duplicate commit.
+- Keep release lookup responses in a public-metadata-only atomic data-directory cache for 180 seconds, including failed attempts. Recompute available against the installed version after restart; `Check Now` does not bypass server throttling.
+- Managed definitions synchronize into encrypted endpoint configuration using loopback addresses; the supervisor remains the sole process owner.
 
 ## Key files / sources
-- `llama_server_controller.py:build_command,start,poll_metrics,reconcile` — CLI arguments, process state, sleep and task-activity detection.
-- `llama_server_supervisor.py:SupervisorClient,_dispatch,run_supervisor` — RPC transport and detached process ownership.
-- `app.py:/api/llm-servers/live-output` — authenticated compact recent-output API.
-- `static/js/site.js:loadLlmMetrics,parseManagedTiming,renderManagedCard` and `static/js/llm-console.js` — browser parsing and display.
-- `docs/architecture.md:Managed llama-server processes` — lifecycle and security contract.
+- `app.py` — encrypted settings, monitoring, updates and managed server routes.
+- `llama_server_supervisor.py` — RPC error handling and detached supervisor ownership.
+- `static/js/site.js`, `templates/index.html`, `static/css/` — chart and managed UI.
+- `docs/architecture.md` — security and behavior contract.
 
 ## Done (verified)
-- [x] Existing live speed card persistence follow-up merged as PR #68 — Verified by: GitHub CI success; current branch starts from updated `origin/master`.
-- [x] Native sleep and lazy-tensor CLI behavior, output-derived task activity, timeout reporting for unconfirmed sleep, and structured console timing summaries — Verified by: PR #69 merge.
-- [x] Client-side prompt/generation extraction from the latest 20 lines, with polling only for enabled desired-running models — Verified by: 112 Python tests, compileall, JavaScript syntax/chart tests, and `git diff --check`.
+- [x] Created isolated feature worktree and rebased on current `origin/master` — Verified by: successful rebase, with already-merged console-timing commit skipped.
+- [x] Implemented managed endpoint auto-tracking/card UI, charts and copy, release throttling, and HTTP 400 supervisor fallback — Verified by: 115 Python tests, JavaScript chart suite/syntax check, compileall and `git diff --check`.
+- [x] Audited and committed in-scope files only; original checkout's version edits remain untouched — Verified by: staged path audit and clean feature worktree status before rebase.
+- [x] Reverified rebased branch including the follow-up that hides completed-request speeds — Verified by: 115 Python tests, compileall, Node syntax/chart tests, and `git diff --check origin/master`.
 
 ## Failed / blocked (do not repeat)
-- None.
+- Python test process emitted a supervisor watchdog warning during interpreter shutdown after all 115 tests passed; no test failed.
 
 ## Next
-None — implementation complete. Changes are uncommitted; local `VERSION` and `SUPERVISOR_VERSION` edits were preserved and excluded.
+1. Re-run required checks after rebase, audit the diff and commit this publication checkpoint.
+2. Push the feature branch, create the PR and inspect its CI/merge result.

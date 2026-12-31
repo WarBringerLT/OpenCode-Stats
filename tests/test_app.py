@@ -277,6 +277,17 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(saved["args"]["cors-origins"], "localhost")
             self.assertEqual(saved["args"]["sleep-idle-seconds"], 60)
             self.assertTrue(saved["args"]["metrics"])
+            monitored = session.get("/api/servers")[1]
+            self.assertEqual(len(monitored), 1)
+            self.assertEqual(monitored[0]["url"], "http://127.0.0.1:9001")
+            self.assertEqual(monitored[0]["models"], ["model-gguf"])
+            self.assertEqual(monitored[0]["providers"], ["This machine"])
+            self.assertEqual(session.get("/api/config")[1]["servers"][0]["name"], "model-gguf")
+            # Saving unrelated configuration cannot silently untrack managed endpoints.
+            self.assertEqual(session.put("/api/config", {
+                "database": str(self.source), "servers": []
+            })[0], 200)
+            self.assertEqual(len(session.get("/api/servers")[1]), 1)
             encrypted = (self.folder / "app" / "stats.sqlite3").read_bytes()
             self.assertNotIn(cache.encode(), encrypted)
 
@@ -300,6 +311,8 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(stop.call_count, 1)
             self.assertEqual(request_start.call_args.args[1][0]["args"]
                              ["control-vector-layer-range"], [3, 27])
+            self.assertEqual([item["url"] for item in session.get("/api/servers")[1]],
+                             ["http://127.0.0.1:9002"])
 
             status, body = session.post(f"/api/llm-servers/{server['id']}/disable", {})
             self.assertEqual(status, 200)
@@ -309,6 +322,7 @@ class DashboardTests(unittest.TestCase):
 
             self.assertEqual(session.request("DELETE", f"/api/llm-servers/{server['id']}")[0], 200)
             self.assertEqual(session.get("/api/llm-servers")[1]["servers"], [])
+            self.assertEqual(session.get("/api/servers")[1], [])
         self.assertEqual(self.client.get("/api/llm-servers").status_code, 401)
 
     def test_llama_console_logs_are_authenticated_and_limited_to_recent_lines(self):
@@ -1003,7 +1017,7 @@ class DashboardTests(unittest.TestCase):
         self.assertNotIn(b"Local llama", raw)
         self.assertNotIn(str(self.source).encode(), raw)
         self.assertEqual(session.get("/api/config")[1],
-                         {**payload, "refresh_interval": 60, "update_check": "12h",
+                          {**payload, "refresh_interval": 60, "update_check": "12h", "update_aggressive": False,
                           "autostart": os.name == "nt", "autostart_supported": os.name == "nt",
                           "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}})
         payload["servers"][0]["url"] = "http://8.8.8.8"
@@ -1017,12 +1031,21 @@ class DashboardTests(unittest.TestCase):
         status, config = session.get("/api/config")
         self.assertEqual(status, 200)
         self.assertEqual(config["update_check"], "12h")
+        self.assertFalse(config["update_aggressive"])
         for choice in ("never", "12h", "24h"):
             status, result = session.put("/api/config", {
                 "database": str(self.source), "servers": [], "update_check": choice,
             })
             self.assertEqual(status, 200, result)
             self.assertEqual(session.get("/api/config")[1]["update_check"], choice)
+        status, _ = session.put("/api/config", {
+            "database": str(self.source), "servers": [], "update_aggressive": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(session.get("/api/config")[1]["update_aggressive"])
+        self.assertEqual(session.put("/api/config", {
+            "database": str(self.source), "servers": [], "update_aggressive": "yes",
+        })[0], 400)
         status, result = session.put("/api/config", {
             "database": str(self.source), "servers": [], "update_check": {"invalid": True},
         })
@@ -1092,6 +1115,41 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(result["updated_to"], "1.2.4")
             self.assertEqual(session.post("/api/updates/acknowledge")[0], 200)
         self.assertFalse(legacy_notice.exists())
+
+    def test_release_check_is_persisted_throttled_and_recomputed_after_restart(self):
+        session = self.setup()[0]
+        releases = [{"tag_name": "v9.9.1", "draft": False, "prerelease": False,
+                     "assets": [], "body": "Synthetic release"}]
+        cache = self.folder / "app" / "release-check.json"
+        with patch("app.github_json", return_value=releases) as fetch:
+            first = session.get("/api/updates")
+            second = session.get("/api/updates")
+            self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertTrue(first[1]["available"])
+        self.assertTrue(cache.is_file())
+
+        restarted = create_app(self.folder / "app", enable_monitor=False)
+        restarted.testing = True
+        next_session = SessionClient(restarted.test_client(), session.token,
+                                     session.enc_private, session.enc_pub)
+        with patch("app.github_json", side_effect=AssertionError("Unexpected GitHub request")):
+            self.assertEqual(next_session.get("/api/updates"), first)
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        saved["checked_at"] -= 181
+        cache.write_text(json.dumps(saved), encoding="utf-8")
+        with patch("app.github_json", return_value=[] ) as fetch:
+            refreshed = next_session.get("/api/updates")
+            self.assertEqual(fetch.call_count, 1)
+        self.assertFalse(refreshed[1]["available"])
+        self.assertEqual(refreshed[1]["latest"], refreshed[1]["current"])
+
+    def test_failed_release_check_is_throttled_too(self):
+        session = self.setup()[0]
+        with patch("app.github_json", side_effect=OSError("offline")) as fetch:
+            self.assertEqual(session.get("/api/updates")[0], 503)
+            self.assertEqual(session.get("/api/updates")[0], 503)
+        self.assertEqual(fetch.call_count, 1)
 
     def test_changelog_feed_paginates_filters_and_fails_closed(self):
         seen_urls = []
@@ -1308,7 +1366,7 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(code_file.exists())
         recovered = SessionClient(client, response.json["token"], enc_private, response.json["enc_pub"])
         self.assertEqual(recovered.get("/api/config")[1],
-                         {**payload, "refresh_interval": 60, "update_check": "12h",
+                          {**payload, "refresh_interval": 60, "update_check": "12h", "update_aggressive": False,
                           "autostart": os.name == "nt", "autostart_supported": os.name == "nt",
                           "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}})
         self.assertFalse(client.get("/api/status").json["recovery"])

@@ -20,6 +20,12 @@
 .trend-y-axis span{position:absolute;right:7px;transform:translateY(-50%);white-space:nowrap}
 .trend-chart svg{flex:1;min-width:0;cursor:crosshair;touch-action:pan-y}
 .panel-wide .chart-axis{padding-left:44px}
+.panel-wide .chart-axis{position:relative}
+.trend-tick{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap;pointer-events:none}
+.trend-hint{font-size:10px;color:var(--muted);margin:8px 0 0;line-height:1.45}
+.trend-hint-touch{display:none}
+@media(hover:none),(pointer:coarse){.trend-hint-mouse{display:none}.trend-hint-touch{display:block}}
+@media(max-width:540px){.trend-tick:nth-of-type(even){display:none}}
 .hours-chart .hour-bar{background:var(--accent);box-shadow:none}
 .hours-chart.has-selection .hour-bar{background:rgba(var(--accent-rgb),.15);box-shadow:none}
 .hours-chart.has-selection .hour-bar.selected{background:var(--accent);box-shadow:var(--glow)}

@@ -195,7 +195,14 @@ class SupervisorClient:
             with self._opener.open(request, timeout=RPC_TIMEOUT) as response:
                 result = json.loads(response.read(RPC_MAX_BODY + 1).decode("utf-8"))
         except HTTPError as exc:
-            exc.close()
+            try:
+                error = json.loads(exc.read(RPC_MAX_BODY + 1).decode("utf-8"))
+            except (ValueError, UnicodeError, OSError):
+                error = None
+            finally:
+                exc.close()
+            if isinstance(error, dict) and isinstance(error.get("error"), str):
+                raise RuntimeError(f"LLM process supervisor error: {error['error']}") from exc
             raise RuntimeError(f"LLM process supervisor is unavailable: {exc}") from exc
         except (URLError, OSError, ValueError, UnicodeError) as exc:
             raise RuntimeError(f"LLM process supervisor is unavailable: {exc}") from exc
@@ -269,7 +276,9 @@ class SupervisorClient:
         message = {"op": operation, **payload}
         try:
             return self._request_once(message)
-        except RuntimeError:
+        except RuntimeError as exc:
+            if str(exc).startswith("LLM process supervisor error:"):
+                raise
             if not self.launch:
                 raise
             # The process owner can intentionally exit after a confirmed

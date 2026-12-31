@@ -109,9 +109,12 @@ from Git-tracked files, includes only the root `README.md`, and creates the
 matching GitHub release. Local databases, keys, virtual environments and build
 output are excluded.
 
-In **Settings → Automatic update check**, select **Never**, **12H** or **24H**;
-the default is 12 hours. **Check Now** performs an immediate check regardless of
-the automatic schedule. A newer release shows the top update banner and enables
+In **Configuration → Updates & service**, select **Never**, **12H** or **24H**;
+the default is 12 hours. **Aggressive github release checking** checks every
+three minutes while the dashboard is open (unless Never is selected).
+**Check Now** requests a check regardless of the automatic schedule; all
+requests use the last result for up to three minutes, even after a restart, to
+avoid GitHub rate limiting. A newer release shows the top update banner and enables
 **Download & Install Update**. If already current, Check Now shows a small
 theme-aware toast. Release notes and the commits since the previous published
 release are shown in the animated changelog; its **Full Changelog** compare link
@@ -186,9 +189,12 @@ The app defaults to loopback HTTPS. The dashboard does **not** encrypt or copy O
   they will not silently download on restart. Choosing a new folder does not
   move previous downloads or remove anything from your old cache.
   The watchdog retries a desired-running server after launch failure and the
-  page shows its bounded console output. **Open Console** opens a separate,
+  page shows live throughput. **Open Console** opens a separate,
   read-only live console with the newest 1,000 lines, refreshed every two
-  seconds; font size and word wrapping can be adjusted in the window. Existing
+  seconds; font size and word wrapping can be adjusted in the window. Each
+  managed server is automatically tracked by model and loopback endpoint under
+  provider **This machine**; **View Uptime & Response (ms)** opens its selected
+  monitoring history. Existing
   local/private provider `baseURL` endpoints (root or `/v1`) remain monitored;
   public/credential-bearing endpoints are not imported. Checks run every five minutes with
   manual ping and encrypted 24-hour response history. To convert existing

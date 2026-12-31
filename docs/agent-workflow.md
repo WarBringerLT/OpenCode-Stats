@@ -101,7 +101,9 @@ confirmation, builds the ZIP and publishes the release. If publishing fails,
 inspect the existing tag/release before retrying.
 
 The installed app checks public release metadata using the selected
-`Never`/`12H`/`24H` preference; `Check Now` bypasses the schedule. Once an asset
+`Never`/`12H`/`24H` preference (or the optional three-minute aggressive
+schedule); `Check Now` bypasses the schedule, not the persistent three-minute
+server-side GitHub lookup throttle. Once an asset
 exists, **Download & Install Update** stages it, exits the server, validates and
 installs files while preserving local data/TLS state, then restarts `run.py`.
 Release downloads rely on GitHub HTTPS and repository maintainers; this is not
