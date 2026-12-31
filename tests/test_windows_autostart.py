@@ -20,7 +20,8 @@ class WindowsAutostartTests(unittest.TestCase):
             self.assertEqual(parsed.findtext(".//t:LogonTrigger/t:Repetition/t:StopAtDurationEnd", namespaces=namespace), "false")
             self.assertEqual(parsed.findtext(".//t:Command", namespaces=namespace), r"C:\Python & Tools\python.exe")
             self.assertIn(str(root), parsed.findtext(".//t:Arguments", namespaces=namespace))
-            self.assertEqual(parsed.findtext(".//t:UserId", namespaces=namespace), autostart.getpass.getuser())
+            self.assertEqual(parsed.findtext(".//t:LogonTrigger/t:UserId", namespaces=namespace), autostart.getpass.getuser())
+            self.assertEqual(parsed.findtext(".//t:Principal/t:UserId", namespaces=namespace), autostart.getpass.getuser())
             self.assertEqual(parsed.findtext(".//t:RunLevel", namespaces=namespace), "LeastPrivilege")
 
     def test_install_uses_argv_and_xml_file_and_rejects_non_windows(self):
