@@ -467,7 +467,8 @@ def parse_llama_timing_logs(lines) -> dict:
     """Extract the newest live prompt and generation rates from llama-server logs."""
     prompt_speed = re.compile(r"\b(?:prompt processing|prompt eval time)\b.*?"
                               r"([0-9]+(?:\.[0-9]+)?)\s+tokens per second\b", re.I)
-    generation_speed = re.compile(r"\btg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s\b", re.I)
+    generation_speed = re.compile(
+        r"\btg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:t/s|tokens per second)\b", re.I)
     values = {}
     for line in lines:
         prompt = prompt_speed.search(str(line))
