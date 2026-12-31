@@ -463,6 +463,22 @@ def parse_metrics(text: str) -> dict:
     return result
 
 
+def parse_llama_timing_logs(lines) -> dict:
+    """Extract the newest live prompt and generation rates from llama-server logs."""
+    prompt_speed = re.compile(r"\b(?:prompt processing|prompt eval time)\b.*?"
+                              r"([0-9]+(?:\.[0-9]+)?)\s+tokens per second\b", re.I)
+    generation_speed = re.compile(r"\btg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*t/s\b", re.I)
+    values = {}
+    for line in lines:
+        prompt = prompt_speed.search(str(line))
+        generation = generation_speed.search(str(line))
+        if prompt:
+            values["pp_tps"] = float(prompt.group(1))
+        if generation:
+            values["tg_tps"] = float(generation.group(1))
+    return values
+
+
 def parse_active_slots(text: str) -> int | None:
     """Return the number of processing slots, or None when /slots is unsupported."""
     try:
@@ -990,6 +1006,11 @@ class LlamaServerController:
                 available = "pp_tps" in values or "tg_tps" in values
             except (OSError, URLError, HTTPError, ValueError, TypeError):
                 pass
+        with self._lock:
+            if runtime["process"] is not process:
+                return
+            timing_values = parse_llama_timing_logs(runtime["logs"].tail(MAX_LOG_LINES))
+        values.update(timing_values)
         if active_requests is None:
             active_requests = values.get("requests_processing")
         with self._lock:

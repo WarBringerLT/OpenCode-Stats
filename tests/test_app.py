@@ -336,6 +336,7 @@ class DashboardTests(unittest.TestCase):
         page = self.client.get(f"/llm-console?server={server_id}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"OpenCode-Stats - Console", page.data)
+        self.assertIn(b'id="console-wrap" type="checkbox" checked', page.data)
 
     def test_kill_all_disables_managed_servers_before_killing_all_process_names(self):
         page = self.client.get("/")

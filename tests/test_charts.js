@@ -30,6 +30,12 @@ assert.equal(run("formatProcessedTokens(999000000,'M')"),"999.00M");
 assert.equal(run("formatProcessedTokens(0)"),"0.00 Billion");
 assert.equal(run("formatProcessedTokens(0,'M')"),"0.00M");
 assert.equal(JSON.stringify(run("processedTokensParts(12345678901)")),'{"amount":"12.35","unit":" Billion"}');
+assert.equal(run('llmSpeedText("Prompt processing",442.09,{active_requests:1})'),
+             "Prompt processing 442.1 tok/s");
+assert.equal(run('llmSpeedText("Generation",0,{active_requests:1})'),
+             "Generation · waiting for timing");
+assert.equal(run('llmSpeedText("Generation",33.57,{active_requests:1})'),
+             "Generation 33.6 tok/s");
 
 // Unstacked log10 trend scale: ceiling is the next power of ten above the
 // largest individual visible value; floor is the decade of the smallest
@@ -250,4 +256,35 @@ run("toggleProcessedTokensUnit()");
 assert.equal(run("processedTokensUnit"),"M");
 run("toggleProcessedTokensUnit()");
 assert.equal(run("processedTokensUnit"),"B");
-console.log("Chart and configuration logic tests passed");
+// The managed console scrolls to the latest initial log and preserves a
+// deliberate scroll-up position during later refreshes.
+const consoleChildren=[];
+const consoleMount={
+  children:consoleChildren,
+  clientHeight:60,
+  scrollTop:0,
+  get scrollHeight(){return consoleChildren.length*20;},
+  get lastElementChild(){return consoleChildren.at(-1)||null;},
+  append(fragment){consoleChildren.push(...fragment.children);}
+};
+const consoleDocument={
+  addEventListener(){},
+  querySelector(selector){return selector==="#console-lines"?consoleMount:null;},
+  createElement(){return {dataset:{},remove(){const index=consoleChildren.indexOf(this);if(index>=0)consoleChildren.splice(index,1);}};},
+  createDocumentFragment(){return {children:[],append(node){this.children.push(node);}};}
+};
+const consoleContext=vm.createContext({
+  document:consoleDocument,
+  window:{opener:null,addEventListener(){},requestAnimationFrame(callback){callback();}},
+  location:{search:"?server=test"},
+  URLSearchParams,
+  TextEncoder,
+  Intl
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/js/llm-console.js"),"utf8"),consoleContext);
+vm.runInContext(`renderLogs(${JSON.stringify(Array.from({length:20},(_,index)=>`line ${index}`))})`,consoleContext);
+assert.equal(consoleMount.scrollTop,consoleMount.scrollHeight);
+consoleMount.scrollTop=0;
+vm.runInContext('renderLogs([...priorLines,"latest line"])',consoleContext);
+assert.equal(consoleMount.scrollTop,0);
+console.log("Chart, console, and configuration logic tests passed");

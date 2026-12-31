@@ -2107,22 +2107,22 @@ function renderManagedCard(server){
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
   card.append(meta);
-  if(server.metrics?.enabled){
-    const values=server.metrics.values||{};
-    const pp=Number(values.pp_tps),tg=Number(values.tg_tps);
+  if(server.metrics?.enabled||["running","starting"].includes(server.status)){
+    const metrics=server.metrics||{};
+    const values=metrics.values||{};
     const speed=make("div","llm-speed");
     const prompt=make("span","");
     const generation=make("span","");
     prompt.dataset.metric="pp";
     generation.dataset.metric="tg";
-    text(prompt,`Prompt processing ${Number.isFinite(pp)?pp.toFixed(1):"—"} tok/s`);
-    text(generation,`Generation ${Number.isFinite(tg)?tg.toFixed(1):"—"} tok/s`);
+    text(prompt,llmSpeedText("Prompt processing",values.pp_tps,metrics));
+    text(generation,llmSpeedText("Generation",values.tg_tps,metrics));
     speed.append(prompt,generation);
-    const sampled=Number(server.metrics.sampled_at);
-    speed.title=sampled?`Latest server metrics · ${new Date(sampled).toLocaleTimeString()}`:"Waiting for metrics";
+    const sampled=Number(metrics.sampled_at);
+    speed.title=sampled
+      ?`Latest llama-server timing · ${new Date(sampled).toLocaleTimeString()}`
+      :"Rates come from live llama-server timing lines; endpoint averages update after requests.";
     card.append(speed);
-  }else if(server.status==="running"){
-    card.append(make("small","llm-metrics-note","Enable speed stats when editing to show prompt and generation rates."));
   }
   const activityNote=managedActivityNote(server);
   if(activityNote) card.append(make("small","llm-metrics-note llm-state-note",activityNote));
@@ -2156,6 +2156,14 @@ function renderManagedCard(server){
   card.append(actions);
   return card;
 }
+function llmSpeedText(label,value,metrics={}){
+  const rate=Number(value);
+  const active=Number(metrics.active_requests??metrics.values?.requests_processing);
+  if(Number.isFinite(active)&&active>0&&Number.isFinite(rate)&&rate===0){
+    return `${label} · waiting for timing`;
+  }
+  return `${label} ${Number.isFinite(rate)?rate.toFixed(1):"—"} tok/s`;
+}
 async function loadLlmMetrics(){
   if($("#view-servers").classList.contains("hidden") ||
      $("#llm-panel-managed").classList.contains("hidden")) return;
@@ -2174,8 +2182,8 @@ async function loadLlmMetrics(){
       updateManagedCardActivity(card,server);
       const prompt=card.querySelector('[data-metric="pp"]');
       const generation=card.querySelector('[data-metric="tg"]');
-      if(prompt) text(prompt,`Prompt processing ${Number.isFinite(Number(values.pp_tps))?Number(values.pp_tps).toFixed(1):"—"} tok/s`);
-      if(generation) text(generation,`Generation ${Number.isFinite(Number(values.tg_tps))?Number(values.tg_tps).toFixed(1):"—"} tok/s`);
+      if(prompt) text(prompt,llmSpeedText("Prompt processing",values.pp_tps,server.metrics));
+      if(generation) text(generation,llmSpeedText("Generation",values.tg_tps,server.metrics));
       const speed=card.querySelector(".llm-speed");
       if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
     });
