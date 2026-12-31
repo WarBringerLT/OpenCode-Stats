@@ -2823,8 +2823,8 @@ function appearance() {
   const savedTheme=localStorage.getItem("stats.theme");
   const savedAccent=localStorage.getItem("stats.accent");
   const snowEnabled=localStorage.getItem("stats.snow")!=="false";
-  const theme=["dark","light","amoled"].includes(savedTheme)?savedTheme:"dark";
-  const accent=Object.hasOwn(accents,savedAccent)?savedAccent:"orange";
+  const theme=["dark","light","amoled"].includes(savedTheme)?savedTheme:"amoled";
+  const accent=Object.hasOwn(accents,savedAccent)?savedAccent:"neon-lime";
   root.dataset.theme=theme; root.dataset.accent=accent;
   $("#theme-choice").value=theme;
   $("#snow-effects-enabled").checked=snowEnabled;
