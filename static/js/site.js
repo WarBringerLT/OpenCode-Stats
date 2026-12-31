@@ -2852,7 +2852,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   showLoading("Loading interface…", 22);
   ensureChartControls();
   if(window.isSecureContext&&"serviceWorker" in navigator){
-    navigator.serviceWorker.register("/static/service-worker.js").catch(()=>{});
+    navigator.serviceWorker.register("/static/service-worker.js",{scope:"/"}).catch(()=>{});
   }
   appearance();
   $("#theme-choice").addEventListener("change",event=>{

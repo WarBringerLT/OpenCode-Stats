@@ -840,13 +840,14 @@ class DashboardTests(unittest.TestCase):
         worker = self.client.get("/static/service-worker.js")
         self.assertEqual(worker.status_code, 200)
         self.assertIn("javascript", worker.mimetype)
+        self.assertEqual(worker.headers.get("Service-Worker-Allowed"), "/")
         worker_body = worker.get_data(as_text=True)
         worker.close()
         self.assertIn('addEventListener("fetch"', worker_body)
         self.assertNotIn("caches.", worker_body)
         script = (Path(__file__).resolve().parents[1] /
                   "static/js/site.js").read_text(encoding="utf-8")
-        self.assertIn('serviceWorker.register("/static/service-worker.js")', script)
+        self.assertIn('serviceWorker.register("/static/service-worker.js",{scope:"/"})', script)
 
     def test_ca_download_is_public_only_after_setup_and_matches_active_tls(self):
         tls_dir = self.folder / "test-tls"
