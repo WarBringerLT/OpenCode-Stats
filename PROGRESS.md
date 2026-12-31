@@ -1,27 +1,25 @@
 # PROGRESS
 
 ## Status
-Server fix verified in desktop Chrome. Android installation awaits confirmation.
+Complete — Android installation confirmed and approved mobile previews added.
 
 ## Goal
-- **Objective:** Let Chrome load the dashboard manifest for installation.
-- **Verify:** Compare Chrome installability errors before and after the CSP change.
-- **Scope:** Allow same-origin manifests while preserving the restrictive default and no-store policy.
+- **Objective:** Show the approved overview, activity and model screenshots during installation.
+- **Verify:** Check public PNG responses, dimensions and hashes against approved images.
+- **Scope:** Fixed install images, manifest, tests and mobile instructions.
 
 ## Decisions
-- Keep the existing origin, certificate, manifest and worker. Add `manifest-src 'self'`.
+- Use static portrait captures only. Both tooltips appear together in the activity preview only.
 
 ## Key files / sources
-- `app.py` (secure_headers), `tests/test_app.py` (mobile metadata test).
-- [CSP manifest-src](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/manifest-src)
+- `static/manifest.webmanifest`, `static/screenshots/`, `tests/test_app.py`, `README.md`.
 
 ## Done (verified)
-- [x] Confirmed the live page omitted manifest-src under default-src 'none'.
-- [x] Compared isolated loopback instances in headless Chrome. The original policy produced `manifest-parsing-or-network-error` and `no-manifest`. The corrected policy loaded OpenCode Stats with zero installability errors.
-- [x] All 102 Python tests and compileall passed.
+- [x] Owner confirmed successful Android installation after the CSP fix.
+- [x] Three 824×1680 images match the approved files. All 102 Python tests, compileall and JS checks passed.
 
 ## Failed / blocked (do not repeat)
 - Direct HTTP checks bypass page CSP. Worker registration and HTTPS trust alone cannot confirm manifest loading.
 
 ## Next
-After updating, retry installation in Android Chrome on the original HTTPS address.
+None — complete.
