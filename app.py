@@ -610,6 +610,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def secure_headers(response):
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            "manifest-src 'self'; "
             "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"

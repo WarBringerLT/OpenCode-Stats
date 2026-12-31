@@ -813,6 +813,10 @@ class DashboardTests(unittest.TestCase):
         html = page.get_data(as_text=True)
         self.assertEqual(page.headers["Cache-Control"], "no-store")
         self.assertIn('rel="manifest" href="/static/manifest.webmanifest"', html)
+        directives = [item.strip() for item in page.headers["Content-Security-Policy"].split(";")]
+        self.assertIn("default-src 'none'", directives)
+        self.assertEqual([item for item in directives if item.startswith("manifest-src")],
+                         ["manifest-src 'self'"])
         self.assertIn('rel="apple-touch-icon" href="/static/icons/icon-180.png"', html)
         self.assertIn('name="theme-color" content="#131918"', html)
         response = self.client.get("/static/manifest.webmanifest")
