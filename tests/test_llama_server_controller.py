@@ -8,10 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from llama_server_controller import (CompressedLogBuffer, LlamaServerController, build_command,
-                                      find_llama_server_executable, inspect_llama_executable,
-                                       parse_active_slots, parse_llama_help, parse_llama_timing_logs,
-                                       parse_metrics,
-                                      validate_server)
+                                       effective_launch_args,
+                                       find_llama_server_executable, inspect_llama_executable,
+                                        parse_active_slots, parse_llama_activity_log, parse_llama_help,
+                                        parse_llama_timing_logs,
+                                        parse_metrics,
+                                       validate_server)
 from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
 
@@ -39,6 +41,31 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(parse_active_slots("[]"), 0)
         self.assertIsNone(parse_active_slots('{"is_processing":false}'))
         self.assertIsNone(parse_active_slots('[{"is_processing":"false"}]'))
+
+    def test_log_activity_parser_reads_llama_slot_start_and_release(self):
+        self.assertEqual(parse_llama_activity_log(
+            "53.28.666.993 I slot launch_slot_: id 0 | task 42019 | processing task, is_child = 0"),
+            ("start", 42019))
+        self.assertEqual(parse_llama_activity_log(
+            "43.37.921.293 I slot release: id 0 | task 39472 | stop processing: n_tokens = 98357"),
+            ("release", 39472))
+        self.assertIsNone(parse_llama_activity_log(
+            "I slot select: id 0 | task -1 | selected slot by LCP similarity"))
+
+    def test_effective_native_sleep_args_and_lazy_mode_are_supplied_to_llama_server(self):
+        native = server(args={"port": 9001, "lazy-mode": "on"})
+        args = effective_launch_args(native, {"mode": "native", "idle_seconds": 60})
+        self.assertEqual(args["sleep-idle-seconds"], 60)
+        command = build_command({**native, "args": args})
+        self.assertEqual(command[command.index("--lazy-mode") + 1], "on")
+        self.assertEqual(command[command.index("--sleep-idle-seconds") + 1], "60")
+
+        explicit = server(args={"port": 9001, "sleep-idle-seconds": 300})
+        self.assertEqual(effective_launch_args(explicit, {"mode": "native", "idle_seconds": 60})
+                         ["sleep-idle-seconds"], 300)
+        forced = effective_launch_args(explicit, {
+            "mode": "native", "idle_seconds": 5, "_force_idle_seconds": True})
+        self.assertEqual(forced["sleep-idle-seconds"], 5)
 
     def test_compressed_log_buffer_keeps_bounded_ordered_tail(self):
         logs = CompressedLogBuffer(max_lines=1000, chunk_lines=16)
@@ -197,6 +224,56 @@ class LlamaServerControllerTests(unittest.TestCase):
         ]
         self.assertEqual(parse_llama_timing_logs(lines),
                          {"pp_tps": 36.85, "tg_tps": 24.58})
+
+    def test_output_events_update_speed_and_processing_state_without_endpoint_metrics(self):
+        class Process:
+            pid = 456
+            def poll(self): return None
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, limit): return b'{"is_sleeping":false}'
+
+        controller = LlamaServerController()
+        entry = server(args={"port": 9001})
+        runtime = controller._entry(entry)
+        runtime["process"] = Process()
+        runtime["metrics"]["sleeping"] = True
+        controller._log(
+            runtime,
+            "53.28.666.993 I slot launch_slot_: id 0 | task 42019 | processing task, is_child = 0")
+        controller._log(
+            runtime,
+            "I slot print_timing: id 0 | task 42019 | n_gen = 100, tg = 24.59 t/s, tg_3s = 24.83 t/s")
+        controller._log(
+            runtime,
+            "I slot print_timing: prompt eval time = 1438.35 ms / 53 tokens "
+            "(27.14 ms per token, 36.85 tokens per second)")
+        metrics = controller.snapshot(entry)["metrics"]
+        self.assertEqual(metrics["activity_source"], "logs")
+        self.assertTrue(metrics["sleeping"])
+        self.assertTrue(metrics["activity_confirmed"])
+        self.assertEqual(metrics["active_requests"], 1)
+        self.assertEqual(metrics["values"]["pp_tps"], 36.85)
+        self.assertEqual(metrics["values"]["tg_tps"], 24.59)
+        opener = type("Opener", (), {
+            "open": lambda self, url, timeout: Response()})()
+        with patch("llama_server_controller.build_opener", return_value=opener):
+            controller.poll_metrics(entry, poll_slots=False)
+        metrics = controller.snapshot(entry)["metrics"]
+        self.assertEqual(metrics["activity_source"], "logs")
+        self.assertFalse(metrics["sleeping"])
+        self.assertEqual(metrics["active_requests"], 1)
+        self.assertEqual(metrics["values"]["pp_tps"], 36.85)
+        self.assertEqual(metrics["values"]["tg_tps"], 24.59)
+
+        controller._log(
+            runtime,
+            "43.37.921.293 I slot release: id 0 | task 42019 | stop processing: n_tokens = 98357")
+        metrics = controller.snapshot(entry)["metrics"]
+        self.assertEqual(metrics["active_requests"], 0)
+        self.assertEqual(metrics["activity_source"], "logs")
 
     def test_ready_model_limit_switches_only_a_metrics_confirmed_idle_process(self):
         class Process:
@@ -435,10 +512,35 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertTrue(snapshot["metrics"]["slots_available"])
         self.assertEqual(snapshot["metrics"]["active_requests"], 0)
         self.assertFalse(snapshot["standby_pending"])
+        self.assertEqual(snapshot["standby_error"], "")
         self.assertEqual(snapshot["metrics"]["values"]["pp_tps"], 32.5)
         runtime["process"] = None
         controller.poll_metrics(entry)
         self.assertFalse(controller.snapshot(entry)["metrics"]["available"])
+
+    def test_unconfirmed_standby_transition_exits_going_to_sleep_state(self):
+        class Process:
+            pid = 456
+            def poll(self): return None
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self, limit): return b'{"is_sleeping":false}'
+
+        entry = server(args={"port": 9001})
+        controller = LlamaServerController()
+        runtime = controller._entry(entry)
+        runtime.update(process=Process(), status="running",
+                       standby_restart_pending=True, standby_restart_until=0.001)
+        opener = type("Opener", (), {
+            "open": lambda self, url, timeout: Response()})()
+        with patch("llama_server_controller.build_opener", return_value=opener):
+            controller.poll_metrics(entry, poll_slots=False)
+        snapshot = controller.snapshot(entry)
+        self.assertFalse(snapshot["standby_pending"])
+        self.assertTrue(runtime["standby_restart_failed"])
+        self.assertIn("Sleep was not confirmed", snapshot["standby_error"])
 
     def test_slot_poll_proves_idle_without_speed_metrics(self):
         class Process:

@@ -1965,6 +1965,7 @@ const LLM_STATUS={
 };
 let managedServers=[];
 const managedSpeedRates=new Map();
+let llmMetricsRefreshing=false;
 let editingServerId=null;
 let suggestedLlmExecutable="";
 let suggestedModelDirectory="";
@@ -1993,6 +1994,9 @@ function managedActivityNote(server){
   const active=Number(metrics.active_requests);
   if(Number.isFinite(active)&&active>0){
     return `Processing · ${active} active request slot${active===1?"":"s"}.`;
+  }
+  if(server?.standby_error){
+    return server.standby_error;
   }
   if(server?.standby_pending){
     return "Standby requested · restarted with a short native sleep delay; waiting for sleep confirmation.";
@@ -2109,7 +2113,7 @@ function renderManagedCard(server){
     ["Endpoint",`http://${server.host||"—"}:${server.args?.port??"?"}`],
     ["Reasoning",args["reasoning-effort"]??"—"],
     ["Parallel slots",args.parallel??"—"],
-    ["Lazy mode",lazyLabel],
+    ["Lazy tensors",lazyLabel],
     ["Sleep idle",args["sleep-idle-seconds"]!=null?`${args["sleep-idle-seconds"]} sec`:"—"],
     ["Context",`${ctxStopLabel(Number(args["ctx-size"])||0)} ctx`]
   ];
@@ -2199,7 +2203,8 @@ function llmSpeedText(label,value,metrics={}){
 }
 async function loadLlmMetrics(){
   if($("#view-servers").classList.contains("hidden") ||
-     $("#llm-panel-managed").classList.contains("hidden")) return;
+     $("#llm-panel-managed").classList.contains("hidden")||llmMetricsRefreshing) return;
+  llmMetricsRefreshing=true;
   try{
     const result=await api("/api/llm-servers/metrics");
     (result.servers||[]).forEach(server=>{
@@ -2208,6 +2213,7 @@ async function loadLlmMetrics(){
         managed.status=server.status;
         managed.metrics=server.metrics;
         managed.standby_pending=server.standby_pending;
+        managed.standby_error=server.standby_error||"";
       }
       const card=document.querySelector(`.llm-card[data-server-id="${CSS.escape(server.id)}"]`);
       const values=server.metrics?.values||{};
@@ -2224,6 +2230,7 @@ async function loadLlmMetrics(){
     });
     updateManagedSummary();
   }catch(_){/* A temporarily stopped server has no live metrics. */}
+  finally{llmMetricsRefreshing=false;}
 }
 async function managedAction(server,action,button){
   if(action==="edit"){openLlmServerDialog(server);return;}
@@ -3194,7 +3201,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
       if(!$("#llm-panel-managed").classList.contains("hidden")) loadManagedServers();
     }
   },60_000);
-  window.setInterval(()=>{if(token) loadLlmMetrics();},5_000);
+  window.setInterval(()=>{if(token) loadLlmMetrics();},1_000);
   $("#add-server").addEventListener("click",()=>serverField());
   $("#save-config").addEventListener("click",saveConfig);
   $("#site-access-host").addEventListener("change",event=>

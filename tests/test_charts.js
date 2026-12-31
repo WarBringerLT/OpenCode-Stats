@@ -274,7 +274,10 @@ const consoleMount={
 const consoleDocument={
   addEventListener(){},
   querySelector(selector){return selector==="#console-lines"?consoleMount:null;},
-  createElement(){return {dataset:{},remove(){const index=consoleChildren.indexOf(this);if(index>=0)consoleChildren.splice(index,1);}};},
+  createElement(){return {
+    dataset:{},children:[],append(...nodes){this.children.push(...nodes);},
+    remove(){const index=consoleChildren.indexOf(this);if(index>=0)consoleChildren.splice(index,1);}
+  };},
   createDocumentFragment(){return {children:[],append(node){this.children.push(node);}};}
 };
 const consoleContext=vm.createContext({
@@ -286,6 +289,10 @@ const consoleContext=vm.createContext({
   Intl
 });
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/js/llm-console.js"),"utf8"),consoleContext);
+assert.match(vm.runInContext('parseConsoleLine("54.57.858.138 I slot print_timing: id 0 | task 42019 | n_gen = 2181, tg = 24.59 t/s, tg_3s = 24.83 t/s").summary',consoleContext),
+             /Generation · 24\.59 tok\/s · 3s avg 24\.83 · 2,181 tokens/);
+assert.match(vm.runInContext('parseConsoleLine("43.37.918.599 I slot print_timing: id 0 | task 39472 | prompt eval time = 1438.35 ms / 53 tokens (27.14 ms per token, 36.85 tokens per second)").summary',consoleContext),
+             /Prompt processing · 36\.85 tok\/s · 53 tokens · 1,438\.35 ms/);
 vm.runInContext(`renderLogs(${JSON.stringify(Array.from({length:20},(_,index)=>`line ${index}`))})`,consoleContext);
 assert.equal(consoleMount.scrollTop,consoleMount.scrollHeight);
 consoleMount.scrollTop=0;

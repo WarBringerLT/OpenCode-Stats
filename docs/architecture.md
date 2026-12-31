@@ -118,35 +118,44 @@ executes the selected binary as the local owner, so only select an executable
 you trust. The CLI help text is a human-facing format and can change between
 builds; discovery errors leave custom argument entry available.
 The global manager allows a 1–32 max-awake-model limit. In **Native sleep**
-mode every enabled, desired server process is launched with the configured
-`--sleep-idle-seconds`; llama.cpp initially loads the model, then releases model
-and context memory after that server's idle delay and wakes on a new inference
-request. Every enabled child remains launched. When more awake models than the
-target are observed, the controller restarts the lowest-priority process with a
-five-second native sleep delay so it returns to standby. If all over-target
-models have in-flight requests, or activity cannot be verified, it defers the
-restart rather than interrupting inference. Clients call each server's direct
-endpoint, so requests can overlap until the one-second supervisor poll detects
-them; this is not a global request lock. **Dashboard switch** retains the
-ready-process cap and only stops an older process after `/slots` reports no
-active requests; enabled metrics are a fallback for older builds. The
-controller reads `is_sleeping` from `/props`; sleeping children remain
-available to wake on demand. Changing the global idle delay affects newly
+mode every enabled, desired server process is launched normally with
+`--sleep-idle-seconds`; llama.cpp first loads the model, then releases model and
+context memory after that server's idle delay and wakes on a new inference
+request. The CLI does not launch directly into sleep. `--lazy-mode` is a
+separate tensor-loading option and does not control server sleep. Every enabled
+child remains launched. When more awake models than the target are observed,
+the controller restarts the lowest-priority process with a five-second native
+sleep delay so it can return to standby. If all over-target models have
+in-flight requests, or activity cannot be verified, it defers the restart
+rather than interrupting inference. Clients call each server's direct endpoint,
+so requests can overlap until activity is observed; this is not a global request
+lock. **Dashboard switch** retains the ready-process cap and only stops an older
+process after activity is confirmed idle. The controller reads `is_sleeping`
+from `/props`; sleeping children remain available to wake on demand. A
+requested standby transition is cleared when sleep is confirmed; if the
+supervisor cannot confirm it before its bounded transition window, the UI
+reports that explicitly and does not keep displaying “Going to sleep” or
+repeatedly restart the child. Changing the global idle delay affects newly
 started children and does not silently restart a running model; use **Restart**
 to apply the new sleep configuration.
 The controller polls the managed child's fixed loopback `/props` endpoint.
 Because `/slots` can count as model activity and reset llama.cpp's native idle
 timer, it is polled in native mode only while awake models exceed the target;
 the standby-transition child is not polled. Dashboard switch continues polling
-`/slots` to verify idle requests. `/metrics` is polled only when **Collect speed
-stats** is enabled. Requests use no proxies or redirects and have short timeouts.
-The supported metrics are
+`/slots` to verify idle requests. The supervisor also reads task-start/release
+events from child output so processing state and throughput remain available
+without `/slots` or **Collect speed stats**. Prompt and generation samples are
+updated as timing lines arrive and retained across polls that contain no newer
+sample. The browser requests the compact metrics snapshot once per second; the
+console window requests new output once per second. `/metrics` is polled only
+when **Collect speed stats** is enabled. Requests use no proxies or redirects
+and have short timeouts. The supported metrics are
 `llamacpp:prompt_tokens_seconds` and
 `llamacpp:predicted_tokens_seconds`; they are llama.cpp's average prompt and
-generation throughput gauges, not reconstructed per-request traces. Unsupported
-versions show the rates as unavailable. Only the latest numeric gauges and sleep
-state are retained in memory; prompts and metrics history are not retained. The
-`--metrics` flag and `/metrics` endpoint are documented in
+generation throughput gauges, not reconstructed per-request traces. Only the
+latest numeric rates, task activity, and confirmed sleep state are retained in
+memory; prompts and metrics history are not retained. The `--metrics` flag and
+`/metrics` endpoint are documented in
 [llama.cpp's server README](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
 The **Kill all llama-server.exe** action requires an explicit modal acknowledgement.
 It persists every managed definition as disabled/not-desired, synchronizes that

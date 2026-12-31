@@ -7,6 +7,7 @@ handles, console readers, or the metrics watchdog.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -170,6 +171,7 @@ class SupervisorClient:
         self.launch = launch
         self.token = supervisor_token(self.data_dir, self.secret)
         self._start_lock = threading.Lock()
+        self._snapshots_batch_supported: bool | None = None
         if len(self.secret) != 32:
             raise ValueError("Invalid supervisor authentication key.")
         ensure_supervisor_certificate(self.data_dir, self.secret)
@@ -278,6 +280,23 @@ class SupervisorClient:
     def snapshot(self, server: dict, log_limit: int = 200) -> dict:
         return self._call("snapshot", server=server, log_limit=log_limit)["server"]
 
+    def snapshots(self, servers: list[dict], log_limit: int = 200) -> list[dict]:
+        """Fetch a dashboard's snapshots in one RPC, with compatibility for older owners."""
+        if self._snapshots_batch_supported is False:
+            return [self.snapshot(server, log_limit) for server in servers]
+        try:
+            result = self._call("snapshots", servers=servers, log_limit=log_limit)
+        except RuntimeError as exc:
+            if "Unsupported supervisor operation" not in str(exc):
+                raise
+            self._snapshots_batch_supported = False
+            return [self.snapshot(server, log_limit) for server in servers]
+        snapshots = result.get("servers")
+        if not isinstance(snapshots, list) or len(snapshots) != len(servers):
+            raise RuntimeError("LLM process supervisor returned an invalid snapshot batch.")
+        self._snapshots_batch_supported = True
+        return snapshots
+
     def reconcile(self, servers: list[dict], manager: dict | None = None,
                   preferred_id: str | None = None) -> None:
         self._call("reconcile", servers=servers, manager=manager or {},
@@ -336,9 +355,18 @@ class SupervisorService:
                 with self._desired_lock:
                     servers, manager = list(self._servers), dict(self._manager)
                     self.controller.reconcile(servers, manager)
-                for server in servers:
-                    poll_slots = self.controller.should_poll_slots(server, servers, manager)
-                    self.controller.poll_metrics(server, poll_slots=poll_slots)
+                poll_targets = [
+                    (server, self.controller.should_poll_slots(server, servers, manager))
+                    for server in servers
+                ]
+                if poll_targets:
+                    with ThreadPoolExecutor(
+                            max_workers=min(16, len(poll_targets)),
+                            thread_name_prefix="llama-metrics") as pool:
+                        list(pool.map(
+                            lambda target: self.controller.poll_metrics(
+                                target[0], poll_slots=target[1]),
+                            poll_targets))
             except Exception:
                 logging.getLogger("llama-supervisor").exception(
                     "Independent llama supervision cycle failed")
@@ -356,6 +384,15 @@ class SupervisorService:
         if operation == "snapshot":
             return {"ok": True, "server": self.controller.snapshot(
                 message["server"], message.get("log_limit", 200))}
+        if operation == "snapshots":
+            servers = message.get("servers")
+            if (not isinstance(servers, list) or len(servers) > 32
+                    or any(not isinstance(server, dict) for server in servers)):
+                raise ValueError("Snapshot batch must contain at most 32 servers.")
+            log_limit = message.get("log_limit", 200)
+            return {"ok": True, "servers": [
+                self.controller.snapshot(server, log_limit) for server in servers
+            ]}
         if operation == "reconcile":
             with self._desired_lock:
                 self._servers = list(message["servers"])

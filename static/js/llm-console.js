@@ -74,20 +74,75 @@ async function getLogs(){
   return result;
 }
 
+function parseConsoleLine(value){
+  const raw=String(value);
+  const match=raw.match(/^(\d{2}\.\d{2}\.\d{3}\.\d{3})\s+([IWEVD])\s+(.*)$/);
+  const timestamp=match?.[1]||"";
+  const code=match?.[2]||"";
+  const message=match?.[3]||raw;
+  const level={I:"INFO",W:"WARN",E:"ERROR",D:"DEBUG",V:"TRACE"}[code]||"";
+  let kind="",summary=message;
+  const generation=message.match(/\bn_gen\s*=\s*(\d+),\s*tg\s*=\s*([\d.]+)\s*t\/s(?:,\s*tg_3s\s*=\s*([\d.]+)\s*t\/s)?/i);
+  const prompt=message.match(/prompt eval time\s*=\s*([\d.]+)\s*ms\s*\/\s*(\d+)\s*tokens.*?([\d.]+)\s*tokens per second/i);
+  const livePrompt=message.match(/prompt processing,\s*n_tokens\s*=\s*(\d+).*?\bt\s*=\s*([\d.]+)\s*s\s*\/\s*([\d.]+)\s*tokens per second/i);
+  if(generation){
+    kind="generation";
+    summary=`Generation · ${Number(generation[2]).toFixed(2)} tok/s`
+      +(generation[3]?` · 3s avg ${Number(generation[3]).toFixed(2)}`:"")
+      +` · ${Number(generation[1]).toLocaleString()} tokens`;
+  }else if(prompt){
+    kind="prompt";
+    summary=`Prompt processing · ${Number(prompt[3]).toFixed(2)} tok/s`
+      +` · ${Number(prompt[2]).toLocaleString()} tokens`
+      +` · ${Number(prompt[1]).toLocaleString()} ms`;
+  }else if(livePrompt){
+    kind="prompt";
+    summary=`Prompt processing · ${Number(livePrompt[3]).toFixed(2)} tok/s`
+      +` · ${Number(livePrompt[1]).toLocaleString()} tokens`
+      +` · ${Number(livePrompt[2]).toFixed(2)} s`;
+  }else if(/\blaunch_slot_:/i.test(message)){
+    kind="request-start";
+    summary=message.replace(/^.*?\|\s*/,"Request started · ");
+  }else if(/\brelease:/i.test(message)&&/\bstop processing\b/i.test(message)){
+    kind="request-end";
+    summary=message.replace(/^.*?\|\s*/,"Request finished · ");
+  }
+  return{raw,timestamp,level,message,kind,summary};
+}
+
 function lineClass(line){
-  if(/\b(fatal|error|failed|exception|out of memory|not enough memory)\b/i.test(line)) return "console-line-error";
-  if(/\b(warn(?:ing)?|deprecated|retry(?:ing)?)\b/i.test(line)) return "console-line-warning";
-  if(/\b(listening on|server is listening|model loaded|ready)\b/i.test(line)) return "console-line-ready";
-  if(/\b(debug|trace|verbose)\b/i.test(line)) return "console-line-debug";
-  if(/\b(loading|initializ|prompt|generation)\b/i.test(line)) return "console-line-info";
+  const parsed=parseConsoleLine(line);
+  const message=parsed.message;
+  if(parsed.level==="ERROR"||/\b(fatal|error|failed|exception|out of memory|not enough memory)\b/i.test(message)) return "console-line-error";
+  if(parsed.level==="WARN"||/\b(warn(?:ing)?|deprecated|retry(?:ing)?)\b/i.test(message)) return "console-line-warning";
+  if(/\b(listening on|server is listening|model loaded|ready)\b/i.test(message)) return "console-line-ready";
+  if(["DEBUG","TRACE"].includes(parsed.level)||/\b(debug|trace|verbose)\b/i.test(message)) return "console-line-debug";
+  if(parsed.kind||/\b(loading|initializ|prompt|generation)\b/i.test(message)) return "console-line-info";
   return "";
 }
 
 function makeLine(line,index){
   const node=document.createElement("div");
-  node.className=`console-line ${lineClass(line)}`.trim();
+  const parsed=parseConsoleLine(line);
+  node.className=`console-line ${lineClass(line)}${parsed.kind?` console-line-${parsed.kind}`:""}`.trim();
   node.dataset.line=String(index);
-  node.textContent=line;
+  if(parsed.summary!==parsed.message) node.title=parsed.raw;
+  if(parsed.timestamp){
+    const time=document.createElement("span");
+    time.className="console-line-time";
+    time.textContent=parsed.timestamp;
+    node.append(time);
+  }
+  if(parsed.level){
+    const level=document.createElement("span");
+    level.className=`console-line-level console-level-${parsed.level.toLowerCase()}`;
+    level.textContent=parsed.level;
+    node.append(level);
+  }
+  const message=document.createElement("span");
+  message.className="console-line-message";
+  message.textContent=parsed.summary;
+  node.append(message);
   return node;
 }
 
@@ -165,7 +220,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   try{
     await readSession();
     await refresh();
-    refreshTimer=window.setInterval(refresh,2000);
+    refreshTimer=window.setInterval(refresh,1000);
   }catch(error){setNotice(error.message||"Could not restore the dashboard session.");}
 });
 
