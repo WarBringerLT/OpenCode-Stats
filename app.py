@@ -616,6 +616,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cache-Control"] = "no-store"
+        if request.path == "/static/service-worker.js" and response.status_code == 200:
+            response.headers["Service-Worker-Allowed"] = "/"
         return response
 
     @app.after_request
