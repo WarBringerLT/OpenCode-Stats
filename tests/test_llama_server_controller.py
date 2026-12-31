@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from llama_server_controller import (CompressedLogBuffer, LlamaServerController, build_command,
                                       find_llama_server_executable, inspect_llama_executable,
-                                      parse_active_slots, parse_llama_help, parse_metrics,
+                                       parse_active_slots, parse_llama_help, parse_llama_timing_logs,
+                                       parse_metrics,
                                       validate_server)
 from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
@@ -168,6 +169,18 @@ class LlamaServerControllerTests(unittest.TestCase):
             "pp_tps": 42.25, "tg_tps": 18.5,
             "requests_processing": 1, "requests_deferred": 2,
         })
+
+    def test_llama_timing_log_parser_reads_latest_prompt_and_generation_rates(self):
+        lines = [
+            "I slot print_timing: prompt processing, n_tokens = 9707, progress = 0.99, "
+            "t = 21.96 s / 442.09 tokens per second",
+            "I slot print_timing: id 0 | n_gen = 1018, tg = 33.58 t/s, tg_3s = 30.51 t/s",
+            "I slot print_timing: prompt eval time = 22626.97 ms / 9769 tokens "
+            "(2.32 ms per token, 431.74 tokens per second)",
+            "I slot print_timing: id 0 | n_gen = 1122, tg = 33.57 t/s, tg_3s = 33.53 t/s",
+        ]
+        self.assertEqual(parse_llama_timing_logs(lines),
+                         {"pp_tps": 431.74, "tg_tps": 33.57})
 
     def test_ready_model_limit_switches_only_a_metrics_confirmed_idle_process(self):
         class Process:
@@ -481,7 +494,13 @@ class LlamaServerControllerTests(unittest.TestCase):
 
         entry = server(args={"port": 9001, "ctx-size": 65536, "metrics": True})
         controller = LlamaServerController()
-        controller._entry(entry)["process"] = Process()
+        runtime = controller._entry(entry)
+        runtime["process"] = Process()
+        runtime["logs"].append(
+            "I slot print_timing: prompt processing, n_tokens = 9707, "
+            "progress = 0.99, t = 21.96 s / 442.09 tokens per second")
+        runtime["logs"].append(
+            "I slot print_timing: id 0 | n_gen = 1018, tg = 33.58 t/s, tg_3s = 30.51 t/s")
         urls = []
 
         def open_url(url, timeout):
@@ -499,6 +518,8 @@ class LlamaServerControllerTests(unittest.TestCase):
         metrics = controller.snapshot(entry)["metrics"]
         self.assertFalse(metrics["slots_available"])
         self.assertEqual(metrics["active_requests"], 2)
+        self.assertEqual(metrics["values"]["pp_tps"], 442.09)
+        self.assertEqual(metrics["values"]["tg_tps"], 33.58)
 
     def test_local_model_uses_model_option(self):
         with tempfile.TemporaryDirectory() as folder:

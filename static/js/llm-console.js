@@ -94,6 +94,7 @@ function makeLine(line,index){
 function renderLogs(logs){
   const mount=$("#console-lines");
   const nearBottom=mount.scrollHeight-mount.scrollTop-mount.clientHeight<80;
+  const firstRender=priorLines.length===0;
   let common=0;
   while(common<priorLines.length&&common<logs.length&&priorLines[common]===logs[common]) common++;
   while(mount.children.length>common) mount.lastElementChild.remove();
@@ -101,7 +102,11 @@ function renderLogs(logs){
   for(let index=common;index<logs.length;index++) fragment.append(makeLine(String(logs[index]),index));
   mount.append(fragment);
   priorLines=logs.map(String);
-  if(nearBottom) mount.scrollTop=mount.scrollHeight;
+  if(firstRender||nearBottom){
+    const toLatest=()=>{mount.scrollTop=mount.scrollHeight;};
+    toLatest();
+    window.requestAnimationFrame(toLatest);
+  }
 }
 
 async function refresh(){
