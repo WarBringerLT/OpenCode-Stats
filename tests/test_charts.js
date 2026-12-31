@@ -9,10 +9,27 @@ const context = vm.createContext({document:{addEventListener(){}}, TextEncoder, 
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../static/js/site.js"),"utf8"),context);
 const run = code => vm.runInContext(code,context);
 
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Linux; Android 16)","Linux",5)'),"android");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (iPhone; CPU iPhone OS)","iPhone",5)'),"ios");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Macintosh)","MacIntel",5)'),"ios");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (Windows NT 10.0)","Win32",0)'),"windows");
+assert.equal(run('suggestedCaOs("Mozilla/5.0 (X11; Linux x86_64)","Linux",0)'),"ubuntu");
+assert.equal(run('suggestedCaOs("Unknown","Unknown",0)'),null);
+
 assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
 assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
 assert.equal(run("compactGrowing(999000000)"),"999M");
 assert.equal(run("compactGrowing(0)"),"0");
+
+// Tokens-processed stat: billions mode shows two decimals plus " Billion";
+// millions mode shows two decimals plus only the "M" suffix.
+assert.equal(run("formatProcessedTokens(12345678901)"),"12.35 Billion");
+assert.equal(run("formatProcessedTokens(12345678901,'M')"),"12,345.68M");
+assert.equal(run("formatProcessedTokens(999000000)"),"1.00 Billion");
+assert.equal(run("formatProcessedTokens(999000000,'M')"),"999.00M");
+assert.equal(run("formatProcessedTokens(0)"),"0.00 Billion");
+assert.equal(run("formatProcessedTokens(0,'M')"),"0.00M");
+assert.equal(JSON.stringify(run("processedTokensParts(12345678901)")),'{"amount":"12.35","unit":" Billion"}');
 
 // Unstacked log10 trend scale: ceiling is the next power of ten above the
 // largest individual visible value; floor is the decade of the smallest
@@ -197,4 +214,40 @@ assert.equal(facts.sessions, 8);
 assert.equal(facts.activeDays, 3);
 assert.equal(facts.days, 3);
 assert.equal(JSON.stringify(facts.busiest), JSON.stringify({date:"2026-12-20", count:5}));
-console.log("Chart logic tests passed");
+// Configuration uses the same keyboard-ready tab contract as LLM servers.
+const configTabs = ["data","connectivity","access","appearance","maintenance"].map(name=>({
+  dataset:{configTab:name}, attributes:{},
+  setAttribute(key,value){this.attributes[key]=value;}
+}));
+const configPanels = Object.fromEntries(configTabs.map(tab=>[
+  "#config-panel-"+tab.dataset.configTab,
+  {classList:{hidden:true,toggle(_,hidden){this.hidden=hidden;}}}
+]));
+context.document.querySelectorAll = () => configTabs;
+const configActions={classList:{hidden:false,toggle(_,hidden){this.hidden=hidden;}}};
+context.document.querySelector = selector => selector==="#config-general-actions"?configActions:configPanels[selector];
+context.sessionStorage = {setItem(key,value){this[key]=value;}};
+assert.ok(run('siteAccessAdvice("0.0.0.0")').includes("port forwarding"));
+assert.ok(run('siteAccessAdvice("127.0.0.1")').includes("only this computer"));
+run('configTab("connectivity")');
+assert.equal(configTabs[1].attributes["aria-selected"],"true");
+assert.equal(configTabs[1].tabIndex,0);
+assert.equal(configTabs[0].tabIndex,-1);
+assert.equal(configPanels["#config-panel-connectivity"].classList.hidden,false);
+assert.equal(configPanels["#config-panel-data"].classList.hidden,true);
+assert.equal(context.sessionStorage["stats.config-tab"],"connectivity");
+run('configTab("access")');
+assert.equal(configActions.classList.hidden,true);
+run('configTab("appearance")');
+assert.equal(configActions.classList.hidden,false);
+run('configTab("unknown",false)');
+assert.equal(configTabs[0].attributes["aria-selected"],"true");
+assert.equal(context.sessionStorage["stats.config-tab"],"appearance");
+// The tokens-processed click toggle flips the display scale; painting is a
+// no-op when the stat element is absent.
+run('processedTokensUnit="B"; lastProcessedTokens=0;');
+run("toggleProcessedTokensUnit()");
+assert.equal(run("processedTokensUnit"),"M");
+run("toggleProcessedTokensUnit()");
+assert.equal(run("processedTokensUnit"),"B");
+console.log("Chart and configuration logic tests passed");

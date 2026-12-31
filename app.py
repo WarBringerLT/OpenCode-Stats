@@ -8,11 +8,13 @@ from contextlib import contextmanager
 import hashlib
 import hmac
 import ipaddress
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -23,11 +25,13 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from flask import Flask, g, jsonify, render_template, request
+from flask import Flask, g, jsonify, render_template, request, send_file
 
 from analytics import read_day, read_stats
 from llama_server_controller import (LlamaServerController, find_llama_server_executable,
@@ -36,6 +40,8 @@ from llama_server_supervisor import SupervisorClient
 from model_library import default_model_directory, list_folders, list_models
 from recovery import RECOVERY_AAD
 from scripts import windows_autostart
+from site_access import (CONFIG_AAD, DEFAULT_HOST, DEFAULT_PORT, interface_addresses,
+                         validate_site_access)
 
 
 ITERATIONS = 310_000
@@ -44,7 +50,7 @@ SESSION_TTL = 30 * 60
 TRUST_TTL = 72 * 60 * 60
 PROBE_INTERVAL = 5 * 60
 HISTORY_WINDOW = 24 * 60 * 60 * 1000
-AAD = b"opencode-stats-config-v1"
+AAD = CONFIG_AAD
 REFRESH_INTERVAL = 60
 REFRESH_MIN = 15
 REFRESH_MAX = 120
@@ -267,7 +273,10 @@ def probe(url: str) -> dict:
                 "error": type(exc).__name__}
 
 
-def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True) -> Flask:
+def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True,
+               ca_cert_path: str | Path | None = None,
+               tls_cert_path: str | Path | None = None,
+               active_site_access: dict | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     try:
         app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -279,6 +288,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     except OSError:
         supervisor_version = "unknown"
     root = Path(data_dir or os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).parent / "data")
+    active_bind = active_site_access or {"host": DEFAULT_HOST, "port": DEFAULT_PORT}
+    ca_path = Path(ca_cert_path) if ca_cert_path is not None else None
+    tls_path = Path(tls_cert_path) if tls_cert_path is not None else None
     root.mkdir(parents=True, exist_ok=True)
     db_path = root / "stats.sqlite3"
     secret_path = root / "secret.key"
@@ -358,6 +370,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if row is None:
                 value = {"database": default_database(), "servers": [],
                          "refresh_interval": REFRESH_INTERVAL, "update_check": "12h",
+                         "site_access": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
                          "autostart": os.name == "nt",
                          "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}}
             else:
@@ -370,6 +383,10 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}:
                 update_check = "12h"
             value["update_check"] = update_check
+            if not isinstance(value.get("site_access"), dict):
+                value["site_access"] = {"host": DEFAULT_HOST, "port": DEFAULT_PORT}
+            value["site_access"].setdefault("host", DEFAULT_HOST)
+            value["site_access"].setdefault("port", DEFAULT_PORT)
             autostart = value.get("autostart", os.name == "nt")
             value["autostart"] = autostart if isinstance(autostart, bool) else False
             manager = value.get("llm_manager", {})
@@ -593,12 +610,15 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def secure_headers(response):
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+            "manifest-src 'self'; "
             "connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Cache-Control"] = "no-store"
+        if request.path == "/static/service-worker.js" and response.status_code == 200:
+            response.headers["Service-Worker-Allowed"] = "/"
         return response
 
     @app.after_request
@@ -664,7 +684,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         # always fetches the new build, so a reload never serves stale CSS/JS.
         static_root = Path(__file__).resolve().parent / "static"
         versions = {}
-        for rel in ("css/site.css", "css/update-settings.css", "css/monitor.css",
+        for rel in ("css/site.css", "css/ca-onboarding.css", "css/configuration.css",
+                    "css/update-settings.css", "css/monitor.css",
                     "css/llm-console.css", "js/site.js", "js/snow.js",
                     "js/llm-console.js", "favicon.svg"):
             try:
@@ -675,9 +696,45 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     assets = asset_versions()
 
+    def public_ca():
+        # A setup device cannot authenticate until it trusts TLS. Only the
+        # configured public CA certificate may be downloaded, never a key.
+        if account() is None or ca_path is None or tls_path is None:
+            return None
+        if ca_path.is_symlink() or tls_path.is_symlink():
+            return None
+        try:
+            data = ca_path.read_bytes()
+            leaf_data = tls_path.read_bytes()
+            if len(data) > 16_384 or len(leaf_data) > 16_384:
+                return None
+            cert = x509.load_pem_x509_certificate(data)
+            leaf = x509.load_pem_x509_certificate(leaf_data)
+            if not cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca:
+                return None
+            key = cert.public_key()
+            if leaf.issuer != cert.subject or not isinstance(key, ec.EllipticCurvePublicKey):
+                return None
+            key.verify(leaf.signature, leaf.tbs_certificate_bytes,
+                       ec.ECDSA(leaf.signature_hash_algorithm))
+            # Re-encode only the parsed certificate: never serve extra PEM
+            # blocks if a misconfigured ca.crt also contains a private key.
+            return cert.public_bytes(serialization.Encoding.PEM), cert
+        except (OSError, ValueError, InvalidSignature, x509.ExtensionNotFound):
+            return None
+
     @app.get("/")
     def index():
         return render_template("index.html", assets=assets, version=app_version)
+
+    @app.get("/ca.crt")
+    def download_ca():
+        result = public_ca()
+        if result is None:
+            return "", 404
+        return send_file(BytesIO(result[0]), mimetype="application/x-x509-ca-cert",
+                         as_attachment=True, download_name="opencode-stats-ca.crt",
+                         conditional=False)
 
     @app.get("/llm-console")
     def llama_console_page():
@@ -685,9 +742,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     @app.get("/api/status")
     def status():
+        ca = public_ca()
         return jsonify({"setup": account() is not None,
                         "recovery": recovery_row() is not None, "iterations": ITERATIONS,
-                        "version": app_version, "supervisor_version": supervisor_version})
+                        "version": app_version, "supervisor_version": supervisor_version,
+                        "ca_available": ca is not None,
+                        "ca_fingerprint": ca[1].fingerprint(hashes.SHA256()).hex() if ca else None})
 
     @app.post("/api/challenge")
     def challenge():
@@ -1103,6 +1163,34 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.post("/api/service/shutdown")
     def service_shutdown():
         return service_control("shutdown")
+
+    @app.get("/api/site-access")
+    def site_access_get():
+        return jsonify({"saved": get_config(account()[3])["site_access"],
+                        "active": active_bind, "addresses": interface_addresses(),
+                        "overridden": "OPENCODE_STATS_HOST" in os.environ or
+                        "OPENCODE_STATS_PORT" in os.environ})
+
+    @app.put("/api/site-access")
+    def site_access_put():
+        if "OPENCODE_STATS_HOST" in os.environ or "OPENCODE_STATS_PORT" in os.environ:
+            return fail("Site Access is controlled by environment overrides. Remove them to use this page.", 409)
+        body = g.payload
+        try:
+            selected = validate_site_access(body.get("host"), body.get("port"))
+        except ValueError as exc:
+            return fail(str(exc), 400)
+        with lock:
+            acc = account()
+            current = get_config(acc[3])
+            if selected != active_bind and selected["port"] != active_bind["port"]:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as check:
+                        check.bind((selected["host"], selected["port"]))
+                except OSError:
+                    return fail("This address and port cannot be bound right now. Choose another port.", 409)
+            save_config(acc[3], {**current, "site_access": selected})
+        return jsonify({"ok": True, "saved": selected, "restart_required": selected != active_bind})
 
     @app.get("/api/config")
     def config_get():

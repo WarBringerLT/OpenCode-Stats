@@ -27,16 +27,23 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _task_xml(root: Path, python: str, user: str | None = None) -> str:
-    """Build a Task Scheduler XML document, escaping all path-derived values."""
+    """Build a Task Scheduler XML document, escaping all path-derived values.
+
+    The LogonTrigger must carry an explicit UserId: without it the trigger is
+    scoped to any user's logon, and Task Scheduler rejects registration by
+    non-administrator accounts with "Access is denied". Scoping it to the
+    current user keeps installation per-user and elevation-free.
+    """
     watcher = root / "scripts" / "windows_autostart.py"
     arguments = subprocess.list2cmdline([str(watcher), "--watch", "--root", str(root)])
+    user_name = escape(user or getpass.getuser())
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><URI>{escape(TASK_URI)}</URI></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><Repetition>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user_name}</UserId><Repetition>
     <Interval>PT5M</Interval><Duration>P9999D</Duration><StopAtDurationEnd>false</StopAtDurationEnd>
   </Repetition></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>{escape(user or getpass.getuser())}</UserId>
+  <Principals><Principal id="Author"><UserId>{user_name}</UserId>
     <LogonType>InteractiveToken</LogonType>
     <RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -92,7 +99,8 @@ def service_answers(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         opener = opener or urllib.request.build_opener(
             urllib.request.ProxyHandler({}), _NoRedirect(),
             urllib.request.HTTPSHandler(context=context)).open
-        with opener(f"https://{host}:{port}/api/status", timeout=timeout) as response:
+        address = f"[{host}]" if ":" in host else host
+        with opener(f"https://{address}:{port}/api/status", timeout=timeout) as response:
             import json
             payload = json.loads(response.read(16_384).decode("utf-8"))
             return isinstance(payload, dict) and isinstance(payload.get("setup"), bool) and isinstance(payload.get("version"), str)
@@ -130,7 +138,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.remove:
         remove_task()
     else:
-        ensure_running(args.root)
+        sys.path.insert(0, str(args.root.resolve()))
+        from site_access import effective_site_access
+        data_dir = Path(os.environ.get("OPENCODE_STATS_DATA") or args.root / "data")
+        bind = effective_site_access(data_dir)
+        ensure_running(args.root, host=DEFAULT_HOST if bind["host"] == "0.0.0.0" else bind["host"],
+                       port=bind["port"])
     return 0
 
 
