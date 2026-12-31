@@ -53,7 +53,7 @@ class LlamaSupervisorTests(unittest.TestCase):
             server.server_close()
         self.temp.cleanup()
 
-    def test_dashboard_client_recreation_keeps_supervisor_pid_child_logs_and_metrics(self):
+    def test_dashboard_client_recreation_keeps_supervisor_pid_and_console_output(self):
         definition = validate_server({
             "id": "stable-llama", "name": "Stable llama", "executable": "llama-server",
             "model_path": "owner/model", "model_source": "huggingface",
@@ -63,10 +63,15 @@ class LlamaSupervisorTests(unittest.TestCase):
         runtime.update(
             process=FakeProcess(), status="running",
             metrics={"enabled": True, "available": True,
-                     "values": {"pp_tps": 52.5, "tg_tps": 18.25},
+                     "values": {"requests_processing": 1},
                      "sampled_at": 123456, "sleeping": False},
         )
         runtime["logs"].append("server is listening on 127.0.0.1:9911")
+        timing_line = (
+            "125.06.745.338 I slot print_timing: id 0 | task 95981 | "
+            "prompt processing, n_tokens = 12288, progress = 0.75, "
+            "t = 69.82 s / 175.98 tokens per second")
+        runtime["logs"].append(timing_line)
 
         first_pid = self.client._call("ping")["pid"]
         first = self.client.snapshot(definition)
@@ -79,7 +84,8 @@ class LlamaSupervisorTests(unittest.TestCase):
         self.assertEqual(second["pid"], 4242)
         self.assertEqual(second["status"], "running")
         self.assertEqual(second["logs"], first["logs"])
-        self.assertEqual(second["metrics"]["values"], {"pp_tps": 52.5, "tg_tps": 18.25})
+        self.assertIn(timing_line, second["logs"])
+        self.assertEqual(second["metrics"]["values"], {"requests_processing": 1})
 
         with patch.object(self.service.controller, "start") as start:
             after_restart.reconcile([definition], {"max_active": 1})
@@ -101,14 +107,18 @@ class LlamaSupervisorTests(unittest.TestCase):
             runtime.update(
                 process=FakeProcess(), status="running",
                 metrics={"enabled": False, "available": True,
-                         "values": {"pp_tps": 10.0 + index},
+                         "values": {"requests_processing": index},
                          "sampled_at": 123456, "sleeping": False},
             )
-        snapshots = self.client.snapshots(definitions, log_limit=0)
+            runtime["logs"].append(
+                f"125.06.745.338 I slot print_timing: model {index} timing output")
+        snapshots = self.client.snapshots(definitions, log_limit=20)
         self.assertEqual([item["id"] for item in snapshots],
                          ["batch-0", "batch-1"])
-        self.assertEqual([item["metrics"]["values"]["pp_tps"] for item in snapshots],
-                         [10.0, 11.0])
+        self.assertEqual([item["logs"] for item in snapshots], [
+            ["125.06.745.338 I slot print_timing: model 0 timing output"],
+            ["125.06.745.338 I slot print_timing: model 1 timing output"],
+        ])
 
     def test_snapshot_batch_falls_back_for_older_supervisor_owners(self):
         definitions = [{"id": "first"}, {"id": "second"}]

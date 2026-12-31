@@ -105,11 +105,16 @@ class CompressedLogBuffer:
         if limit == 0:
             return []
         with self._lock:
-            lines = []
-            for block in self._blocks:
-                lines.extend(self._decode(block))
-            lines.extend(self._tail)
-            return lines[-limit:]
+            lines = self._tail[-limit:]
+            remaining = limit - len(lines)
+            for block in reversed(self._blocks):
+                if remaining <= 0:
+                    break
+                decoded = self._decode(block)
+                selected = decoded[-remaining:]
+                lines = selected + lines
+                remaining -= len(selected)
+            return lines
 
     @property
     def compressed_bytes(self) -> int:
@@ -450,10 +455,8 @@ def effective_launch_args(server: dict, manager: dict | None = None) -> dict:
 
 
 def parse_metrics(text: str) -> dict:
-    """Read only llama.cpp's documented Prometheus throughput/request gauges."""
+    """Read only llama.cpp's documented request-activity gauges."""
     names = {
-        "llamacpp:prompt_tokens_seconds": "pp_tps",
-        "llamacpp:predicted_tokens_seconds": "tg_tps",
         "llamacpp:requests_processing": "requests_processing",
         "llamacpp:requests_deferred": "requests_deferred",
     }
@@ -475,23 +478,6 @@ def parse_metrics(text: str) -> dict:
             else:
                 result[key] = value
     return result
-
-
-def parse_llama_timing_logs(lines) -> dict:
-    """Extract the newest live prompt and generation rates from llama-server logs."""
-    prompt_speed = re.compile(r"\b(?:prompt processing|prompt eval time)\b.*?"
-                              r"([0-9]+(?:\.[0-9]+)?)\s+tokens per second\b", re.I)
-    generation_speed = re.compile(
-        r"\btg\s*=\s*([0-9]+(?:\.[0-9]+)?)\s*(?:t/s|tokens per second)\b", re.I)
-    values = {}
-    for line in lines:
-        prompt = prompt_speed.search(str(line))
-        generation = generation_speed.search(str(line))
-        if prompt:
-            values["pp_tps"] = float(prompt.group(1))
-        if generation:
-            values["tg_tps"] = float(generation.group(1))
-    return values
 
 
 def parse_llama_activity_log(line: str) -> tuple[str, int] | None:
@@ -566,7 +552,6 @@ class LlamaServerController:
                 "standby_restart_pending": False, "standby_restart_until": 0.0,
                 "standby_restart_failed": False, "standby_error": "",
                 "active_tasks": set(), "log_activity_seen": False,
-                "log_timing_values": {},
                 "metrics": {"enabled": False, "available": False,
                                                      "values": {}, "sampled_at": None,
                                                      "sleeping": None, "slots_available": False,
@@ -580,14 +565,6 @@ class LlamaServerController:
         if not line:
             return
         runtime["logs"].append(line[:2000])
-        timing = parse_llama_timing_logs((line,))
-        if timing:
-            runtime["log_timing_values"].update(timing)
-            metrics = runtime["metrics"]
-            values = dict(metrics.get("values") or {})
-            values.update(timing)
-            metrics.update(values=values, available=True,
-                           sampled_at=int(time.time() * 1000))
         activity = parse_llama_activity_log(line)
         if activity:
             event, task_id = activity
@@ -1076,20 +1053,11 @@ class LlamaServerController:
             try:
                 with opener.open(f"http://127.0.0.1:{port}/metrics", timeout=METRICS_TIMEOUT) as response:
                     values = parse_metrics(response.read(256_000).decode("utf-8", "replace"))
-                available = "pp_tps" in values or "tg_tps" in values
+                available = bool(values)
             except (OSError, URLError, HTTPError, ValueError, TypeError):
                 pass
         with self._lock:
             if runtime["process"] is process:
-                latest_timing = parse_llama_timing_logs(runtime["logs"].tail(MAX_LOG_LINES))
-                latest_timing.update(runtime.get("log_timing_values", {}))
-                for key in ("pp_tps", "tg_tps"):
-                    if key in latest_timing:
-                        values[key] = latest_timing[key]
-                    elif key not in values or values[key] <= 0:
-                        previous = runtime.get("metrics", {}).get("values", {}).get(key)
-                        if isinstance(previous, (int, float)) and not isinstance(previous, bool) and previous > 0:
-                            values[key] = previous
                 log_activity_seen = runtime.get("log_activity_seen", False)
                 log_active_requests = len(runtime.get("active_tasks", ()))
                 if slots_available:
@@ -1102,7 +1070,7 @@ class LlamaServerController:
                     activity_source = "metrics"
                 else:
                     activity_source = None
-                available = "pp_tps" in values or "tg_tps" in values
+                available = available or bool(values)
                 runtime["metrics"] = {"enabled": enabled, "available": available,
                                       "values": values, "sampled_at": int(time.time() * 1000),
                                       "sleeping": sleeping, "slots_available": slots_available,

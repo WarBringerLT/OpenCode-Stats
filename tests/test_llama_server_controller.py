@@ -8,12 +8,11 @@ import unittest
 from unittest.mock import patch
 
 from llama_server_controller import (CompressedLogBuffer, LlamaServerController, build_command,
-                                       effective_launch_args,
-                                       find_llama_server_executable, inspect_llama_executable,
+                                        effective_launch_args,
+                                        find_llama_server_executable, inspect_llama_executable,
                                         parse_active_slots, parse_llama_activity_log, parse_llama_help,
-                                        parse_llama_timing_logs,
                                         parse_metrics,
-                                       validate_server)
+                                        validate_server)
 from model_library import list_folders, list_models, model_directory
 from scripts.import_llama_ps1 import _convert
 
@@ -83,6 +82,14 @@ class LlamaServerControllerTests(unittest.TestCase):
         for line in ("a", "b", "c", "d", "e", "f", "g"):
             logs.append(line)
         self.assertEqual(logs.tail(5), ["c", "d", "e", "f", "g"])
+
+    def test_compressed_log_buffer_tail_decodes_only_recent_chunks(self):
+        logs = CompressedLogBuffer(max_lines=1000, chunk_lines=64)
+        for index in range(130):
+            logs.append(f"line {index}")
+        with patch.object(logs, "_decode", wraps=logs._decode) as decode:
+            self.assertEqual(logs.tail(10), [f"line {index}" for index in range(120, 130)])
+        self.assertEqual(decode.call_count, 1)
 
     def test_help_parser_reads_categories_aliases_values_and_risk(self):
         help_text = (
@@ -193,39 +200,10 @@ class LlamaServerControllerTests(unittest.TestCase):
             "llamacpp:prompt_tokens_seconds NaN\n"
         )
         self.assertEqual(metrics, {
-            "pp_tps": 42.25, "tg_tps": 18.5,
             "requests_processing": 1, "requests_deferred": 2,
         })
 
-    def test_llama_timing_log_parser_reads_latest_prompt_and_generation_rates(self):
-        lines = [
-            "I slot print_timing: prompt processing, n_tokens = 9707, progress = 0.99, "
-            "t = 21.96 s / 442.09 tokens per second",
-            "I slot print_timing: id 0 | n_gen = 1018, tg = 33.58 t/s, tg_3s = 30.51 t/s",
-            "I slot print_timing: prompt eval time = 22626.97 ms / 9769 tokens "
-            "(2.32 ms per token, 431.74 tokens per second)",
-            "I slot print_timing: id 0 | n_gen = 1122, tg = 33.57 t/s, tg_3s = 33.53 t/s",
-        ]
-        self.assertEqual(parse_llama_timing_logs(lines),
-                         {"pp_tps": 431.74, "tg_tps": 33.57})
-
-    def test_llama_timing_log_parser_reads_compact_live_generation_lines(self):
-        lines = [
-            "54.57.858.138 I slot print_timing: id 0 | task 42019 | "
-            "n_gen = 2181, tg = 24.59 t/s, tg_3s = 24.83 t/s",
-            "54.54.837.173 I slot print_timing: id 0 | task 42019 | "
-            "n_gen = 2106, tg = 24.58 t/s, tg_3s = 25.11 t/s",
-            "43.37.918.599 I slot print_timing: id 0 | task 39472 | "
-            "prompt eval time = 1438.35 ms / 53 tokens "
-            "(27.14 ms per token, 36.85 tokens per second)",
-            "43.37.918.603 I slot print_timing: id 0 | task 39472 | "
-            "eval time = 54221.44 ms / 1317 tokens "
-            "(41.20 ms per token, 24.27 tokens per second)",
-        ]
-        self.assertEqual(parse_llama_timing_logs(lines),
-                         {"pp_tps": 36.85, "tg_tps": 24.58})
-
-    def test_output_events_update_speed_and_processing_state_without_endpoint_metrics(self):
+    def test_output_events_update_processing_state_without_server_side_speed_parsing(self):
         class Process:
             pid = 456
             def poll(self): return None
@@ -255,8 +233,8 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertTrue(metrics["sleeping"])
         self.assertTrue(metrics["activity_confirmed"])
         self.assertEqual(metrics["active_requests"], 1)
-        self.assertEqual(metrics["values"]["pp_tps"], 36.85)
-        self.assertEqual(metrics["values"]["tg_tps"], 24.59)
+        self.assertNotIn("pp_tps", metrics["values"])
+        self.assertNotIn("tg_tps", metrics["values"])
         opener = type("Opener", (), {
             "open": lambda self, url, timeout: Response()})()
         with patch("llama_server_controller.build_opener", return_value=opener):
@@ -265,8 +243,8 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(metrics["activity_source"], "logs")
         self.assertFalse(metrics["sleeping"])
         self.assertEqual(metrics["active_requests"], 1)
-        self.assertEqual(metrics["values"]["pp_tps"], 36.85)
-        self.assertEqual(metrics["values"]["tg_tps"], 24.59)
+        self.assertNotIn("pp_tps", metrics["values"])
+        self.assertNotIn("tg_tps", metrics["values"])
 
         controller._log(
             runtime,
@@ -500,8 +478,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         opener = type("Opener", (), {"open": lambda self, url, timeout:
             Response(b'{"is_sleeping":true}') if url.endswith("/props") else
             Response(b'[{"is_processing":false}]') if url.endswith("/slots") else
-            Response(b"llamacpp:prompt_tokens_seconds 32.5\n"
-                     b"llamacpp:predicted_tokens_seconds 8.25\n")})()
+            Response(b"llamacpp:requests_processing 0\n")})()
         with patch("llama_server_controller.build_opener", return_value=opener) as build:
             controller.poll_metrics(entry)
         self.assertEqual(build.call_args.args[0].__class__.__name__, "ProxyHandler")
@@ -513,7 +490,7 @@ class LlamaServerControllerTests(unittest.TestCase):
         self.assertEqual(snapshot["metrics"]["active_requests"], 0)
         self.assertFalse(snapshot["standby_pending"])
         self.assertEqual(snapshot["standby_error"], "")
-        self.assertEqual(snapshot["metrics"]["values"]["pp_tps"], 32.5)
+        self.assertEqual(snapshot["metrics"]["values"]["requests_processing"], 0)
         runtime["process"] = None
         controller.poll_metrics(entry)
         self.assertFalse(controller.snapshot(entry)["metrics"]["available"])
@@ -636,8 +613,8 @@ class LlamaServerControllerTests(unittest.TestCase):
         metrics = controller.snapshot(entry)["metrics"]
         self.assertFalse(metrics["slots_available"])
         self.assertEqual(metrics["active_requests"], 2)
-        self.assertEqual(metrics["values"]["pp_tps"], 442.09)
-        self.assertEqual(metrics["values"]["tg_tps"], 33.58)
+        self.assertNotIn("pp_tps", metrics["values"])
+        self.assertNotIn("tg_tps", metrics["values"])
 
     def test_local_model_uses_model_option(self):
         with tempfile.TemporaryDirectory() as folder:

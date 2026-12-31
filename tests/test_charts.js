@@ -40,6 +40,26 @@ assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",170.3)'),170.3)
 assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",0)'),170.3);
 assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",undefined)'),170.3);
 assert.equal(run('latestLlmSpeed("managed-b","Prompt processing",undefined)'),null);
+const parsedLiveTiming=run(`parseManagedTiming([
+  "125.06.745.338 I slot print_timing: id 0 | task 95981 | prompt processing, n_tokens = 12288, progress = 0.75, t = 69.82 s / 175.98 tokens per second",
+  "125.06.746.100 I slot print_timing: id 0 | task 95981 | n_gen = 25, tg = 22.41 t/s, tg_3s = 22.41 t/s"
+])`);
+assert.equal(parsedLiveTiming.pp_tps,175.98);
+assert.equal(parsedLiveTiming.tg_tps,22.41);
+assert.equal(run('managedHasTiming({values:{pp_tps:175.98}})'),true);
+run(`managedServers=[];
+var liveTimingServer={id:"live-test",metrics:{values:{requests_processing:1}}};
+updateManagedTiming(liveTimingServer,[
+  "125.06.745.338 I slot print_timing: id 0 | task 95981 | prompt processing, n_tokens = 12288, progress = 0.75, t = 69.82 s / 175.98 tokens per second"
+]);`);
+assert.equal(run('liveTimingServer.metrics.values.pp_tps'),175.98);
+run('updateManagedTiming(liveTimingServer,[])');
+assert.equal(run('liveTimingServer.metrics.values.pp_tps'),175.98);
+assert.equal(run('hasManagedOutputTargets()'),false);
+run('managedServers=[{enabled:true,desired_running:true,status:"stopped"}]');
+assert.equal(run('hasManagedOutputTargets()'),false);
+run('managedServers=[{enabled:true,desired_running:true,status:"running"}]');
+assert.equal(run('hasManagedOutputTargets()'),true);
 
 // Unstacked log10 trend scale: ceiling is the next power of ten above the
 // largest individual visible value; floor is the decade of the smallest
