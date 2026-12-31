@@ -2,34 +2,36 @@
 <!-- Active-task checkpoint, not a diary. Keep under 600 words. Update in place; do not append logs. One active effort per file: preserve a different still-open task. Link to files/sources; never paste code, secrets, or full logs. -->
 
 ## Status
-active — Configuration tab restructure (Endpoint Monitoring rename, Device Trust moved to Site access) plus a pass-through service worker for Android "Install app" implemented on `fix/config-tab-endpoint-monitoring`; verification pending, then PR/auto-merge/release.
+active — Tab restructure shipped (PR #47 `badf91d`, v1.6.7). Android "Install app" still refused after the update; server side fully verified installable; service-worker hypothesis disproven. Blocked on owner device-side checks or the exact `chrome://inspect` reason.
 
 ## Goal
-- **Objective:** Rename the "Connectivity & trust" Configuration tab to "Endpoint Monitoring", move the Device Trust (CA download) card into the Site access tab, and make the PWA installable as an app on Android Chrome (owner has the CA installed and the site trusted, but Chrome offers no "Install app").
-- **Verify:** Full Python suite, compileall, `node --check`, chart tests, `git diff --check`; live check that `/static/service-worker.js` is served and the manifest/icons still pass.
-- **Scope:** `templates/index.html`, `static/css/configuration.css`, `static/service-worker.js` (new), `static/js/site.js`, tests, docs, PROGRESS.md. The service worker must never cache — private stats stay `no-store`. Keep internal tab keys unchanged (saved sessionStorage state must not break).
+- **Objective:** Make the dashboard installable as an app on Android Chrome (owner has the CA installed, the site trusted, HTTPS working; Chrome shows "This app cannot be installed" and only offers a plain shortcut). The tab rename / Device Trust move is done and shipped.
+- **Verify:** Server-side installability re-verified live (see Done); final evidence is Chrome installing the app, or the exact Installability failure string from `chrome://inspect`.
+- **Scope:** No further code changes until the device-side exact reason is known. Any worker must never cache — private stats stay `no-store`.
 
 ## Decisions
-- Rename is label-only: the tab key stays `connectivity` (site.js valid list, `data-config-tab`, test fixtures) so remembered tab state and tests survive; panel heading/eyebrow follow the new label and the card eyebrow becomes "MODEL ENDPOINTS" to avoid duplication.
-- Device Trust card moves into `.site-access-layout` as a full-width (`grid-column:1/-1`) third row; IDs `config-ca-open`/`config-ca-unavailable` move with it, so no JS rewiring is needed.
-- Android install fix: Chrome's install-prompt algorithm still expects a real fetch handler (empty no-op handlers are ignored; Chrome 108+ removed the SW requirement only for menu installs, but a June 2026 real-device report shows Android still falls back to a plain shortcut without one). Mitigation: `static/service-worker.js` forwards every request untouched (`respondWith(fetch(request))`), installs no cache, registered only in a secure context with a silent catch. CSP needs no change (`script-src 'self'` covers worker-src fallback); `/static/` is already public so registration works pre-sign-in.
+- Rename is label-only (tab key stays `connectivity`); the Device Trust card is now a full-width row in Site access — shipped in v1.6.7.
+- The service worker is not the fix: Chrome dropped the SW requirement for menu installs (Chrome 108 Android / 112 desktop; current Chromium source has no SW check), and the owner's own test — v1.6.7 deployed with the worker, still refused — disproved the June 2026 claim that Android still requires one. The pass-through worker stays (harmless, caches nothing) but is not the lever.
+- "This app cannot be installed" (Install disabled, only "Create shortcut") is a WebAPK evaluation/mint refusal, not a manifest failure. Remaining documented causes are device-side: missing Google Play services or no signed-in account (Finsky `unknown_account` → shortcut fallback), unreachable minting server, "Desktop site" mode on (Chrome 158 tablet issue), or an outdated Chrome.
+- Server side is proven correct, so no more speculative changes; the next change must be driven by the exact `chrome://inspect` failure string.
 
 ## Key files / sources
-- `templates/index.html` — tab label, panel intro, card relocation.
-- `static/service-worker.js`, `static/js/site.js` — pass-through worker + guarded registration.
-- `tests/test_app.py` — panel control expectations moved; PWA test now asserts the worker is served, has a fetch handler, no `caches.`, and is registered by site.js.
-- `docs/architecture.md` — tab list, Device Trust placement, service-worker paragraph.
+- `static/service-worker.js`, `static/js/site.js` — pass-through worker + guarded registration (shipped; not the fix).
+- `.tls/` cert covers all 8 interface IPs + localhost, valid to 2029 (verified).
+- Research: 2026 installability criteria (no SW check); WebAPK minting needs Play services + an account; `chrome://inspect` → Application → Manifest → Installability reports the exact reason.
 
 ## Done (verified)
-- [x] Prior effort closed: cert-coverage hardening shipped as PR #46 (`aa03647`), released v1.6.6; owner confirmed the phone trusts the site over the LAN — Verified by: tag containing the merge commit; owner report.
-- [x] Tab rename + card move implemented — Verified by: grep shows no stale "Connectivity" labels; pending full test run.
-- [x] Pass-through service worker + registration + tests + docs implemented — Verified by: pending full test run.
+- [x] PR #47 merged (`badf91d`), v1.6.7 published, tag contains the merge commit — Verified by: `git tag --contains`; live `/api/status` reports 1.6.7.
+- [x] Live server verified fully installable — Verified by: live HTTPS checks: `/` 200 `text/html`; manifest 200 `application/manifest+json` with every required member; icons 200 `image/png`; worker 200 `text/javascript`; cert SANs cover every interface IP.
+- [x] Owner removed old shortcuts, opened a fresh tab, retried on v1.6.7 — still "This app cannot be installed" (owner report).
 
 ## Failed / blocked (do not repeat)
-- An earlier CA install never reached this machine's stores -> treat CA installs as per-device owner actions, verified out of band.
+- The service worker was not the Android blocker — do not re-add or alter SW criteria as a fix.
 - Do not add a caching service worker: it would violate the no-store privacy contract for private stats.
+- CA installs are per-device owner actions, verified out of band.
 
 ## Next
-1. Run the verification suite; fix anything red; commit, push, open the PR, confirm auto-merge + release.
-2. Owner follow-up after release: update the live install, reopen the site on the phone and retry Chrome ⋮ menu → "Install app" (a previously installed home-screen shortcut may need removing first); if Chrome still offers only a shortcut, the blocker is device-side (check `chrome://inspect` installability via remote debugging or try a hostname origin).
+1. Owner runs the phone checklist: "Desktop site" off; Google Play services present and a Google account signed in; Chrome updated; normal internet at install time.
+2. If it still refuses: USB debugging + `chrome://inspect` → Application → Manifest → Installability section; bring back the exact reason string and fix precisely that.
+3. Close the effort once the app installs, or record the device limitation and stop.
 <!-- When complete, set Status to complete and replace these steps with "None — complete." -->
