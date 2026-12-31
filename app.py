@@ -363,6 +363,35 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def config_key(verifier: bytes) -> bytes:
         return hmac.digest(secret, b"config:" + verifier, "sha256")
 
+    def sync_managed_endpoints(value: dict) -> bool:
+        """Track every managed definition at the same loopback address used for local probes."""
+        entries = value.setdefault("servers", [])
+        before = [dict(item) for item in entries]
+        managed = {server["id"]: server for server in value.get("llama_servers", [])}
+        entries[:] = [item for item in entries if not item.get("managed_id")
+                      or item["managed_id"] in managed]
+        for server in managed.values():
+            url = f"http://127.0.0.1:{server['args']['port']}"
+            name = str(server["model_path"]).replace("\\", "/").rstrip("/").split("/")[-1][:64] or server["name"][:64]
+            entry = next((item for item in entries if item.get("managed_id") == server["id"]), None)
+            if entry is not None:
+                entry.update(name=name, url=url)
+            else:
+                existing = next((item for item in entries if item["url"] == url), None)
+                if existing is not None:
+                    existing["managed_id"] = server["id"]
+                    existing["name"] = name
+                else:
+                    entries.append({"name": name, "url": url, "managed_id": server["id"]})
+        # A changed port must not create a duplicate monitor for the same address.
+        seen = {}
+        for item in entries:
+            old = seen.get(item["url"])
+            if old is None or (item.get("managed_id") and not old.get("managed_id")):
+                seen[item["url"]] = item
+        entries[:] = list(seen.values())
+        return entries != before
+
     def get_config(verifier: bytes) -> dict:
         with lock:
             with connect() as conn:
@@ -370,6 +399,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if row is None:
                 value = {"database": default_database(), "servers": [],
                          "refresh_interval": REFRESH_INTERVAL, "update_check": "12h",
+                         "update_aggressive": False,
                          "site_access": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
                          "autostart": os.name == "nt",
                          "llm_manager": {"max_active": 1, "mode": "native", "idle_seconds": 60}}
@@ -383,6 +413,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}:
                 update_check = "12h"
             value["update_check"] = update_check
+            value["update_aggressive"] = value.get("update_aggressive") is True
             if not isinstance(value.get("site_access"), dict):
                 value["site_access"] = {"host": DEFAULT_HOST, "port": DEFAULT_PORT}
             value["site_access"].setdefault("host", DEFAULT_HOST)
@@ -411,7 +442,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 new_servers = list(value["servers"])
                 for provider_id, item in providers.items():
                     url = item["endpoint"]
-                    if url and url not in urls and len(new_servers) < 20:
+                    if url and url not in urls and len(new_servers) < 64:
                         new_servers.append({"name": item["name"][:64], "url": url})
                         urls.add(url)
                 if (merged_providers != value.get("providers", {})
@@ -420,6 +451,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     value.update(providers=merged_providers, models=merged_models, servers=new_servers)
                     if row is not None:
                         save_config(verifier, value)
+            if sync_managed_endpoints(value) and row is not None:
+                save_config(verifier, value)
             return value
 
     def save_config(verifier: bytes, value: dict) -> None:
@@ -447,6 +480,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             labels = [config["providers"][key]["name"] for key in provider_ids]
             model_names = [model["name"] for model in config.get("models", {}).values()
                            if model["provider"] in provider_ids]
+            if item.get("managed_id"):
+                labels.append("This machine")
+                model_names.append(item["name"])
             results.append({**item, "history": samples, "latest": latest,
                             "providers": labels, "models": model_names})
         return results
@@ -481,7 +517,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return server_snapshot(config)
 
     def llama_server_snapshot(config: dict) -> list[dict]:
-        return [llama_controller.snapshot(server) for server in config.get("llama_servers", [])]
+        return [llama_controller.snapshot(server, log_limit=0)
+                for server in config.get("llama_servers", [])]
 
     def llama_server_metrics_snapshot(config: dict) -> list[dict]:
         servers = [{
@@ -1014,54 +1051,71 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     @app.get("/api/updates")
     def updates():
         """Return public GitHub release notes, including commits since the previous release."""
-        try:
-            releases = github_json(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20")
-            releases = [r for r in releases if not r.get("draft") and not r.get("prerelease")]
-            if not releases:
-                return jsonify({"current": app_version, "latest": app_version, "available": False,
-                                "commits": [], "release_url": ""})
-            latest = releases[0]
-            previous = releases[1]["tag_name"] if len(releases) > 1 else None
-            commits = []
-            if previous:
-                page = 1
-                while True:
-                    comparison = github_json(
-                        f"https://api.github.com/repos/{GITHUB_REPO}/compare/"
-                        f"{previous}...{latest['tag_name']}?per_page=100&page={page}"
-                    )
-                    batch = comparison.get("commits", [])
-                    commits.extend(
-                        {"sha": item["sha"],
-                         "url": f"https://github.com/{GITHUB_REPO}/commit/{item['sha']}",
-                         "message": item["commit"]["message"][:1200]}
-                        for item in batch
-                    )
-                    if len(batch) < 100:
-                        break
-                    page += 1
-            asset = next((a for a in latest.get("assets", [])
-                          if a.get("name") == f"OpenCode-Stats_{latest['tag_name'].removeprefix('v')}.zip"), None)
-            update_notice = root / "update-notice.txt"
-            legacy_notice = Path(__file__).resolve().parent / "update-notice.txt"
-            notice_path = update_notice if update_notice.is_file() else legacy_notice
-            return jsonify({
-                "current": app_version,
-                "latest": latest["tag_name"].removeprefix("v"),
-                "available": latest["tag_name"].removeprefix("v") != app_version,
-                "updated_to": (
-                    notice_path.read_text(encoding="utf-8").strip()
-                    if notice_path.is_file()
-                    else None
-                ),
-                "release_url": latest.get("html_url", ""),
-                "body": latest.get("body", "")[:12000],
-                "commits": commits,
-                "asset_url": asset.get("browser_download_url") if asset else None,
-            })
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            app.logger.info("GitHub release check unavailable: %s", exc)
+        cache_path = root / "release-check.json"
+        with lock:
+            try:
+                cached = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.is_file() else None
+            except (OSError, ValueError):
+                cached = None
+            now = time.time()
+            if not (isinstance(cached, dict) and
+                    isinstance(cached.get("checked_at"), (int, float)) and
+                    0 <= now - cached["checked_at"] < 180 and
+                    (cached.get("release") is None or
+                     (isinstance(cached["release"], dict) and
+                      isinstance(cached["release"].get("latest"), str)))):
+                try:
+                    releases = github_json(f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20")
+                    releases = [r for r in releases if not r.get("draft") and not r.get("prerelease")]
+                    release = {"latest": "", "commits": [], "release_url": "", "body": "", "asset_url": None}
+                    if releases:
+                        latest = releases[0]
+                        previous = releases[1]["tag_name"] if len(releases) > 1 else None
+                        commits = []
+                        if previous:
+                            page = 1
+                            while True:
+                                comparison = github_json(
+                                    f"https://api.github.com/repos/{GITHUB_REPO}/compare/"
+                                    f"{previous}...{latest['tag_name']}?per_page=100&page={page}"
+                                )
+                                batch = comparison.get("commits", [])
+                                commits.extend(
+                                    {"sha": item["sha"],
+                                     "url": f"https://github.com/{GITHUB_REPO}/commit/{item['sha']}",
+                                     "message": item["commit"]["message"][:1200]}
+                                    for item in batch
+                                )
+                                if len(batch) < 100:
+                                    break
+                                page += 1
+                        asset = next((a for a in latest.get("assets", [])
+                                      if a.get("name") == f"OpenCode-Stats_{latest['tag_name'].removeprefix('v')}.zip"), None)
+                        release = {"latest": latest["tag_name"].removeprefix("v"),
+                                   "release_url": latest.get("html_url", ""),
+                                   "body": latest.get("body", "")[:12000], "commits": commits,
+                                   "asset_url": asset.get("browser_download_url") if asset else None}
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    app.logger.info("GitHub release check unavailable: %s", exc)
+                    release = None
+                cached = {"checked_at": now, "release": release}
+                temporary = root / f".release-check-{secrets.token_hex(8)}.tmp"
+                try:
+                    temporary.write_text(json.dumps(cached), encoding="utf-8")
+                    temporary.replace(cache_path)
+                except OSError as exc:
+                    app.logger.info("Could not persist release check: %s", exc)
+                    temporary.unlink(missing_ok=True)
+            release = cached["release"]
+        if release is None:
             return jsonify({"current": app_version, "available": False, "error": "Release check unavailable."}), 503
+        update_notice = root / "update-notice.txt"
+        legacy_notice = Path(__file__).resolve().parent / "update-notice.txt"
+        notice_path = update_notice if update_notice.is_file() else legacy_notice
+        return jsonify({**release, "current": app_version, "latest": release["latest"] or app_version,
+                        "available": bool(release["latest"] and release["latest"] != app_version),
+                        "updated_to": notice_path.read_text(encoding="utf-8").strip()
+                        if notice_path.is_file() else None})
 
     @app.get("/api/changelog")
     def changelog_feed():
@@ -1241,6 +1295,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         return jsonify({"database": current["database"], "servers": current["servers"],
                         "refresh_interval": current["refresh_interval"],
                         "update_check": current["update_check"],
+                        "update_aggressive": current["update_aggressive"],
                         "autostart": current["autostart"], "autostart_supported": os.name == "nt",
                         "llm_manager": current["llm_manager"]})
 
@@ -1251,8 +1306,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         servers = body.get("servers")
         if not isinstance(path, str) or not 1 <= len(path) <= 1024:
             return fail("Invalid database path.", 400)
-        if not isinstance(servers, list) or len(servers) > 20:
-            return fail("Use at most 20 servers.", 400)
+        if not isinstance(servers, list) or len(servers) > 64:
+            return fail("Use at most 64 servers.", 400)
         provided = body.get("refresh_interval")
         if provided is not None and (
             isinstance(provided, bool) or not isinstance(provided, int)
@@ -1264,6 +1319,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             not isinstance(update_check, str) or update_check not in {"never", "12h", "24h"}
         ):
             return fail("Automatic update check must be never, 12h or 24h.", 400)
+        update_aggressive = body.get("update_aggressive")
+        if update_aggressive is not None and not isinstance(update_aggressive, bool):
+            return fail("Aggressive release checking must be a checkbox value.", 400)
         autostart = body.get("autostart")
         if autostart is not None and not isinstance(autostart, bool):
             return fail("Auto-start must be a checkbox value.", 400)
@@ -1282,6 +1340,12 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             auto_start_value = current["autostart"] if autostart is None else autostart
             if auto_start_value and os.name != "nt":
                 return fail("Windows auto-start is only available on Windows.", 400)
+            # A saved manual list may omit managed entries; restore them and their history.
+            combined = {**current, "servers": clean}
+            sync_managed_endpoints(combined)
+            clean = combined["servers"]
+            if len(clean) > 64:
+                return fail("Use at most 64 endpoints including managed servers.", 400)
             if os.name == "nt":
                 try:
                     if auto_start_value:
@@ -1296,6 +1360,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             save_config(acc[3], {**current, "database": path, "servers": clean, "history": history,
                                   "refresh_interval": interval,
                                   "update_check": update_check or current["update_check"],
+                                  "update_aggressive": current["update_aggressive"] if update_aggressive is None else update_aggressive,
                                   "autostart": auto_start_value})
         return jsonify({"ok": True})
 
@@ -1500,7 +1565,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             servers.append(clean)
             if body.get("model_directory"):
                 config["model_directory"] = clean["model_directory"]
-            save_config(acc[3], {**config, "llama_servers": servers})
+            config["llama_servers"] = servers
+            sync_managed_endpoints(config)
+            if len(config["servers"]) > 64:
+                return fail("Use at most 64 endpoints including managed servers.", 400)
+            save_config(acc[3], config)
         if clean["enabled"] and clean["desired_running"]:
             llama_controller.request_start(clean["id"], servers, config["llm_manager"])
         result = llama_controller.snapshot(clean)
@@ -1527,7 +1596,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             servers[index] = clean
             if body.get("model_directory"):
                 config["model_directory"] = clean["model_directory"]
-            save_config(acc[3], {**config, "llama_servers": servers})
+            config["llama_servers"] = servers
+            sync_managed_endpoints(config)
+            if len(config["servers"]) > 64:
+                return fail("Use at most 64 endpoints including managed servers.", 400)
+            save_config(acc[3], config)
         if clean["enabled"] and clean["desired_running"]:
             if previous != clean:
                 llama_controller.stop(previous)
@@ -1592,7 +1665,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if server is None:
                 return fail("LLM server not found.", 404)
             remaining = [item for item in servers if item["id"] != server_id]
-            save_config(acc[3], {**config, "llama_servers": remaining})
+            config["llama_servers"] = remaining
+            sync_managed_endpoints(config)
+            save_config(acc[3], config)
         llama_controller.stop(server)
         llama_controller.forget(server_id)
         return jsonify({"ok": True})

@@ -52,7 +52,7 @@ At setup the client receives server-generated username/password salts and a one-
 
 The app's configuration object is encrypted using AES-256-GCM with a new random nonce each save. The encryption key is HMAC-SHA256 of `data/secret.key` and the stored verifier (domain separated). This encrypts **app configuration in `data/stats.sqlite3`**, not source `opencode.db`, app code, or the salts/verifier. The encrypted configuration includes endpoint history, managed llama-server definitions, the Windows auto-start preference, and global model-manager settings. Owner password changes verify the current password with a one-use challenge, then atomically re-encrypt the configuration and active session keys under the new verifier; raw passwords never reach the server. The separate key file must be backed up securely, with OS permissions restricted. File-level disk encryption is recommended for the original OpenCode database and backups. In memory the service can read the key/config; host compromise is out of scope. Encrypting settings is not equivalent to encrypted SQLite pages, WAL or backups—ciphertext only is stored in the app's SQLite payload.
 
-The app reads `~/.config/opencode/opencode.json` on authenticated settings/stats/server reads. It accepts `providers`/`settings.baseURL` and `provider`/`options.baseURL`, saving only provider IDs/names, model IDs/names and validated private/local server roots in its encrypted settings. API keys, arbitrary provider settings and external endpoints are never saved; malformed or missing config leaves the last saved catalog intact. New model names are merged, not pruned, so removed model definitions remain identifiable while the source message database still holds usage. Eligible roots or `/v1` URLs become monitored endpoints (up to 20 configured servers); `/health` is the only monitored path. Removing an imported endpoint manually while it remains in the config causes it to reappear on the next read.
+The app reads `~/.config/opencode/opencode.json` on authenticated settings/stats/server reads. It accepts `providers`/`settings.baseURL` and `provider`/`options.baseURL`, saving only provider IDs/names, model IDs/names and validated private/local server roots in its encrypted settings. API keys, arbitrary provider settings and external endpoints are never saved; malformed or missing config leaves the last saved catalog intact. New model names are merged, not pruned, so removed model definitions remain identifiable while the source message database still holds usage. Eligible roots or `/v1` URLs become monitored endpoints (up to 64 configured servers, including managed definitions); `/health` is the only monitored path. Removing an imported endpoint manually while it remains in the config causes it to reappear on the next read.
 
 ### Local owner recovery
 
@@ -68,6 +68,11 @@ Health probes ignore ambient `HTTP_PROXY`/`HTTPS_PROXY` settings so private URLs
 ### Managed llama-server processes
 
 The LLM Servers page also manages llama.cpp `llama-server` child processes.
+Every managed definition also adds a monitored `127.0.0.1:<port>` endpoint,
+labelled with its model filename/ID and provider **This machine**. Editing its
+port updates the tracked endpoint; deleting it removes that entry. Monitoring
+history for other endpoints is unaffected. The card's **View Uptime & Response
+(ms)** action selects the corresponding endpoint in the monitoring tab.
 Definitions (display name, executable, model source, host, argument map,
 environment variables, enabled state and desired-running state) are stored in the same encrypted application
 configuration as the rest of the settings; process handles and the newest 1,000
@@ -99,6 +104,9 @@ shutdown/update. If the supervisor or host is independently terminated, this
 implementation does not adopt arbitrary orphaned child PIDs; do not treat that
 separate failure as covered by dashboard-restart continuity. Throughput values
 remain live in-memory gauges, not durable historical measurements. The
+web client reads a structured error from supervisor HTTP 400 replies, so an
+older detached supervisor without batch snapshots falls back to individual
+snapshot RPCs instead of repeatedly failing on the live-output route. The
 managed-server card's **Open Console** action opens a read-only, responsive
 same-origin window. It polls the authenticated, encrypted logs endpoint every
 two seconds, displays up to the newest 1,000 lines, and offers font-size and
@@ -228,8 +236,16 @@ raw batch size. The browser never calls GitHub itself — the site CSP keeps
 release-notes parser the update dialog uses, loading further pages lazily as
 the scroll sentinel enters the viewport.
 
-Settings persist the automatic update frequency (`never`, `12h`, or `24h`) in
-the encrypted config. `Check Now` bypasses the schedule. On Windows, the
+Settings persist the automatic update frequency (`never`, `12h`, or `24h`) and
+optional aggressive three-minute browser schedule in the encrypted config.
+`Never` disables automatic checks even when aggressive is selected. `Check Now`
+bypasses the browser schedule, but **all** update lookups (including manual
+ones) share a server-side 180-second minimum. The public release metadata and
+last-check time live in an atomically replaced `data/release-check.json` file;
+cached availability is recalculated against the currently installed version
+after a restart/update. Failed lookups are also throttled, and the update
+notice is read afresh on each response. The changelog feed remains a separate
+user-triggered request. On Windows, the
 checked-by-default auto-start preference installs a per-user Task Scheduler
 logon trigger repeated every five minutes. Its helper probes the app's local
 `/api/status` endpoint and starts `run.py` if this installation is absent.

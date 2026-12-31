@@ -134,6 +134,23 @@ class LlamaSupervisorTests(unittest.TestCase):
         self.assertEqual(snapshot.call_count, 2)
         self.assertFalse(self.client._snapshots_batch_supported)
 
+    def test_http_400_from_older_owner_falls_back_without_restarting(self):
+        original = self.service.dispatch
+        calls = []
+
+        def old_dispatch(message):
+            calls.append(message["op"])
+            if message["op"] == "snapshots":
+                raise ValueError("Unsupported supervisor operation.")
+            return original(message)
+
+        with patch.object(self.service, "dispatch", side_effect=old_dispatch):
+            result = self.client.snapshots([{"id": "first"}, {"id": "second"}], log_limit=0)
+            again = self.client.snapshots([{"id": "first"}], log_limit=0)
+        self.assertEqual([item["id"] for item in result], ["first", "second"])
+        self.assertEqual(again[0]["id"], "first")
+        self.assertEqual(calls, ["snapshots", "snapshot", "snapshot", "snapshot"])
+
     def test_supervisor_rpc_rejects_missing_authentication(self):
         context = ssl.create_default_context(
             cafile=str(self.data_dir / "llama-supervisor.crt"))

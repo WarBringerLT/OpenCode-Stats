@@ -107,6 +107,10 @@ assert.equal(trendDatesOf([{day:"2026-01-05",input:1}]).length, 90);
 // A single day is valid; invalid day strings are ignored.
 assert.equal(trendDatesOf([{day:"2026-12-29",input:1}]).length, 1);
 assert.equal(trendDatesOf([{day:"not-a-date"}])[0], "2026-10-01");
+assert.equal(JSON.stringify(run("trendMarkers(90)")),"[18,36,53,71]");
+assert.equal(JSON.stringify(run("trendMarkers(18)")),"[3,7,10,14]");
+assert.equal(JSON.stringify(run("trendMarkers(1)")),"[]");
+assert.equal(JSON.stringify(run("trendMarkers(5)")),"[1,2,3]");
 
 assert.equal(run("latencyX(10,10,20,48,782)"),48);
 assert.equal(run("latencyX(20,10,20,48,782)"),782);

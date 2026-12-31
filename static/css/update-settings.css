@@ -51,6 +51,9 @@
   font-size: 10px;
   line-height: 1.6;
 }
+.update-aggressive{display:flex;align-items:flex-start;gap:8px;margin:20px 0 16px;line-height:1.5}
+.update-aggressive input{flex:none;margin-top:2px}
+.update-aggressive small{display:block;color:var(--muted);font-size:10px;line-height:1.5}
 
 /* Service power controls (Settings > 06 / Service) */
 

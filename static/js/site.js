@@ -506,6 +506,11 @@ function trendDates(daily, today) {
   for (let ms = start; ms <= end.getTime(); ms += 86_400_000) dates.push(new Date(ms).toISOString().slice(0,10));
   return dates;
 }
+function trendMarkers(days) {
+  if (days < 5) return [];
+  return [1,2,3,4].map(section => Math.round((days-1)*section/5))
+    .filter((index, position, markers) => index > 0 && index < days-1 && markers.indexOf(index)===position);
+}
 function chart(daily) {
   const mount = $("#trend-chart");
   trendPinned=false;
@@ -524,6 +529,8 @@ function chart(daily) {
     : `Daily token activity over the last ${dates.length} ${dates.length===1?"day":"days"}`);
   const {floor,decades}=trendScale(source,trendVisible);
   const left=0, right=710, top=15, bottom=173;
+  const axisLabels=$("#trend-axis");
+  axisLabels.querySelectorAll(".trend-tick").forEach(item=>item.remove());
   const axis=make("div","trend-y-axis");
   axis.setAttribute("aria-hidden","true");
   for (let i=0;i<=decades;i++) {
@@ -537,6 +544,14 @@ function chart(daily) {
   }
   // A single-day window centers its one point instead of dividing by zero.
   const xAt = i => source.length > 1 ? left + i*(right-left)/(source.length-1) : (left+right)/2;
+  trendMarkers(dates.length).forEach(index=>{
+    const xx=xAt(index);
+    svg.append(svgElement("line",{x1:xx,x2:xx,y1:top,y2:bottom,
+      stroke:"var(--line)","stroke-width":1,"stroke-dasharray":"3 5","vector-effect":"non-scaling-stroke"}));
+    const tick=make("span","trend-tick",`${daysAgo-index}d ago`);
+    tick.style.left=`calc(44px + (100% - 44px) * ${xx/720})`;
+    axisLabels.append(tick);
+  });
   // Log10 mapping; values below the floor clamp to the baseline.
   const logFloor = Math.log10(floor);
   const yAt = v => bottom - (bottom-top)*(Math.log10(Math.max(v||0,floor))-logFloor)/decades;
@@ -780,19 +795,19 @@ function renderCalendarFacts(data) {
     return;
   }
   const span = facts.days < 31 ? `last ${facts.days} days` : "last 31 days";
-  const books = facts.output / 200000; // a 300-page book ≈ 200k tokens
+  const books = (facts.input + facts.output) / 200000; // a 300-page book ≈ 200k tokens
   const lead = make("p", "calendar-facts-lead");
-  lead.append(document.createTextNode(`In the ${span} you told it around `));
+  lead.append(document.createTextNode(`In the ${span} you instructed it `));
   lead.append(make("b", "", fmt(facts.input)), document.createTextNode(" words!"));
   if (facts.output > 0) {
     lead.append(document.createTextNode(" It generated "));
-    lead.append(make("b", "", fmt(facts.output)), document.createTextNode(" tokens — "));
+    lead.append(make("b", "", fmt(facts.output)), document.createTextNode(" tokens responding back to you – Together, that's a total of "));
     if (books >= 0.05) {
       lead.append(document.createTextNode("about "));
       lead.append(make("b", "", (Math.round(books * 10) / 10).toFixed(1)));
       lead.append(document.createTextNode(" 300-page books worth of writing."));
     } else {
-      lead.append(document.createTextNode("not quite one 300-page book yet — keep going."));
+      lead.append(document.createTextNode("not quite one 300-page book worth of writing yet — keep going."));
     }
   } else {
     lead.append(document.createTextNode(" No output yet — tell it more and watch the words stack up."));
@@ -1229,19 +1244,21 @@ function setUpdateFrequency(value) {
   });
   const labels={never:"Automatic update checks are off.", "12h":"Automatic checks are set to every 12 hours.",
     "24h":"Automatic checks are set to every 24 hours."};
-  $("#update-check-status").textContent=labels[valid];
+  $("#update-check-status").textContent=config?.update_aggressive&&valid!=="never"?
+    "Aggressive checks are set to every 3 minutes.":labels[valid];
 }
 function scheduleUpdateCheck() {
   clearTimeout(releaseCheckTimer);
   const frequency=config?.update_check||"12h";
   const hours=frequency==="12h"?12:frequency==="24h"?24:0;
   if(!token||!hours) return;
+  const delay=config?.update_aggressive?3*60*1000:hours*60*60*1000;
   const waitForVisible=()=>{
     if(!token) return;
     if(document.visibilityState==="visible") checkForUpdates();
     else releaseCheckTimer=setTimeout(waitForVisible,60*1000);
   };
-  releaseCheckTimer=setTimeout(waitForVisible,hours*60*60*1000);
+  releaseCheckTimer=setTimeout(waitForVisible,delay);
 }
 async function checkForUpdates({manual=false}={}) {
   if(!manual && config?.update_check==="never") {
@@ -1250,7 +1267,7 @@ async function checkForUpdates({manual=false}={}) {
     return;
   }
   $("#update-check-status").textContent=manual?"Checking GitHub releases…":
-    `Checking GitHub releases · every ${config?.update_check||"12h"}…`;
+    `Checking GitHub releases · ${config?.update_aggressive?"every 3 minutes":`every ${config?.update_check||"12h"}`}…`;
   try {
     releaseInfo = await api("/api/updates");
     const hasPackage=Boolean(releaseInfo.available&&releaseInfo.asset_url);
@@ -1519,6 +1536,7 @@ function renderConfig(settings) {
   const interval=intervals.includes(Number(settings.refresh_interval))?Number(settings.refresh_interval):60;
   $("#refresh-interval").value=String(interval);
   setUpdateFrequency(settings.update_check);
+  $("#update-aggressive").checked=settings.update_aggressive===true;
   $("#autostart-enabled").checked=Boolean(settings.autostart);
   $("#autostart-enabled").disabled=settings.autostart_supported===false;
   text($("#autostart-status"),settings.autostart_supported===false
@@ -1624,9 +1642,13 @@ async function saveConfig() {
     await api("/api/config",{method:"PUT",body:JSON.stringify({
       database:$("#db-path").value.trim(),servers,
       refresh_interval:Number($("#refresh-interval").value),update_check:selectedUpdateCheck,
+      update_aggressive:$("#update-aggressive").checked,
       autostart:$("#autostart-enabled").checked
     })});
     $("#settings-message").textContent="Configuration saved securely.";
+    config.update_aggressive=$("#update-aggressive").checked;
+    config.update_check=selectedUpdateCheck;
+    scheduleUpdateCheck();
     await loadDashboard();
   } catch (error) { $("#settings-message").textContent=error.message; }
 }
@@ -1881,8 +1903,8 @@ function renderServers(entries, pingFinished=false) {
   renderLatency(entries.find(s=>s.url===selectedServer));
 }
 function llmTab(name, remember=true) {
-  const valid=["settings","managed","monitoring"];
-  if(!valid.includes(name)) name="settings";
+  const valid=["managed","settings","monitoring"];
+  if(!valid.includes(name)) name="managed";
   document.querySelectorAll("[data-llm-tab]").forEach(button=>{
     const selected=button.dataset.llmTab===name;
     button.setAttribute("aria-selected",String(selected));
@@ -1956,7 +1978,7 @@ const LLM_STATUS={
   running:{label:"Running",cls:"running"},
   processing:{label:"Processing",cls:"processing"},
   standby:{label:"Standby",cls:"standby"},
-  standby_pending:{label:"Going to sleep",cls:"standby"},
+  standby_pending:{label:"Going to sleep",cls:"standby_pending"},
   starting:{label:"Starting",cls:"starting"},
   stopped:{label:"Stopped",cls:"stopped"},
   suspended:{label:"Waiting for slot",cls:"suspended"},
@@ -2046,6 +2068,7 @@ function updateManagedCardActivity(card,server){
   const badge=card.querySelector(".llm-status");
   if(badge){
     const display=managedStatus(server);
+    card.dataset.state=display.cls;
     badge.className="llm-status "+display.cls;
     badge.title=server.status||"unknown";
     badge.replaceChildren(make("i",""),document.createTextNode(display.label));
@@ -2058,7 +2081,7 @@ function updateManagedCardActivity(card,server){
   }
   if(!note){
     note=make("small","llm-metrics-note llm-state-note");
-    const before=card.querySelector(".llm-logs")||card.querySelector(".llm-actions");
+    const before=card.querySelector(".llm-actions");
     card.insertBefore(note,before||null);
   }
   text(note,message);
@@ -2069,7 +2092,6 @@ async function loadManagedServers(){
   try{
     const result=await api("/api/llm-servers");
     managedServers=Array.isArray(result?.servers)?result.servers:[];
-    managedServers.forEach(server=>updateManagedTiming(server,server.logs));
     if(result?.manager) llmManagerSettings=result.manager;
     suggestedLlmExecutable=result?.suggested_executable||"";
     suggestedModelDirectory=result?.model_directory||"";
@@ -2122,6 +2144,7 @@ function renderManagedCard(server){
   const card=make("article","llm-card");
   card.dataset.serverId=server.id;
   const status=managedStatus(server);
+  card.dataset.state=status.cls;
   const top=make("div","llm-card-top");
   top.append(make("strong","llm-card-name",server.name||"Unnamed server"));
   const badge=make("span","llm-status "+status.cls);
@@ -2167,15 +2190,6 @@ function renderManagedCard(server){
   if(activityNote) card.append(make("small","llm-metrics-note llm-state-note",activityNote));
   if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
   if(server.error) card.append(make("p","llm-error",server.error));
-  const logs=Array.isArray(server.logs)?server.logs:[];
-  if(logs.length){
-    const details=make("details","llm-logs");
-    details.append(make("summary","",`Recent logs (${logs.length}) · newest first`));
-    const list=make("div","llm-log-lines");
-    [...logs].reverse().forEach(line=>list.append(make("div","",line)));
-    details.append(list);
-    card.append(details);
-  }
   const enabled=server.enabled!==false;
   const actions=make("div","llm-actions");
   const addButton=(label,action,cls,disabled)=>{
@@ -2193,6 +2207,15 @@ function renderManagedCard(server){
   addButton("Open Console","console");
   addButton("Delete","delete","llm-btn-danger");
   card.append(actions);
+  const monitoring=make("div","llm-card-monitor");
+  const link=make("button","llm-monitor-link","View Uptime & Response (ms)");
+  link.type="button";
+  link.addEventListener("click",()=>{
+    selectedServer=`http://127.0.0.1:${server.args?.port}`;
+    llmTab("monitoring");
+  });
+  monitoring.append(link);
+  card.append(monitoring);
   return card;
 }
 function latestLlmSpeed(serverId,label,value){
@@ -2892,7 +2915,7 @@ function view(name) {
   closeSidebar();
   if(name==="config") configTab(sessionStorage.getItem("stats.config-tab")||"data",false);
   if(name==="servers"){
-    const tab=sessionStorage.getItem("stats.llm-tab")||"settings";
+    const tab=sessionStorage.getItem("stats.llm-tab")||"managed";
     llmTab(tab,false);
     loadManagedServers();
     loadServers();

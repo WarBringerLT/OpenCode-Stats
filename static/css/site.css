@@ -74,3 +74,7 @@
 @media(max-width:440px){.llm-manager-settings{grid-template-columns:1fr}.llm-manager-settings #save-llm-manager{width:100%}.settings-dialog-foot{flex-direction:column-reverse}.settings-dialog-foot button{width:100%}}
 @media(max-width:760px){#mobile-menu,#refresh,.side-brand button{width:44px;height:44px;min-width:44px;display:grid;place-items:center;flex:none}#refresh{font-size:22px}.side-brand button{margin-left:auto}.remove-server{min-width:44px;min-height:44px;padding:0 10px}}
 @media(max-width:410px){.breadcrumb{min-width:0;flex:1;gap:8px;font-size:9px;letter-spacing:.8px}.breadcrumb strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.topbar{padding:0 12px}.header-actions{gap:8px;flex:none}}
+.topbar-brand{display:inline-flex;align-items:center;gap:5px;color:var(--text);white-space:nowrap;font-size:12px;letter-spacing:0;font-weight:800}
+.topbar-brand img{flex:none}
+.topbar-brand i{font-style:normal;color:var(--accent);font-size:15px}
+@media(max-width:410px){.topbar-brand{font-size:10px}.topbar-brand img{width:18px;height:18px}}
