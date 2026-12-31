@@ -36,6 +36,10 @@ assert.equal(run('llmSpeedText("Generation",0,{active_requests:1})'),
              "Generation · waiting for timing");
 assert.equal(run('llmSpeedText("Generation",33.57,{active_requests:1})'),
              "Generation 33.6 tok/s");
+assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",170.3)'),170.3);
+assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",0)'),170.3);
+assert.equal(run('latestLlmSpeed("managed-a","Prompt processing",undefined)'),170.3);
+assert.equal(run('latestLlmSpeed("managed-b","Prompt processing",undefined)'),null);
 
 // Unstacked log10 trend scale: ceiling is the next power of ten above the
 // largest individual visible value; floor is the decade of the smallest

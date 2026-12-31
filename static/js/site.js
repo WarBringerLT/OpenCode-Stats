@@ -1964,6 +1964,7 @@ const LLM_STATUS={
   disabled:{label:"Disabled",cls:"disabled"}
 };
 let managedServers=[];
+const managedSpeedRates=new Map();
 let editingServerId=null;
 let suggestedLlmExecutable="";
 let suggestedModelDirectory="";
@@ -2123,8 +2124,8 @@ function renderManagedCard(server){
     const generation=make("span","");
     prompt.dataset.metric="pp";
     generation.dataset.metric="tg";
-    setLlmSpeed(prompt,"Prompt processing",values.pp_tps,metrics);
-    setLlmSpeed(generation,"Generation",values.tg_tps,metrics);
+    setLlmSpeed(prompt,"Prompt processing",values.pp_tps,metrics,server.id);
+    setLlmSpeed(generation,"Generation",values.tg_tps,metrics,server.id);
     speed.append(prompt,generation);
     const sampled=Number(metrics.sampled_at);
     speed.title=sampled
@@ -2164,10 +2165,17 @@ function renderManagedCard(server){
   card.append(actions);
   return card;
 }
-function setLlmSpeed(element,label,value,metrics={}){
+function latestLlmSpeed(serverId,label,value){
+  const key=`${serverId}:${label}`;
+  const rate=Number(value);
+  if(Number.isFinite(rate)&&rate>0) managedSpeedRates.set(key,rate);
+  return managedSpeedRates.get(key)??null;
+}
+function setLlmSpeed(element,label,value,metrics={},serverId=""){
   const rate=Number(value);
   const active=Number(metrics.active_requests??metrics.values?.requests_processing);
   const waiting=Number.isFinite(active)&&active>0&&Number.isFinite(rate)&&rate===0;
+  const latest=latestLlmSpeed(serverId,label,value);
   let heading=element.querySelector(".llm-speed-label");
   let figure=element.querySelector(".llm-speed-value");
   if(!heading||!figure){
@@ -2175,8 +2183,8 @@ function setLlmSpeed(element,label,value,metrics={}){
     figure=make("strong","llm-speed-value");
     element.replaceChildren(heading,figure);
   }
-  if(Number.isFinite(rate)&&rate>0){
-    figure.replaceChildren(document.createTextNode(rate.toFixed(1)),make("small","llm-speed-unit"," tok/s"));
+  if(latest!==null){
+    figure.replaceChildren(document.createTextNode(latest.toFixed(1)),make("small","llm-speed-unit"," tok/s"));
   }else if(!figure.textContent&&waiting){
     text(figure,"Waiting for timing");
   }
@@ -2210,8 +2218,8 @@ async function loadLlmMetrics(){
       const speed=card.querySelector(".llm-speed");
       const processing=managedStatus(server).cls==="processing";
       if(speed) speed.hidden=!processing;
-      if(processing&&prompt) setLlmSpeed(prompt,"Prompt processing",values.pp_tps,server.metrics);
-      if(processing&&generation) setLlmSpeed(generation,"Generation",values.tg_tps,server.metrics);
+      if(processing&&prompt) setLlmSpeed(prompt,"Prompt processing",values.pp_tps,server.metrics,server.id);
+      if(processing&&generation) setLlmSpeed(generation,"Generation",values.tg_tps,server.metrics,server.id);
       if(speed&&server.metrics?.sampled_at) speed.title=`Latest server metrics · ${new Date(server.metrics.sampled_at).toLocaleTimeString()}`;
     });
     updateManagedSummary();
