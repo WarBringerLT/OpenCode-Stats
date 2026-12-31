@@ -2181,6 +2181,14 @@ function setLlmSpeed(element,label,value,metrics={}){
     text(figure,"Waiting for timing");
   }
 }
+function llmSpeedText(label,value,metrics={}){
+  const rate=Number(value);
+  const active=Number(metrics.active_requests??metrics.values?.requests_processing);
+  if(Number.isFinite(active)&&active>0&&Number.isFinite(rate)&&rate===0){
+    return `${label} · waiting for timing`;
+  }
+  return `${label} ${Number.isFinite(rate)?rate.toFixed(1):"—"} tok/s`;
+}
 async function loadLlmMetrics(){
   if($("#view-servers").classList.contains("hidden") ||
      $("#llm-panel-managed").classList.contains("hidden")) return;
