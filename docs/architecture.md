@@ -261,17 +261,19 @@ browser storage and are hidden on navigation, expiry or session end.
 
 The normal LLM editor's target selector remains gated with
 `remote_execution: false`: approved agents are visible but disabled until the
-editor/routing integration is complete. Legacy definitions normalize to
-`execution_target: local`; validation and command construction reject non-local
-targets, with no local fallback.
+editor integration (roadmap section 3) is complete. Legacy definitions normalize
+to `execution_target: local`; local execution and command construction still
+reject non-local targets with no local fallback, while a saved remote
+definition's desired state routes through the operation queue (next section).
 
 `llm_targets.py` additionally partitions all local supervisor entry points,
 including watchdog reconciliation, start-neighbor lists, manager changes,
 metrics, logs and executable suggestions. Only an absent legacy target or the
 exact string `local` is local; explicit null/unknown targets are not. A saved
 non-local definition gets an unavailable snapshot, never an inferred local PID,
-console or metrics. Its mutation routes fail before effects while remote routing
-is gated. Windows image-name kill disables/counts local definitions only and
+console or metrics. Its local mutation routes still fail before effects for
+non-local targets; a saved remote definition's desired state routes through the
+operation queue instead (next section). Windows image-name kill disables/counts local definitions only and
 preserves remote desired state. Automatic loopback monitoring includes only local
 managed definitions and removes stale remote managed entries. Remote cards do not
 offer a misleading local monitoring shortcut or edit-to-local conversion.
@@ -323,6 +325,46 @@ requires Windows and Ubuntu checks and releases its own tested merged SHA.
 Stats tests use synthetic wire peers and a shared serialization fixture, never
 cross-checkout imports. Existing root-level local controller/supervisor modules
 remain here because Stats still owns locally hosted LLMs.
+
+### Remote agents: host-aware definitions and routing
+
+Saved LLM definitions carry an explicit `execution_target`. An absent legacy
+target or the exact string `local` is local; a 64-character lowercase-hex value
+is an approved agent identity. An IP address is display metadata, never the
+authority. `agent_definitions.py` validates a remote body by string shape alone:
+a POSIX `/...` or Windows drive-letter absolute path, no UNC, `~`, relative,
+null-byte or control characters, a 2048-character bound, and `.gguf` required for
+model/projector files. It never resolves, stats or normalizes a remote path with
+the dashboard's filesystem semantics; the agent re-validates authoritatively on
+its own OS and refuses nonconforming definitions with a failed result. The port
+lives only in `args["port"]` and a top-level `port` is ignored, matching the
+local validator.
+
+State is scoped per host. The same port on two different hosts is not a conflict,
+but a duplicate enabled port within one host is refused (400), and definition IDs
+are preserved when valid. A desired-state change for a remote target is delivered
+as the FULL per-host set — every saved definition with that `execution_target`,
+never a single edited model — through the existing operation queue. No reconcile
+verb deletes a remote model file, and an oversized host set fails cleanly (400)
+instead of splitting. Moving a saved definition between execution hosts is not
+enabled yet (409); a local definition may move to an agent, and same-host edits
+proceed.
+
+Routing is persist-before-effect and fail-closed. A change is validated, saved to
+the encrypted config (bumping that agent's generation and marking the definitions
+pending) and only then queued; a queue refusal records the delivery as failed
+rather than leaving it pending. Queued or dispatched is never proof of applied
+state: `agent_sync.py` records pending/applied/failed/unknown, gated by the
+agent's current generation so a stale result cannot overwrite a newer edit. An
+offline, revoked, blocked, unknown or incompatible target fails closed (409) with
+no save and no queue — never a local fallback and never a silent host move.
+Restart never replays: pending work becomes unknown, and a dispatched delivery
+whose window elapses also surfaces as unknown. Connection loss or revocation does
+not stop models already running on the agent.
+
+The normal LLM editor's target selector stays gated (`remote_execution: false`)
+until the editor integration in roadmap section 3; this milestone delivers the
+backend definitions, validation and routing only.
 
 ## Troubleshooting and extension
 

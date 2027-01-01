@@ -16,14 +16,20 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 
 ## 2. Host-aware definitions and routing
 
-- [ ] Add explicit validated agent target identity to encrypted definitions.
+- [x] Add explicit validated agent target identity to encrypted definitions
+      (string-shape path rules, no dashboard filesystem access; agent re-validates).
 - [x] Partition local reconciliation, snapshots, discovery, lifecycle and bulk actions;
-      saved non-local targets remain unavailable until remote routing is implemented.
-- [ ] Keep IDs stable and isolate ports/model-manager state by host.
-- [ ] Handle offline, revoked, blocked and incompatible agents without local fallback.
-- [ ] Validate all affected definitions before configuration effects.
-- [ ] Define restart/recovery behavior for queued, dispatched and uncertain work.
-- [ ] Cover migration of existing local definitions and mixed-host regressions.
+      saved non-local targets stay unavailable in the local UI while their desired
+      state routes through the operation queue.
+- [x] Keep IDs stable and isolate ports/model-manager state by host (same port on two
+      hosts is fine; a duplicate enabled port on one host is refused).
+- [x] Handle offline, revoked, blocked and incompatible agents without local fallback
+      (fail closed 409; no save, no queue, no silent host move).
+- [x] Validate all affected definitions before configuration effects (persist-before-effect;
+      a queue refusal records failed, never stuck pending).
+- [x] Define restart/recovery behavior for queued, dispatched and uncertain work
+      (restart and dispatched expiry surface unknown; never replay).
+- [x] Cover migration of existing local definitions and mixed-host regressions.
 
 ## 3. Normal LLM editor and cards
 

@@ -11,6 +11,7 @@ from flask import Flask, jsonify, request
 
 from agent_protocol import MAX_BODY, PROTOCOL_VERSION, encode, identity, verify
 from agent_operations import OperationBroker
+from agent_sync import SyncTracker
 
 INVITATION_TTL = 600
 PENDING_TTL = 600
@@ -41,10 +42,47 @@ class AgentRegistry:
         self.global_attempts = deque()
         self.presence = {}
         self.broker = OperationBroker()
+        # Delivery tracking for remote desired-state operations. Adopted once per
+        # process from the encrypted config; a restart therefore turns pending
+        # deliveries into unknown rather than replaying them.
+        self.sync = SyncTracker()
+        self.sync_adopted = False
 
     @staticmethod
     def state(config):
         return config.setdefault("agent_control", {"agents": {}, "invitations": []})
+
+    def sync_tracker(self, config):
+        """Lazily adopt persisted sync state exactly once per process."""
+        if not self.sync_adopted:
+            self.sync = SyncTracker(config.get("agent_sync"))
+            self.sync_adopted = True
+        return self.sync
+
+    def refresh_sync(self, config):
+        """Map broker expiry/loss onto pending sync states; never replay work.
+
+        Called from read paths so an operation that expired or was lost with a
+        dashboard/agent restart is surfaced as unknown instead of staying
+        pending. Terminal states are never downgraded; stale operations from
+        an older generation are left to note_result's generation gate (a newer
+        full-set delivery confirms them instead)."""
+        tracker = self.sync_tracker(config)
+        # Expire stale operations first so a disconnected agent's lost delivery
+        # surfaces as unknown on read paths instead of staying pending forever.
+        self.broker.expire()
+        for operation_id, record in list(tracker.to_state()["operations"].items()):
+            operation = self.broker.operations.get(operation_id)
+            if operation is not None and operation["status"] in ("queued", "dispatched",
+                                                                  "succeeded", "failed"):
+                continue
+            if not isinstance(record, dict):
+                continue
+            if not any((tracker.snapshot(item) or {}).get("state") == "pending"
+                       for item in record.get("definitions") or []):
+                continue
+            tracker.note_result(record.get("agent", ""), operation_id, "unknown",
+                                "Delivery outcome unknown; inspect model state before retrying.")
 
     def issue_invitation(self, config):
         state = self.state(config)
@@ -126,10 +164,21 @@ class AgentRegistry:
             capabilities = body.get("capabilities", [])
             self.presence[key_id] = {"last_seen": now, "ip": ip, "version": body["version"],
                                      "capabilities": capabilities}
+            results = body.get("results", [])
             try:
-                commands, acknowledged = self.broker.exchange(key_id, capabilities, body.get("results", []))
+                commands, acknowledged = self.broker.exchange(key_id, capabilities, results)
             except ValueError as exc:
                 raise AgentError(str(exc)) from exc
+            # Mirror agent-reported outcomes onto delivery states. Only operations
+            # tracked at the agent's current generation advance; stale results are
+            # ignored so an older reconcile cannot overwrite a newer edit.
+            tracker = self.sync_tracker(config)
+            for result in results:
+                if (isinstance(result, dict) and tracker.note_result(
+                        key_id, result.get("id"), result.get("status"), result.get("error", ""))):
+                    changed = True
+            if changed:
+                config["agent_sync"] = tracker.to_state()
         else:
             commands, acknowledged = [], []
         result = {"status": record["status"], "id": key_id, "protocol": PROTOCOL_VERSION,
@@ -184,6 +233,13 @@ class AgentRegistry:
         return result
 
     def submit_operation(self, config, key_id, name, payload):
+        if name == "reconcile":
+            # Full-set reconciliation is delivered only through saved
+            # definitions (/api/llm-servers): those routes validate the
+            # complete affected host set, persist before queueing and track
+            # delivery. A raw reconcile here could send a partial set and
+            # make the agent stop models the dashboard still owns.
+            raise AgentError("Host model sets are reconciled through saved definitions only.", 400)
         record = self.state(config)["agents"].get(key_id)
         if record is None:
             raise AgentError("Agent not found.", 404)

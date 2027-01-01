@@ -55,3 +55,25 @@ class OperationBrokerTests(unittest.TestCase):
                               ("describe", {"value": "x" * 64_001})):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.broker.submit("one", name, payload)
+
+    def test_meta_is_stored_and_returned_but_never_forwarded(self):
+        operation = self.broker.submit(
+            "agent-one", "reconcile", {"servers": []},
+            meta={"definition_ids": ["def-one"], "generation": 3})
+        self.assertEqual(operation["meta"], {"definition_ids": ["def-one"], "generation": 3})
+        commands, _ = self.broker.exchange("agent-one", ["operations_v1"], [])
+        # Dashboard-side sync metadata never rides the wire to the agent.
+        self.assertEqual(sorted(commands[0]), ["expires_at", "id", "name", "payload"])
+        snapshot = self.broker.snapshot("agent-one", operation["id"])
+        self.assertNotIn("payload", snapshot)
+        self.assertEqual(snapshot["meta"], {"definition_ids": ["def-one"], "generation": 3})
+
+    def test_outstanding_allowance_counts_dispatched_not_only_queued_work(self):
+        for _ in range(7):
+            self.broker.submit("one", "describe", {})
+        self.broker.exchange("one", ["operations_v1"], [])  # one dispatched, six queued
+        self.broker.submit("one", "describe", {})  # the eighth outstanding slot
+        # The dispatched operation still occupies its allowance; a ninth is refused.
+        with self.assertRaises(ValueError) as raised:
+            self.broker.submit("one", "describe", {})
+        self.assertIn("eight outstanding", str(raised.exception))

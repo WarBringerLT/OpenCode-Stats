@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Status
-active — checkpoint and host isolation merged; implementing agent-owned model controls on a fresh branch.
+active — Milestone 1 (host-aware backend definitions and routing) implemented and verified; checkpoint PR next, then the normal remote editor.
 
 ## Goal
 - **Objective:** Deliver approved outbound agents and normal LLM management across local, Windows-agent and Ubuntu-agent hosts.
@@ -9,7 +9,7 @@ active — checkpoint and host isolation merged; implementing agent-owned model 
 - **Scope:** Dashboard protocol/UI here; agent runtime/policy/releases in `../OpenCode-Stats-agent`. Preserve original dashboard checkout, local settings, models and secrets. Owner authorizes feature PRs; CI controls merge/release.
 
 ## Decisions
-- Enrollment/operations and host isolation merged through owner CI; continue in `feat/agent-model-controls` from updated `origin/master`.
+- Stats PRs #73/#74/#75 merged through owner CI. Next implementation starts on a fresh branch from updated `origin/master`; this worktree preserves the original dashboard checkout.
 - Keep remote editor targeting gated until validation, asynchronous routing and host-specific discovery are complete.
 - Approval never expands agent-local executable/model-root policy. No remote shell, arbitrary filesystem access, model deletion or host power control.
 - Preserve outbound-only verified HTTPS, operation ID/deadline/journal semantics and fail-closed host routing.
@@ -32,12 +32,24 @@ active — checkpoint and host isolation merged; implementing agent-owned model 
 - [x] Stats #74 merged as `94c385eb`; companion lifecycle fix #3 passed Windows/Ubuntu and merged as `bb65a784` (33 tests, one local permission skip).
 - [x] Synthetic browser check of model controls at 430px — dark/AMOLED/light have no horizontal overflow, offline controls disabled, snapshot refresh works, no console errors. This is not real-agent execution or full-page acceptance.
 - [x] Model controls verified locally — 156 Python tests, Node syntax, chart and new async agent UI suites, compileall and whitespace checks pass.
+- [x] Model-control PR #75 passed hosted checks and auto-merged — Verified by: run `53073081133`, merge `acc0e5ac`.
+- [x] Milestone 1 host-aware backend definitions and routing — validated remote targets (64-hex agent identity, never IP) in encrypted definitions, string-shape-only remote path validation (no dashboard filesystem access), per-host port scoping, persist-before-effect full-set reconcile routing with pending/applied/failed/unknown sync semantics, fail-closed offline/revoked/blocked handling (409, no local fallback), restart pending→unknown with no replay. Remote editor targeting stays gated (`remote_execution: false`) until roadmap section 3. Verified by: 225 Python tests (up from the 156 baseline), compileall, Node syntax/chart/agent-UI suites and `git diff --check`.
 
 ## Failed / blocked (do not repeat)
 - Native GPU execution, installed services and full-dashboard browser acceptance are not yet verified.
 - Initial full suite had an undiagnosed HTTPS startup exit; added captured startup output, then isolated TLS (9 tests) and full suite (148 tests) passed. A known interpreter-shutdown watchdog warning remains non-fatal.
 
 ## Next
-1. Audit and publish the model-control feature PR; inspect hosted checks and CI-controlled merge.
-2. Continue host-aware definition validation and remote editor/resource routing from the next tested merge.
+1. Open the Milestone 1 checkpoint PR (host-aware backend definitions and routing) and let CI verify/auto-merge on the tested head.
+2. Route normal editor resources/save/lifecycle by target (roadmap section 3), preserving unavailable targets and suppressing stale cross-host responses.
 3. Complete runtime lifecycle validation, background services and safe-update milestones in roadmap order.
+
+## Handoff (2027-01-01, pre-implementation) — executed
+- Full inspection/design cache for Milestone 1 ("Host-aware backend definitions and routing",
+  roadmap section 2): `C:\Users\WarBringerLT\AppData\Local\Temp\opencode\host-definitions-handoff.md`.
+  It contains repo/branch state, contract essentials, traps (Windows path semantics for remote
+  paths, full-set reconcile rule, fail-closed tests to preserve), the agreed design
+  (`agent_sync.py` SyncTracker, `agent_definitions.py`, app.py routing), the 12 test scenarios,
+  verification commands and doc updates. Implementation completed in this worktree on branch
+  `feat/host-aware-definitions` (from `acc0e5a`); see Done above. Baseline was 156 tests; the
+  milestone brings the suite to 225.
