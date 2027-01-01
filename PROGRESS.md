@@ -1,7 +1,7 @@
 # PROGRESS
 
 ## Status
-active — Milestone 1 (host-aware backend definitions and routing) implemented and verified; checkpoint PR next, then the normal remote editor.
+active — Milestone 1 (host-aware backend definitions and routing) implemented, verified and proposed in PR #76; the normal remote editor is next.
 
 ## Goal
 - **Objective:** Deliver approved outbound agents and normal LLM management across local, Windows-agent and Ubuntu-agent hosts.
@@ -40,7 +40,7 @@ active — Milestone 1 (host-aware backend definitions and routing) implemented 
 - Initial full suite had an undiagnosed HTTPS startup exit; added captured startup output, then isolated TLS (9 tests) and full suite (148 tests) passed. A known interpreter-shutdown watchdog warning remains non-fatal.
 
 ## Next
-1. Open the Milestone 1 checkpoint PR (host-aware backend definitions and routing) and let CI verify/auto-merge on the tested head.
+1. Milestone 1 checkpoint PR #76 (host-aware backend definitions and routing) is open on `feat/host-aware-definitions`; let CI verify and auto-merge on the tested head.
 2. Route normal editor resources/save/lifecycle by target (roadmap section 3), preserving unavailable targets and suppressing stale cross-host responses.
 3. Complete runtime lifecycle validation, background services and safe-update milestones in roadmap order.
 
