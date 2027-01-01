@@ -265,6 +265,17 @@ editor/routing integration is complete. Legacy definitions normalize to
 `execution_target: local`; validation and command construction reject non-local
 targets, with no local fallback.
 
+`llm_targets.py` additionally partitions all local supervisor entry points,
+including watchdog reconciliation, start-neighbor lists, manager changes,
+metrics, logs and executable suggestions. Only an absent legacy target or the
+exact string `local` is local; explicit null/unknown targets are not. A saved
+non-local definition gets an unavailable snapshot, never an inferred local PID,
+console or metrics. Its mutation routes fail before effects while remote routing
+is gated. Windows image-name kill disables/counts local definitions only and
+preserves remote desired state. Automatic loopback monitoring includes only local
+managed definitions and removes stale remote managed entries. Remote cards do not
+offer a misleading local monitoring shortcut or edit-to-local conversion.
+
 The wire format includes optional
 signed `capabilities` and `results` fields. A client advertises `operations_v1`
 only after a local `policy.json` validates. Pending/unapproved agents never

@@ -12,12 +12,13 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 - [x] Bounded presence, operation queue, per-agent result isolation and deadlines.
 - [x] Agents navigation, Windows/Ubuntu instructions and resource inspection.
 - [x] Gate unfinished remote targets; never execute them locally.
-- [ ] Publish the dashboard checkpoint PR and verify CI-controlled merge.
+- [x] Publish the dashboard checkpoint PR and verify CI-controlled merge (#73).
 
 ## 2. Host-aware definitions and routing
 
 - [ ] Add explicit validated agent target identity to encrypted definitions.
-- [ ] Partition reconciliation so the local supervisor never receives remote definitions.
+- [x] Partition local reconciliation, snapshots, discovery, lifecycle and bulk actions;
+      saved non-local targets remain unavailable until remote routing is implemented.
 - [ ] Keep IDs stable and isolate ports/model-manager state by host.
 - [ ] Handle offline, revoked, blocked and incompatible agents without local fallback.
 - [ ] Validate all affected definitions before configuration effects.
@@ -35,7 +36,7 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 - [ ] Show accurate Hosted on, connection state, pending and uncertain actions.
 - [ ] Route start/stop/restart/disable/remove to the selected host only.
 - [ ] Route bounded console/activity snapshots without persisting output.
-- [ ] Keep local-only bulk actions and monitoring from touching remote hosts.
+- [x] Keep local-only bulk actions and monitoring from touching remote hosts.
 
 ## 4. Agent runtime resilience
 

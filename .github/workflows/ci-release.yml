@@ -28,7 +28,7 @@ jobs:
       - name: Run Python tests
         run: python -m unittest discover -s tests -v
       - name: Compile Python sources
-        run: python -m compileall -q app.py analytics.py recovery.py run.py agent_protocol.py agent_control.py agent_operations.py agent_listener.py scripts tests
+        run: python -m compileall -q app.py analytics.py recovery.py run.py llm_targets.py agent_protocol.py agent_control.py agent_operations.py agent_listener.py scripts tests
       - name: Check dashboard JavaScript
         run: |
           node --check static/js/site.js

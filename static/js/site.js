@@ -2187,7 +2187,7 @@ function renderManagedCard(server){
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
   card.append(meta);
-  card.append(make("small","llm-hosted-on","Hosted on: This Machine"));
+  card.append(make("small","llm-hosted-on",managedHostedOn(server)));
   if(server.metrics?.enabled||["running","starting"].includes(server.status)){
     const metrics=server.metrics||{};
     const values=metrics.values||{};
@@ -2211,6 +2211,7 @@ function renderManagedCard(server){
   if(server.pid) card.append(make("small","llm-pid",`Process ID ${server.pid}`));
   if(server.error) card.append(make("p","llm-error",server.error));
   const enabled=server.enabled!==false;
+  const remote=!managedIsLocal(server);
   const actions=make("div","llm-actions");
   const controls=make("div","llm-actions-row");
   const details=make("div","llm-actions-row");
@@ -2221,18 +2222,19 @@ function renderManagedCard(server){
     button.addEventListener("click",()=>managedAction(server,action,button));
     row.append(button);
   };
-  addButton(controls,"▶ Start","start","llm-btn-accent",!enabled||!["stopped","failed","suspended"].includes(server.status));
-  addButton(controls,"■ Stop","stop","",!["running","starting"].includes(server.status));
-  addButton(controls,"↻ Restart","restart","",!enabled||!["running","starting","failed"].includes(server.status));
-  addButton(controls,enabled?"Disable":"Enable",enabled?"disable":"enable");
-  addButton(details,"Edit","edit");
-  addButton(details,"Open Console","console");
-  addButton(details,"Delete","delete","llm-btn-danger");
+  addButton(controls,"▶ Start","start","llm-btn-accent",remote||!enabled||!["stopped","failed","suspended"].includes(server.status));
+  addButton(controls,"■ Stop","stop","",remote||!["running","starting"].includes(server.status));
+  addButton(controls,"↻ Restart","restart","",remote||!enabled||!["running","starting","failed"].includes(server.status));
+  addButton(controls,enabled?"Disable":"Enable",enabled?"disable":"enable","",remote);
+  addButton(details,"Edit","edit","",remote);
+  addButton(details,"Open Console","console","",remote);
+  addButton(details,"Delete","delete","llm-btn-danger",remote);
   actions.append(controls,details);
   card.append(actions);
   const monitoring=make("div","llm-card-monitor");
   const link=make("button","llm-monitor-link","View Uptime & Response (ms)");
   link.type="button";
+  link.disabled=remote;
   link.addEventListener("click",()=>{
     selectedServer=`http://127.0.0.1:${server.args?.port}`;
     llmTab("monitoring");
@@ -2240,6 +2242,12 @@ function renderManagedCard(server){
   monitoring.append(link);
   card.append(monitoring);
   return card;
+}
+function managedIsLocal(server){
+  return !Object.hasOwn(server,"execution_target")||server.execution_target==="local";
+}
+function managedHostedOn(server){
+  return `Hosted on: ${managedIsLocal(server)?"This Machine":server.hosted_on||"Unavailable agent"}`;
 }
 function latestLlmSpeed(serverId,label,value){
   const key=`${serverId}:${label}`;
@@ -2778,6 +2786,10 @@ function collectLlmServerForm(){
     enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
 }
 function openLlmServerDialog(server=null){
+  if(server&&!managedIsLocal(server)){
+    showToast("Remote target routing is not enabled. The saved host has not been changed.","error");
+    return;
+  }
   editingServerId=server?.id||null;
   const form=$("#llm-server-form");
   form.reset();
@@ -2793,7 +2805,7 @@ function openLlmServerDialog(server=null){
     "The dashboard launches this process and supervises it locally.");
   const args=server?.args||{};
   $("#llm-name").value=server?.name||"";
-  $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>item.executable)?.executable||"";
+  $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>managedIsLocal(item)&&item.executable)?.executable||"";
   $("#llm-model").value=server?.model_path||"";
   $("#llm-model-directory").value=server?.model_directory||suggestedModelDirectory||"";
   $("#llm-model-source").value=server?.model_source||(server?.model_path&&!server.model_path.toLowerCase().endsWith(".gguf")&&/^[^\\/]+\/[^\\/]+/.test(server.model_path)?"huggingface":"local");
