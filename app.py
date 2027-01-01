@@ -35,6 +35,7 @@ from flask import Flask, g, jsonify, render_template, request, send_file
 
 from analytics import read_day, read_stats
 from agent_control import AgentError, AgentRegistry, create_agent_transport
+from llm_targets import is_local, local_servers, unavailable_snapshot
 from llama_server_controller import (LlamaServerController, find_llama_server_executable,
                                      inspect_llama_executable, validate_server)
 from llama_server_supervisor import SupervisorClient
@@ -370,7 +371,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         """Track every managed definition at the same loopback address used for local probes."""
         entries = value.setdefault("servers", [])
         before = [dict(item) for item in entries]
-        managed = {server["id"]: server for server in value.get("llama_servers", [])}
+        managed = {server["id"]: server for server in local_servers(value.get("llama_servers", []))}
         entries[:] = [item for item in entries if not item.get("managed_id")
                       or item["managed_id"] in managed]
         for server in managed.values():
@@ -579,7 +580,9 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return server_snapshot(config)
 
     def llama_server_snapshot(config: dict) -> list[dict]:
-        return [llama_controller.snapshot(server, log_limit=0)
+        agents = agent_registry.snapshot(config)
+        return [llama_controller.snapshot(server, log_limit=0) if is_local(server)
+                else unavailable_snapshot(server, agents)
                 for server in config.get("llama_servers", [])]
 
     def llama_server_metrics_snapshot(config: dict) -> list[dict]:
@@ -587,7 +590,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             "id": server["id"],
             "enabled": server.get("enabled", True),
             "args": {"metrics": server.get("args", {}).get("metrics") is True},
-        } for server in config.get("llama_servers", [])]
+        } for server in local_servers(config.get("llama_servers", []))]
         batch_snapshot = getattr(llama_controller, "snapshots", None)
         if callable(batch_snapshot):
             return batch_snapshot(servers, log_limit=0)
@@ -599,7 +602,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             "enabled": True,
             "desired_running": True,
             "args": {},
-        } for server in config.get("llama_servers", [])
+        } for server in local_servers(config.get("llama_servers", []))
             if server.get("enabled", True) is True and server.get("desired_running") is True]
         if not servers:
             return []
@@ -630,7 +633,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             try:
                 with lock:
                     acc = account()
-                    configured = list(get_config(acc[3]).get("llama_servers", [])) if acc else []
+                    configured = local_servers(get_config(acc[3]).get("llama_servers", [])) if acc else []
                     manager = get_config(acc[3]).get("llm_manager", {}) if acc else {}
                 llama_controller.reconcile(configured, manager)
             except Exception:
@@ -1481,7 +1484,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def llama_servers_get():
         config = get_config(account()[3])
         servers = llama_server_snapshot(config)
-        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(servers),
+        return jsonify({"servers": servers, "suggested_executable": find_llama_server_executable(local_servers(servers)),
                         "model_directory": config.get("model_directory") or str(default_model_directory()),
                         "manager": config["llm_manager"]})
 
@@ -1507,6 +1510,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                        if item.get("id") == server_id), None)
         if server is None:
             return fail("LLM server not found.", 404)
+        if not is_local(server):
+            return fail("Remote target routing is not enabled. No local console was accessed.", 409)
         snapshot = llama_controller.snapshot(server, log_limit=1000)
         return jsonify({
             "id": server_id,
@@ -1526,7 +1531,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             acc = account()
             config = get_config(acc[3])
             servers = [
-                {**server, "enabled": False, "desired_running": False}
+                {**server, "enabled": False, "desired_running": False} if is_local(server) else server
                 for server in config.get("llama_servers", [])
             ]
             manager = config.get("llm_manager", {})
@@ -1536,7 +1541,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             # The supervisor separately serializes reconciliation against its
             # watchdog, preventing stale desired-state snapshots from relaunching.
             try:
-                llama_controller.reconcile(servers, manager)
+                llama_controller.reconcile(local_servers(servers), manager)
             except Exception:
                 app.logger.exception("Could not disarm managed llama-server processes")
                 return fail(
@@ -1563,7 +1568,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                     "dashboard service before enabling a server.", 503)
         return jsonify({
             "message": message,
-            "managed_servers_disabled": len(servers),
+            "managed_servers_disabled": len(local_servers(servers)),
         })
 
     @app.put("/api/llm-manager")
@@ -1583,7 +1588,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             acc = account()
             current = get_config(acc[3])
             save_config(acc[3], {**current, "llm_manager": manager})
-            servers = list(current.get("llama_servers", []))
+            servers = local_servers(current.get("llama_servers", []))
         llama_controller.reconcile(servers, manager)
         return jsonify({"manager": manager})
 
@@ -1633,7 +1638,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("Use at most 64 endpoints including managed servers.", 400)
             save_config(acc[3], config)
         if clean["enabled"] and clean["desired_running"]:
-            llama_controller.request_start(clean["id"], servers, config["llm_manager"])
+            llama_controller.request_start(clean["id"], local_servers(servers), config["llm_manager"])
         result = llama_controller.snapshot(clean)
         return jsonify({"server": result}), 201
 
@@ -1655,6 +1660,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                    for i, item in enumerate(servers)):
                 return fail("An LLM server with that name already exists.", 400)
             previous = servers[index]
+            if not is_local(previous):
+                return fail("Remote target routing is not enabled. Saved host cannot be changed locally.", 409)
             servers[index] = clean
             if body.get("model_directory"):
                 config["model_directory"] = clean["model_directory"]
@@ -1666,7 +1673,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         if clean["enabled"] and clean["desired_running"]:
             if previous != clean:
                 llama_controller.stop(previous)
-            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            llama_controller.request_start(server_id, local_servers(servers), config["llm_manager"])
             result = llama_controller.snapshot(clean)
         else:
             llama_controller.stop(previous)
@@ -1682,6 +1689,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if index is None:
                 return fail("LLM server not found.", 404)
             server = dict(servers[index])
+            if not is_local(server):
+                return fail("Remote target routing is not enabled. No local action was attempted.", 409)
             if action in {"start", "restart", "enable"}:
                 server["enabled"] = True
                 server["desired_running"] = True
@@ -1694,10 +1703,10 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             save_config(acc[3], {**config, "llama_servers": servers})
         if action == "restart":
             llama_controller.stop(server)
-            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            llama_controller.request_start(server_id, local_servers(servers), config["llm_manager"])
             result = llama_controller.snapshot(server)
         elif action in {"start", "enable"}:
-            llama_controller.request_start(server_id, servers, config["llm_manager"])
+            llama_controller.request_start(server_id, local_servers(servers), config["llm_manager"])
             result = llama_controller.snapshot(server)
         elif action in {"stop", "disable"}:
             llama_controller.stop(server)
@@ -1726,6 +1735,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             server = next((item for item in servers if item["id"] == server_id), None)
             if server is None:
                 return fail("LLM server not found.", 404)
+            if not is_local(server):
+                return fail("Remote target routing is not enabled. No definition was removed.", 409)
             remaining = [item for item in servers if item["id"] != server_id]
             config["llama_servers"] = remaining
             sync_managed_endpoints(config)

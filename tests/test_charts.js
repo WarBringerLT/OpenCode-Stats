@@ -22,6 +22,11 @@ assert.equal(run('showCaSetupOnLogin(false,"https:",false)'),false);
 assert.equal(run('agentStatusLabel({status:"approved",online:true})'),"Online");
 assert.equal(run('agentStatusLabel({status:"approved",online:false})'),"Offline");
 assert.equal(run('agentStatusLabel({status:"pending",online:false})'),"pending");
+assert.equal(run('managedHostedOn({})'),"Hosted on: This Machine");
+assert.equal(run('managedHostedOn({execution_target:"local"})'),"Hosted on: This Machine");
+assert.equal(run('managedHostedOn({execution_target:"agent",hosted_on:"192.168.1.50"})'),"Hosted on: 192.168.1.50");
+assert.equal(run('managedHostedOn({execution_target:null})'),"Hosted on: Unavailable agent");
+assert.equal(run('managedIsLocal({execution_target:null})'),false);
 
 assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
 assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
