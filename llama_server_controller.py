@@ -253,6 +253,8 @@ def validate_server(value: object) -> dict:
     """Validate and normalize the persisted, user-editable server definition."""
     if not isinstance(value, dict):
         raise ValueError("Server settings must be an object.")
+    if value.get("execution_target", "local") != "local":
+        raise ValueError("Remote agent execution is not enabled yet. Choose This Machine.")
     name = value.get("name")
     executable = value.get("executable")
     model_path = value.get("model_path")
@@ -387,6 +389,7 @@ def validate_server(value: object) -> dict:
         raise ValueError("no-mmproj-offload must be a checkbox value.")
     return {
         "id": value.get("id"),
+        "execution_target": "local",
         "name": name.strip(),
         "executable": executable.strip(),
         "model_path": model_path.strip(),
@@ -404,6 +407,8 @@ def validate_server(value: object) -> dict:
 
 def build_command(server: dict) -> list[str]:
     """Build argv without a shell; model identifiers use llama.cpp's -hf option."""
+    if server.get("execution_target", "local") != "local":
+        raise ValueError("Refusing to execute a non-local target on this machine.")
     executable = str(Path(server["executable"]).expanduser())
     raw_model = str(server["model_path"]).strip()
     model = str(Path(raw_model).expanduser())

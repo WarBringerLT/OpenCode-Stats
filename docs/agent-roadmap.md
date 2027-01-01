@@ -1,0 +1,69 @@
+# Remote agents implementation checklist
+
+Dashboard/server work belongs to OpenCode Stats; runtime/policy/installers belong
+to OpenCode-Stats-agent. Each milestone gets focused tests and a tested feature
+PR. Checked implementation items are not claims of real-machine acceptance.
+
+## 1. Publish the existing checkpoint
+
+- [x] Separate runtime into its independently released public repository.
+- [x] Dedicated opt-in high-port HTTPS listener with no dashboard routes.
+- [x] Single-use enrollment invitation and fingerprint approval/deny/block.
+- [x] Bounded presence, operation queue, per-agent result isolation and deadlines.
+- [x] Agents navigation, Windows/Ubuntu instructions and resource inspection.
+- [x] Gate unfinished remote targets; never execute them locally.
+- [ ] Publish the dashboard checkpoint PR and verify CI-controlled merge.
+
+## 2. Host-aware definitions and routing
+
+- [ ] Add explicit validated agent target identity to encrypted definitions.
+- [ ] Partition reconciliation so the local supervisor never receives remote definitions.
+- [ ] Keep IDs stable and isolate ports/model-manager state by host.
+- [ ] Handle offline, revoked, blocked and incompatible agents without local fallback.
+- [ ] Validate all affected definitions before configuration effects.
+- [ ] Define restart/recovery behavior for queued, dispatched and uncertain work.
+- [ ] Cover migration of existing local definitions and mixed-host regressions.
+
+## 3. Normal LLM editor and cards
+
+- [ ] Load approved agent choices when opening the editor, not only after Agents.
+- [ ] Enable eligible targets with agent name/IP and retain unavailable saved targets.
+- [ ] Route resource discovery, folder/model browsing and executable inspection by host.
+- [ ] Clear host-specific paths/catalog/results when switching target.
+- [ ] Prevent stale asynchronous responses from changing the new target.
+- [ ] Save/edit remote definitions through policy-restricted reconciliation.
+- [ ] Show accurate Hosted on, connection state, pending and uncertain actions.
+- [ ] Route start/stop/restart/disable/remove to the selected host only.
+- [ ] Route bounded console/activity snapshots without persisting output.
+- [ ] Keep local-only bulk actions and monitoring from touching remote hosts.
+
+## 4. Agent runtime resilience
+
+- [ ] Verify definition persistence and restart reconciliation without duplicate models.
+- [ ] Cover lost replies, journal replay, expiry and supervisor reconnect.
+- [ ] Report protocol/runtime versions and supported features explicitly.
+- [ ] Implement process-only shutdown/restart under explicit local permission;
+      never host power control.
+- [ ] Clarify whether models keep running after agent/control connection loss.
+
+## 5. Background installation and updates
+
+- [ ] Provide opt-in Windows background startup with unprivileged execution.
+- [ ] Provide opt-in Ubuntu service setup with a dedicated unprivileged user.
+- [ ] Document start/status/stop/uninstall and preservation of local state.
+- [ ] Add read-only companion release availability checks.
+- [ ] Design explicit, validated update staging/rollback before enabling install.
+- [ ] Do not present source ZIP releases as signed automatic updates.
+- [ ] Improve download/setup guidance without piping network content into a shell.
+
+## 6. Acceptance and release gates
+
+- [ ] Full independent Python suites, compile checks and dashboard JS tests.
+- [ ] Hosted Windows/Ubuntu checks for each affected repository.
+- [ ] Browser check for dark/AMOLED/light, mobile layout and keyboard navigation.
+- [ ] Synthetic end-to-end mixed-host enrollment → approval → create → lifecycle.
+- [ ] Authorized Windows real-model/GPU validation.
+- [ ] Authorized Ubuntu real-model/GPU validation; HomeVault deployment requires
+      its separate approval flow.
+- [ ] Verify source-only release contents and tested merged commit.
+- [ ] Update operator docs with actual limitations; close progress only against evidence.

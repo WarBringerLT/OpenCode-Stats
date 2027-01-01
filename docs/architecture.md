@@ -211,6 +211,97 @@ be imported from the LLM Servers page. Imported definitions start disabled so
 multiple memory-heavy models are not launched at once; review executable/model
 paths and arguments before enabling them.
 
+### Remote agents: server boundary
+
+The opt-in listener (`agent_listener.py`, `run.py`) binds a distinct high-numbered
+HTTPS port selected with `OPENCODE_STATS_AGENT_PORT` and optionally
+`OPENCODE_STATS_AGENT_HOST`. It is disabled by default and defaults to loopback
+when only a port is provided. The separate Flask app in `agent_control.py` has
+only `/agent/v1/challenge` and `/agent/v1/check-in`; no dashboard/static/API routes
+are exposed on that listener. Both listeners share the selected TLS credentials;
+generated leaf certificates cover both configured addresses without rotating
+the CA. A shared shutdown event stops the sibling listener if either terminates.
+No reverse proxy headers are trusted.
+
+The outbound client, local filesystem/executable policy, process runtime and
+agent releases live exclusively in
+[OpenCode-Stats-agent](https://github.com/WarBringerLT/OpenCode-Stats-agent).
+Stats keeps the independent server verifier in `agent_protocol.py`, not a runtime
+import from that repository. See [the wire boundary](agent-protocol.md) for
+compatibility requirements. Agent private identity/supervisor keys never leave
+the agent machine.
+
+The server issues a 60-second, single-use challenge bound to the public-key
+fingerprint and observed source IP. A domain-separated signed check-in binds the
+nonce, identity, protocol version, display metadata and optional invitation.
+Challenges are consumed even on invalid proofs. Bounded per-IP/global request
+rates, challenge storage, pending requests, registry records and live invitations
+limit unauthenticated resource use. This is enrollment authentication, not a new
+encryption scheme or a replacement for TLS.
+
+The owner creates a ten-minute, single-use invitation through the existing
+authenticated/encrypted dashboard API. Only its digest and expiry enter the
+encrypted application configuration. Valid enrollment creates a pending record,
+never authorization to receive work. The owner compares the full terminal
+fingerprint and approves, denies or blocks the request. Approval requires a
+matching fingerprint and an unexpired pending request. Denial/expiry requires a
+fresh invitation; blocked/revoked identities cannot re-enroll. IP addresses are
+display metadata, not authority. Human comparison remains required: the API
+cannot prove the owner actually checked the physical machine.
+
+`agent_control` records live in the existing encrypted configuration and share
+its lock/read-modify-write transaction, preserving monitor history and other
+settings. Agent public keys and membership state survive restart; pending
+nonces/rate limits and presence do not. An approved signed check-in establishes
+presence for 45 seconds. Pending clients check in every 15 seconds; approved
+clients poll every five seconds.
+Heartbeat metadata is transient, not a disk-write every poll. Remote metadata is
+untrusted and rendered with safe text nodes. Invitations are never saved in
+browser storage and are hidden on navigation, expiry or session end.
+
+The normal LLM editor's target selector remains gated with
+`remote_execution: false`: approved agents are visible but disabled until the
+editor/routing integration is complete. Legacy definitions normalize to
+`execution_target: local`; validation and command construction reject non-local
+targets, with no local fallback.
+
+The wire format includes optional
+signed `capabilities` and `results` fields. A client advertises `operations_v1`
+only after a local `policy.json` validates. Pending/unapproved agents never
+receive operations. Approved, online, capable agents can receive one operation
+per check-in and return one signed result. Approved clients now poll every five
+seconds (pending clients remain at fifteen). The dedicated transport permits up
+to 256 KiB; the dashboard request/body limit remains 16 KiB.
+
+`agent_operations.py` is a bounded, in-memory queue, isolated by agent identity.
+Only fixed discovery/model-management verbs are accepted; there is no shell,
+host power action or arbitrary HTTP proxy. Every operation has a random ID,
+deadline and explicit queued/dispatched/terminal state. Retried delivery retains
+the same ID. Dispatched timeouts become unknown, not successful or silently
+retried. Dashboard restart drops outstanding work and memory-only results.
+Results from another agent cannot mutate an operation, and terminal results
+cannot be overwritten. Queue/result sizes and outstanding per-agent work are
+bounded.
+
+Agent-local policy is enforced by the companion runtime, not expanded by a
+dashboard request. This is not a sandbox: approved binaries run with the agent
+OS account's permissions. Resource inspection is exposed in Agents, and
+authenticated `/api/agents/<id>/operations` endpoints support explicit backend
+operations while normal editor targeting remains gated. Connection loss,
+revocation or client shutdown does not guarantee that running models stop.
+Server output may contain sensitive text; bounded results stay in main-server
+memory and are available only to the authenticated owner.
+
+Stats does not build, export or bundle the agent. The dashboard links to the
+companion's public GitHub Releases page using a normal external navigation
+(`noopener noreferrer`), without bearer/session keys or credential query strings.
+The former `/agent-client.zip` preview route is removed. Versions, CI, artifacts
+and runtime tests are owned by the companion repository; its protected master
+requires Windows and Ubuntu checks and releases its own tested merged SHA.
+Stats tests use synthetic wire peers and a shared serialization fixture, never
+cross-checkout imports. Existing root-level local controller/supervisor modules
+remain here because Stats still owns locally hosted LLMs.
+
 ## Troubleshooting and extension
 
 - If the dashboard shows “could not read database,” visit Configuration, check the absolute path and source database permissions. The app accepts `.db`, `.sqlite`, `.sqlite3`.

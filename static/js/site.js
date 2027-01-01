@@ -220,6 +220,10 @@ function expireSession(result) {
   if (!dialog.open) dialog.showModal();
 }
 function lockTab() {
+  clearAgentInvitation();
+  agentRecords=[];
+  agentResources.clear();
+  $("#agent-list")?.replaceChildren();
   token = null; stats = null; config = null;
   encPrivate = null; sessionKey = null; sessionKeyRaw = null;
   clearStoredSession();
@@ -2183,6 +2187,7 @@ function renderManagedCard(server){
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
   card.append(meta);
+  card.append(make("small","llm-hosted-on","Hosted on: This Machine"));
   if(server.metrics?.enabled||["running","starting"].includes(server.status)){
     const metrics=server.metrics||{};
     const values=metrics.values||{};
@@ -2687,12 +2692,14 @@ function collectLlmServerForm(){
   const invalid=[];
   const fail=(input,message)=>{problems.push(message);invalid.push(input);};
   const name=$("#llm-name").value.trim();
+  const executionTarget=$("#llm-execution-target").value;
   const executable=$("#llm-executable").value.trim();
   const modelPath=$("#llm-model").value.trim();
   const directory=$("#llm-model-directory").value.trim();
   const source=$("#llm-model-source").value;
   const host=$("#llm-host").value.trim();
   if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
+  if(executionTarget!=="local") fail($("#llm-execution-target"),"Remote agent execution is not enabled yet. Choose This Machine.");
   if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
   if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
   if(source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
@@ -2765,7 +2772,7 @@ function collectLlmServerForm(){
   if(bindHosts.some(value=>!["127.0.0.1","localhost","::1","[::1]"].includes(value))&&
      !window.confirm("This llama-server will listen beyond loopback. Other devices may reach its inference API, depending on your firewall and network. Continue with this host binding?"))
     throw Error("Server creation cancelled because the selected host is not loopback-only.");
-  return{name,executable,model_path:modelPath,model_source:source,model_directory:directory,
+  return{name,executable,execution_target:executionTarget,model_path:modelPath,model_source:source,model_directory:directory,
     download_model:source==="huggingface"&&$("#llm-download-model").checked,
     mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:env.result,
     enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
@@ -2774,6 +2781,7 @@ function openLlmServerDialog(server=null){
   editingServerId=server?.id||null;
   const form=$("#llm-server-form");
   form.reset();
+  refreshAgentTargets();
   clearLlmFormErrors();
   $("#llm-extra-args").replaceChildren();
   $("#llm-env-vars").replaceChildren();
@@ -2929,10 +2937,174 @@ async function importServerJson(file){
   await loadManagedServers();
 }
 
+let agentRecords=[];
+const agentResources=new Map();
+let agentLoading=false;
+let agentInvitationTimer=null;
+function clearAgentInvitation(){
+  clearTimeout(agentInvitationTimer);
+  agentInvitationTimer=null;
+  const code=$("#agent-invitation-code");
+  if(code) code.value="";
+  const container=$("#agent-invitation");
+  if(container) container.hidden=true;
+}
+function agentStatusLabel(agent){
+  return agent.status==="approved"?(agent.online?"Online":"Offline"):agent.status;
+}
+function refreshAgentTargets(){
+  const select=$("#llm-execution-target");
+  if(!select) return;
+  select.replaceChildren(llmOption("This Machine","local"));
+  for(const agent of agentRecords.filter(item=>item.status==="approved")){
+    const option=llmOption(`${agent.name} (${agent.ip}) — remote execution not enabled`,agent.id);
+    option.disabled=true;
+    select.append(option);
+  }
+  const add=llmOption("(+) Add agent in Agents dashboard","add-agent");
+  add.disabled=true;
+  select.append(add);
+  select.value="local";
+}
+async function agentAction(agent,action,button){
+  const approval=action==="approve";
+  const question=approval
+    ?`Compare this FULL fingerprint with the terminal on the machine you intended to add:\n\n${agent.id}\n\nApprove only if both fingerprints match. Do they match?`
+    :`${action==="deny"?"Deny":action==="block"?"Block":"Revoke"} access for ${agent.name} (${agent.ip})? This does not guarantee any running models stop.`;
+  if(!window.confirm(question)) return;
+  button.disabled=true;
+  try{
+    await api(`/api/agents/${encodeURIComponent(agent.id)}/${action}`,{
+      method:"POST",body:JSON.stringify(approval?{fingerprint:agent.id}:{})
+    });
+    await loadAgents();
+  }catch(error){text($("#agents-feedback"),error.message);}
+  finally{button.disabled=false;}
+}
+async function inspectAgentResources(agent,button){
+  button.disabled=true;
+  text($("#agents-feedback"),"Requesting approved resource information from the agent…");
+  try{
+    const operation=await api(`/api/agents/${agent.id}/operations`,{
+      method:"POST",body:JSON.stringify({name:"describe",payload:{}})
+    });
+    for(let attempt=0;attempt<65;attempt++){
+      if(!token||$("#view-agents").classList.contains("hidden")) return;
+      const state=await api(`/api/agents/${agent.id}/operations/${operation.id}`);
+      if(["succeeded","failed","unknown","expired"].includes(state.status)){
+        if(state.status!=="succeeded") throw Error(state.error||`Agent operation ${state.status}. No automatic retry was issued.`);
+        agentResources.set(agent.id,state.result);
+        await loadAgents();
+        text($("#agents-feedback"),"Agent-local resource policy received. The main server cannot expand these permissions.");
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    throw Error("Agent operation did not finish before its deadline. Inspect connection status before retrying.");
+  }catch(error){text($("#agents-feedback"),error.message);}
+  finally{button.disabled=false;}
+}
+function renderAgentCard(agent){
+  const card=make("article","panel agent-card");
+  card.append(make("span","agent-status",agentStatusLabel(agent)),make("h3","",agent.name));
+  card.append(make("p","",`${agent.ip} · ${agent.platform} · agent ${agent.version}`));
+  card.append(make("code","agent-fingerprint",agent.id));
+  card.append(make("p","",agent.last_seen?`Last seen: ${new Date(agent.last_seen*1000).toLocaleString()}`:"No approved heartbeat received yet."));
+  const actions=make("div","agent-actions");
+  const choices=agent.status==="pending"?[["Approve","approve"],["Deny","deny"],["Block","block"]]:
+    agent.status==="approved"?[["Revoke","revoke"],["Block","block"]]:
+    ["denied","expired","revoked"].includes(agent.status)?[["Block","block"]]:[];
+  for(const [label,action] of choices){
+    const button=make("button",action==="approve"?"primary":"secondary",label);
+    button.type="button";
+    button.addEventListener("click",()=>agentAction(agent,action,button));
+    actions.append(button);
+  }
+  if(agent.status==="approved"&&agent.online&&agent.capabilities?.includes("operations_v1")){
+    const inspect=make("button","secondary","Inspect resources");
+    inspect.type="button";
+    inspect.addEventListener("click",()=>inspectAgentResources(agent,inspect));
+    actions.append(inspect);
+  }
+  card.append(actions);
+  if(agentResources.has(agent.id)){
+    const details=make("pre","agent-resource-info");
+    details.textContent=JSON.stringify(agentResources.get(agent.id),null,2);
+    card.append(details);
+  }
+  return card;
+}
+async function loadAgents(){
+  if(agentLoading) return;
+  agentLoading=true;
+  try{
+    const result=await api("/api/agents");
+    if(!token) return;
+    text($("#agents-feedback"),"");
+    agentRecords=result.agents||[];
+    const list=$("#agent-list");
+    list.replaceChildren(...agentRecords.map(renderAgentCard));
+    if(!agentRecords.length) list.append(make("p","panel-description","No agents yet. Get the client from the companion repository and create an invitation to get started."));
+    const online=agentRecords.filter(item=>item.status==="approved"&&item.online).length;
+    const approved=agentRecords.filter(item=>item.status==="approved").length;
+    const pending=agentRecords.filter(item=>item.status==="pending").length;
+    text($("#agents-summary"),`${online} online · ${approved-online} offline · ${pending} awaiting approval`);
+    const bind=result.listener;
+    text($("#agents-listener"),bind?`Listener: ${bind.host}:${bind.port} (HTTPS)`:"Agent listener is disabled. Set its environment variables on the main server, then restart.");
+    $("#agents-invite").disabled=!bind;
+    const host=bind&&!["0.0.0.0","127.0.0.1"].includes(bind.host)?bind.host:"MAIN_PRIVATE_IP";
+    const url=`https://${host}:${bind?.port||48761}`;
+    text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --server ${url} --ca C:\\path\\to\\ca.crt --name GPU-PC`);
+    text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --server ${url} --ca /path/to/ca.crt --name HomeVault`);
+    refreshAgentTargets();
+  }catch(error){text($("#agents-feedback"),error.message);}
+  finally{agentLoading=false;}
+}
+function initAgents(){
+  $("#agents-refresh").addEventListener("click",loadAgents);
+  $("#agents-invite").addEventListener("click",async event=>{
+    const button=event.currentTarget;
+    button.disabled=true;
+    clearAgentInvitation();
+    try{
+      const invitation=await api("/api/agents/invitations",{method:"POST",body:"{}"});
+      if(!token) return;
+      $("#agent-invitation-code").value=invitation.code;
+      $("#agent-invitation").hidden=false;
+      text($("#agent-invitation-expiry"),`One use · expires ${new Date(invitation.expires_at*1000).toLocaleTimeString()}. Leaving this page hides the code.`);
+      agentInvitationTimer=setTimeout(clearAgentInvitation,Math.max(0,invitation.expires_at*1000-Date.now()));
+    }catch(error){text($("#agents-feedback"),error.message);}
+    finally{button.disabled=false;}
+  });
+  const tabs=[...document.querySelectorAll("[data-agent-os]")];
+  const select=selected=>{
+    for(const tab of tabs){
+      const active=tab===selected;
+      tab.setAttribute("aria-selected",String(active));
+      tab.tabIndex=active?0:-1;
+      $("#agent-guide-"+tab.dataset.agentOs).hidden=!active;
+    }
+  };
+  tabs.forEach((tab,index)=>{
+    tab.addEventListener("click",()=>select(tab));
+    tab.addEventListener("keydown",event=>{
+      if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+      event.preventDefault();
+      const target=event.key==="Home"?tabs[0]:event.key==="End"?tabs[tabs.length-1]:
+        tabs[(index+(event.key==="ArrowRight"?1:tabs.length-1))%tabs.length];
+      select(target);target.focus();
+    });
+  });
+  $("#llm-open-agents").addEventListener("click",()=>$("#llm-server-dialog").close());
+  setInterval(()=>{
+    if(token&&!document.hidden&&!$("#view-agents").classList.contains("hidden")) loadAgents();
+  },15000);
+}
 function view(name) {
+  if(name!=="agents") clearAgentInvitation();
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
-  const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",config:"Configuration",changelog:"Changelog"};
+  const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",agents:"Agents",config:"Configuration",changelog:"Changelog"};
   text($("#breadcrumb"),labels[name]||name);
   closeSidebar();
   if(name==="config") configTab(sessionStorage.getItem("stats.config-tab")||"data",false);
@@ -2943,6 +3115,7 @@ function view(name) {
     loadServers();
   }
   if(name==="changelog") ensureChangelogFeed();
+  if(name==="agents") loadAgents();
   if(name==="dashboard") syncCalendarScroll();
   window.scrollTo({top:0,behavior:"smooth"});
 }
@@ -3028,6 +3201,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#auth-form").addEventListener("submit",authenticate);
   initCaOnboarding();
+  initAgents();
   const trustHelp = $("#trust-help");
   const setTrustHelp = open => {
     trustHelp.setAttribute("aria-expanded",String(open));
