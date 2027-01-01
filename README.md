@@ -245,8 +245,15 @@ The **Agents** sidebar page links to the independently released
 [OpenCode-Stats-agent](https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest)
 and provides Windows/Ubuntu instructions, one-use invitations,
 **Approve / Deny / Block**, revocation and live presence.
-Configured agents also support **Inspect resources** and
-policy-restricted backend model operations. The normal LLM editor's remote
+Configured agents also support **Inspect resources**, **Refresh models**, and
+owned-model **Start / Stop / Restart / Disable / Remove definition** controls.
+These require an approved, online, locally configured agent. Snapshots are
+timestamped, not live state; actions clear the old snapshot and require an
+explicit refresh afterwards. Removing a definition never deletes model files.
+Failed, expired, uncertain or lost replies are not automatically retried; inspect
+model state before issuing another action. Leaving Agents stops waiting in the
+browser, not an operation already accepted by the agent.
+The normal LLM editor's remote
 execution choices remain disabled until target routing is complete; existing
 managed LLM cards continue to run on **This Machine**, with no remote-to-local fallback.
 

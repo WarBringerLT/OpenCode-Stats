@@ -223,6 +223,10 @@ function lockTab() {
   clearAgentInvitation();
   agentRecords=[];
   agentResources.clear();
+  agentModelSnapshots.clear();
+  agentMessages.clear();
+  agentBusy.clear();
+  agentUiEpoch++;
   $("#agent-list")?.replaceChildren();
   token = null; stats = null; config = null;
   encPrivate = null; sessionKey = null; sessionKeyRaw = null;
@@ -2951,6 +2955,10 @@ async function importServerJson(file){
 
 let agentRecords=[];
 const agentResources=new Map();
+const agentModelSnapshots=new Map();
+const agentMessages=new Map();
+const agentBusy=new Set();
+let agentUiEpoch=0;
 let agentLoading=false;
 let agentInvitationTimer=null;
 function clearAgentInvitation(){
@@ -2989,32 +2997,111 @@ async function agentAction(agent,action,button){
     await api(`/api/agents/${encodeURIComponent(agent.id)}/${action}`,{
       method:"POST",body:JSON.stringify(approval?{fingerprint:agent.id}:{})
     });
+    agentResources.delete(agent.id);
+    agentModelSnapshots.delete(agent.id);
+    agentMessages.delete(agent.id);
     await loadAgents();
   }catch(error){text($("#agents-feedback"),error.message);}
   finally{button.disabled=false;}
 }
-async function inspectAgentResources(agent,button){
-  button.disabled=true;
-  text($("#agents-feedback"),"Requesting approved resource information from the agent…");
-  try{
-    const operation=await api(`/api/agents/${agent.id}/operations`,{
-      method:"POST",body:JSON.stringify({name:"describe",payload:{}})
-    });
-    for(let attempt=0;attempt<65;attempt++){
-      if(!token||$("#view-agents").classList.contains("hidden")) return;
-      const state=await api(`/api/agents/${agent.id}/operations/${operation.id}`);
-      if(["succeeded","failed","unknown","expired"].includes(state.status)){
-        if(state.status!=="succeeded") throw Error(state.error||`Agent operation ${state.status}. No automatic retry was issued.`);
-        agentResources.set(agent.id,state.result);
-        await loadAgents();
-        text($("#agents-feedback"),"Agent-local resource policy received. The main server cannot expand these permissions.");
-        return;
-      }
-      await new Promise(resolve=>setTimeout(resolve,1000));
+function agentCanOperate(agent){
+  return agent.status==="approved"&&agent.online&&agent.capabilities?.includes("operations_v1");
+}
+function agentUiCurrent(epoch){
+  return Boolean(token)&&epoch===agentUiEpoch&&!$("#view-agents").classList.contains("hidden");
+}
+async function requestAgentOperation(agentId,name,payload,active){
+  if(!active()) return null;
+  const base=`/api/agents/${encodeURIComponent(agentId)}/operations`;
+  const send=async(url,options)=>{
+    try{return await api(url,options);}
+    catch(error){
+      throw Error(`${error.message} Operation outcome may be uncertain. No automatic retry was issued; inspect model state before another action.`);
     }
-    throw Error("Agent operation did not finish before its deadline. Inspect connection status before retrying.");
-  }catch(error){text($("#agents-feedback"),error.message);}
-  finally{button.disabled=false;}
+  };
+  // Submit ONCE. A failed/lost reply is not permission to retry a side effect.
+  const operation=await send(base,{method:"POST",body:JSON.stringify({name,payload})});
+  for(let attempt=0;attempt<65;attempt++){
+    if(!active()) return null;
+    const state=await send(`${base}/${encodeURIComponent(operation.id)}`);
+    if(!active()) return null;
+    if(["succeeded","failed","unknown","expired"].includes(state.status)){
+      if(state.status!=="succeeded")
+        throw Error(`${state.error||`Agent operation ${state.status}.`} No automatic retry was issued; inspect model state before another action.`);
+      return state.result;
+    }
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  throw Error("Agent operation did not finish before its deadline. No automatic retry was issued; inspect connection and model state.");
+}
+async function inspectAgent(agent,kind,button){
+  if(!agentCanOperate(agent)||agentBusy.has(agent.id)) return;
+  const epoch=agentUiEpoch;
+  const active=()=>agentUiCurrent(epoch);
+  agentBusy.add(agent.id);
+  button.disabled=true;
+  agentMessages.set(agent.id,kind==="snapshot"?"Requesting model state…":"Requesting local resource policy…");
+  try{
+    const result=await requestAgentOperation(agent.id,kind,{},active);
+    if(!active()||result===null) return;
+    if(kind==="snapshot"){
+      if(!Array.isArray(result?.servers)||result.servers.length>32) throw Error("Invalid model snapshot from agent.");
+      agentModelSnapshots.set(agent.id,{servers:result.servers,at:Date.now()});
+      agentMessages.set(agent.id,"Model snapshot received. This is not live state; refresh before making another decision.");
+    }else{
+      agentResources.set(agent.id,result);
+      agentMessages.set(agent.id,"Agent-local policy received. The main server cannot expand these permissions.");
+    }
+  }catch(error){
+    if(active()) agentMessages.set(agent.id,error.message);
+  }finally{
+    if(epoch===agentUiEpoch) agentBusy.delete(agent.id);
+    button.disabled=false;
+    if(active()) await loadAgents();
+  }
+}
+async function agentModelAction(agent,server,action,button){
+  if(!agentCanOperate(agent)||agentBusy.has(agent.id)) return;
+  if(!agentModelSnapshots.get(agent.id)?.servers.some(item=>item?.id===server.id)) return;
+  if(!["start","stop","restart","disable","remove"].includes(action)) return;
+  const suffix=action==="remove"?" Only the definition is removed; model files are never deleted.":"";
+  if(!window.confirm(`${action[0].toUpperCase()+action.slice(1)} "${server.name||server.id}" on ${agent.name} (${agent.ip})?${suffix}`)) return;
+  const epoch=agentUiEpoch;
+  const active=()=>agentUiCurrent(epoch);
+  agentBusy.add(agent.id);
+  agentModelSnapshots.delete(agent.id);
+  agentMessages.set(agent.id,`${action} requested. Waiting for the agent; no automatic retry will be issued.`);
+  button.disabled=true;
+  try{
+    await requestAgentOperation(agent.id,action,{server_id:server.id},active);
+    if(!active()) return;
+    agentMessages.set(agent.id,`${action} acknowledged by agent. Refresh models to inspect the current state.`);
+  }catch(error){
+    if(active()) agentMessages.set(agent.id,error.message);
+  }finally{
+    if(epoch===agentUiEpoch) agentBusy.delete(agent.id);
+    button.disabled=false;
+    if(active()) await loadAgents();
+  }
+}
+function renderAgentModel(agent,server){
+  const model=make("section","agent-model");
+  model.append(make("h4","",server.name||server.id||"Unnamed model"));
+  model.append(make("p","",`Hosted on: ${agent.ip} · Snapshot state: ${server.status||"unknown"}`));
+  const filename=String(server.model_path||"").replace(/\\/g,"/").split("/").pop();
+  model.append(make("p","",filename||"No model path reported"));
+  if(server.error) model.append(make("p","llm-error",server.error));
+  const actions=make("div","agent-actions");
+  for(const [label,action] of [["Start","start"],["Stop","stop"],["Restart","restart"],["Disable","disable"],["Remove definition","remove"]]){
+    const button=make("button","secondary",label);
+    button.type="button";
+    button.disabled=!agentCanOperate(agent)||agentBusy.has(agent.id)||
+      typeof server.id!=="string"||!/^[A-Za-z0-9_-]{1,64}$/.test(server.id);
+    button.addEventListener("click",()=>agentModelAction(agent,server,action,button));
+    actions.append(button);
+  }
+  model.append(actions);
+  return model;
 }
 function renderAgentCard(agent){
   const card=make("article","panel agent-card");
@@ -3032,26 +3119,42 @@ function renderAgentCard(agent){
     button.addEventListener("click",()=>agentAction(agent,action,button));
     actions.append(button);
   }
-  if(agent.status==="approved"&&agent.online&&agent.capabilities?.includes("operations_v1")){
+  if(agentCanOperate(agent)){
     const inspect=make("button","secondary","Inspect resources");
     inspect.type="button";
-    inspect.addEventListener("click",()=>inspectAgentResources(agent,inspect));
+    inspect.disabled=agentBusy.has(agent.id);
+    inspect.addEventListener("click",()=>inspectAgent(agent,"describe",inspect));
     actions.append(inspect);
+    const models=make("button","secondary","Refresh models");
+    models.type="button";
+    models.disabled=agentBusy.has(agent.id);
+    models.addEventListener("click",()=>inspectAgent(agent,"snapshot",models));
+    actions.append(models);
   }
   card.append(actions);
-  if(agentResources.has(agent.id)){
+  if(agentMessages.has(agent.id)) card.append(make("p","agent-operation-message",agentMessages.get(agent.id)));
+  if(agent.status==="approved"&&agentResources.has(agent.id)){
     const details=make("pre","agent-resource-info");
     details.textContent=JSON.stringify(agentResources.get(agent.id),null,2);
     card.append(details);
+  }
+  if(agent.status==="approved"&&agentModelSnapshots.has(agent.id)){
+    const snapshot=agentModelSnapshots.get(agent.id);
+    card.append(make("p","",`Model snapshot: ${new Date(snapshot.at).toLocaleString()}. Connection loss/revocation does not guarantee models stop.`));
+    if(!snapshot.servers.length) card.append(make("p","","No model definitions are owned by this agent."));
+    for(const server of snapshot.servers){
+      if(server&&typeof server==="object"&&!Array.isArray(server)) card.append(renderAgentModel(agent,server));
+    }
   }
   return card;
 }
 async function loadAgents(){
   if(agentLoading) return;
   agentLoading=true;
+  const requestToken=token;
   try{
     const result=await api("/api/agents");
-    if(!token) return;
+    if(!token||token!==requestToken) return;
     text($("#agents-feedback"),"");
     agentRecords=result.agents||[];
     const list=$("#agent-list");
@@ -3069,7 +3172,7 @@ async function loadAgents(){
     text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --server ${url} --ca C:\\path\\to\\ca.crt --name GPU-PC`);
     text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --server ${url} --ca /path/to/ca.crt --name HomeVault`);
     refreshAgentTargets();
-  }catch(error){text($("#agents-feedback"),error.message);}
+  }catch(error){if(token&&token===requestToken) text($("#agents-feedback"),error.message);}
   finally{agentLoading=false;}
 }
 function initAgents(){
@@ -3113,7 +3216,11 @@ function initAgents(){
   },15000);
 }
 function view(name) {
-  if(name!=="agents") clearAgentInvitation();
+  if(name!=="agents"){
+    clearAgentInvitation();
+    agentUiEpoch++;
+    agentBusy.clear();
+  }
   document.querySelectorAll(".view").forEach(item=>item.classList.toggle("hidden",item.id !== "view-"+name));
   document.querySelectorAll(".nav-item[data-view]").forEach(item=>item.classList.toggle("active",item.dataset.view===name));
   const labels={dashboard:"Overview",projects:"Projects & sessions",models:"Models & tokens",servers:"LLM servers",agents:"Agents",config:"Configuration",changelog:"Changelog"};

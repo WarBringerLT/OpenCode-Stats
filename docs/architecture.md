@@ -303,6 +303,17 @@ revocation or client shutdown does not guarantee that running models stop.
 Server output may contain sensitive text; bounded results stay in main-server
 memory and are available only to the authenticated owner.
 
+Agents exposes on-demand model snapshots and fixed owned-model lifecycle
+controls through that same operation API. It does not introduce a command proxy
+or bypass local policy. Each action submits once, requires confirmation, clears
+the old snapshot and reports terminal failure/uncertainty without automatic
+retry. A subsequent explicit snapshot is required before more model controls are
+shown. Snapshot timestamps remain visible offline and their controls are disabled.
+Navigation/session generations suppress late operation-result rendering; leaving
+the view does not cancel already accepted work. Sign-out clears resource/model
+caches, operation messages and busy state. The async UI regression suite is
+`node tests/test_agent_ui.js`.
+
 Stats does not build, export or bundle the agent. The dashboard links to the
 companion's public GitHub Releases page using a normal external navigation
 (`noopener noreferrer`), without bearer/session keys or credential query strings.

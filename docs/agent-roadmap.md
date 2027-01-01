@@ -27,6 +27,8 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 
 ## 3. Normal LLM editor and cards
 
+- [x] Interim Agents controls for agent-owned model snapshots and fixed lifecycle
+      actions, with explicit confirmation, no replay and offline gating.
 - [ ] Load approved agent choices when opening the editor, not only after Agents.
 - [ ] Enable eligible targets with agent name/IP and retain unavailable saved targets.
 - [ ] Route resource discovery, folder/model browsing and executable inspection by host.

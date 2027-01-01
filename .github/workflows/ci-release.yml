@@ -33,6 +33,7 @@ jobs:
         run: |
           node --check static/js/site.js
           node tests/test_charts.js
+          node tests/test_agent_ui.js
 
   auto-merge-owner-pr:
     name: Auto-merge owner PR
