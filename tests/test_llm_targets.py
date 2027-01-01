@@ -35,6 +35,19 @@ class TargetPartitionTests(unittest.TestCase):
         self.assertEqual(result["metrics"], {"enabled": False, "values": {}})
         self.assertEqual(unavailable_snapshot(definition, [])["hosted_on"], "Unavailable agent")
 
+    def test_sync_state_is_reported_verbatim_and_never_inferred(self):
+        definition = {"id": "remote", "execution_target": "a" * 64}
+        agents = [{"id": "a" * 64, "ip": "192.168.1.50"}]
+        # Without tracker state the snapshot says nothing about delivery...
+        self.assertIsNone(unavailable_snapshot(definition, agents)["sync"])
+        # ...and with it, the recorded state rides through unchanged: a pending
+        # delivery is never presented as applied, and process state stays unknown.
+        sync = {"state": "pending", "operation": "op-1", "error": "", "at": 1.0}
+        result = unavailable_snapshot(definition, agents, sync)
+        self.assertEqual(result["sync"], sync)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIsNone(result["pid"])
+
 
 class HostIsolationTests(unittest.TestCase):
     credentials = fixtures.DashboardTests.credentials

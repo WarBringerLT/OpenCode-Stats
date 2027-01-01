@@ -32,7 +32,10 @@ class OperationBroker:
             key: item for key, item in self.operations.items()
             if item["status"] not in TERMINAL or item["expires_at"] + 600 > now}
 
-    def submit(self, agent_id, name, payload):
+    def submit(self, agent_id, name, payload, meta=None):
+        """Queue one operation. Optional dashboard-side metadata (e.g. sync
+        generation and definition ids) is stored and returned in snapshots but
+        never forwarded to the agent: exchange() sends only id/name/payload."""
         self.expire()
         if not isinstance(name, str) or name not in OPERATIONS or not isinstance(payload, dict):
             raise ValueError("Unsupported agent operation.")
@@ -53,6 +56,8 @@ class OperationBroker:
             "payload": deepcopy(payload), "created_at": time.time(),
             "expires_at": time.time() + 60, "status": "queued",
         }
+        if meta is not None:
+            operation["meta"] = deepcopy(meta)
         self.operations[operation_id] = operation
         return self.snapshot(agent_id, operation_id)
 

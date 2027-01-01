@@ -34,7 +34,9 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request, send_file
 
 from analytics import read_day, read_stats
-from agent_control import AgentError, AgentRegistry, create_agent_transport
+from agent_control import ONLINE_TTL, AgentError, AgentRegistry, create_agent_transport
+from agent_definitions import (host_candidates, is_remote_target, validate_remote_definition,
+                               wire_definition)
 from llm_targets import is_local, local_servers, unavailable_snapshot
 from llama_server_controller import (LlamaServerController, find_llama_server_executable,
                                      inspect_llama_executable, validate_server)
@@ -484,6 +486,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 save_config(acc[3], config)
             return jsonify(result)
 
+    app.extensions["agent_registry"] = agent_registry
     app.extensions["agent_transport"] = create_agent_transport(agent_registry, agent_transaction)
 
     @app.errorhandler(AgentError)
@@ -581,8 +584,11 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
 
     def llama_server_snapshot(config: dict) -> list[dict]:
         agents = agent_registry.snapshot(config)
+        # Surface expired/lost deliveries as unknown on read paths; never replay.
+        agent_registry.refresh_sync(config)
+        tracker = agent_registry.sync_tracker(config)
         return [llama_controller.snapshot(server, log_limit=0) if is_local(server)
-                else unavailable_snapshot(server, agents)
+                else unavailable_snapshot(server, agents, tracker.snapshot(server.get("id")))
                 for server in config.get("llama_servers", [])]
 
     def llama_server_metrics_snapshot(config: dict) -> list[dict]:
@@ -1613,9 +1619,133 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         except (ValueError, OSError) as exc:
             return fail(str(exc), 400)
 
+    # ---- Remote target routing (host-aware definitions) -------------------
+    # Desired-state changes for a saved remote target are delivered as the
+    # FULL per-host set through the existing operation queue, always after the
+    # definition change is persisted. Queued/dispatched is never proof of
+    # applied state; the sync tracker records pending/applied/failed/unknown.
+
+    def remote_target_problem(config, target):
+        """Fail-closed gate before any remote change: the target must be an
+        approved, online, operation-capable agent. Presence and capability are
+        in-memory, so restarts, revocation, blocking and disconnection all
+        fail closed instead of queueing work or falling back to local."""
+        record = agent_registry.state(config)["agents"].get(target)
+        if record is None or record["status"] != "approved":
+            return "The target agent is not approved. No remote change was saved."
+        presence = agent_registry.presence.get(target)
+        if (presence is None
+                or not 0 <= time.time() - presence.get("last_seen", 0) < ONLINE_TTL
+                or "operations_v1" not in presence.get("capabilities", [])):
+            return ("The target agent must be online and operation-capable. "
+                    "No remote change was saved.")
+        return None
+
+    def host_port_conflict(candidates):
+        """First enabled-port collision within one host's candidate set. The
+        same port on different hosts is fine; the agent re-checks on its own
+        OS before applying anything."""
+        seen = set()
+        for item in candidates:
+            if item.get("enabled", True) is not True:
+                continue
+            port = (item.get("args") or {}).get("port", 8080)
+            if isinstance(port, int) and not isinstance(port, bool):
+                if port in seen:
+                    return port
+                seen.add(port)
+        return None
+
+    def reconcile_payload(config, target, servers):
+        """The complete desired set for one host — never a single edited model."""
+        return {"servers": [wire_definition(item) for item in host_candidates(servers, target)],
+                "manager": config.get("llm_manager") or {}}
+
+    def payload_too_large(payload):
+        return len(json.dumps(payload, allow_nan=False).encode("utf-8")) > 64_000
+
+    def queue_host_reconcile(target, payload, tracker, generation, definition_ids):
+        """Queue the delivery AFTER the caller persisted config. Returns
+        (operation, None) on success, (None, error) when the queue refuses."""
+        try:
+            operation = agent_registry.broker.submit(
+                target, "reconcile", payload,
+                meta={"definition_ids": list(definition_ids), "generation": generation})
+        except ValueError as exc:
+            return None, str(exc)
+        # The reconcile delivers the whole host set, so its result confirms
+        # every listed definition; only definitions marked pending are shown
+        # as outstanding until the agent reports back.
+        tracker.note_queued(target, operation["id"], generation, list(definition_ids))
+        return operation, None
+
+    def mark_delivery_failed(config, acc, target, generation, definition_ids, error):
+        """Persisted but undeliverable: record the failure through the same
+        generation-gated result path used for agent outcomes, so a refused
+        queue never leaves a definition stuck pending. The sentinel operation
+        is never dispatched; refresh_sync leaves terminal states alone."""
+        tracker = agent_registry.sync_tracker(config)
+        sentinel = f"unqueued-{generation}-{secrets.token_hex(6)}"
+        tracker.note_queued(target, sentinel, generation, list(definition_ids))
+        tracker.note_result(target, sentinel, "failed", error)
+        config["agent_sync"] = tracker.to_state()
+        save_config(acc[3], config)
+
+    def remote_llm_server_create(body, target):
+        if not is_remote_target(target):
+            return fail("Remote execution targets must be an approved agent identity.", 400)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            problem = remote_target_problem(config, target)
+            if problem is not None:
+                return fail(problem, 409)
+            try:
+                clean = validate_remote_definition(
+                    {**body, "execution_target": target}, target)
+            except (ValueError, TypeError) as exc:
+                return fail(str(exc), 400)
+            clean["id"] = secrets.token_urlsafe(12)
+            servers = list(config.get("llama_servers", []))
+            if len(servers) >= 32:
+                return fail("You can configure up to 32 LLM servers.", 400)
+            if any(item["name"].casefold() == clean["name"].casefold() for item in servers):
+                return fail("An LLM server with that name already exists.", 400)
+            conflict = host_port_conflict([*host_candidates(servers, target), clean])
+            if conflict is not None:
+                return fail(f"Another enabled model on this host already uses port {conflict}.", 400)
+            payload = reconcile_payload(config, target, [*servers, clean])
+            if payload_too_large(payload):
+                return fail("The full host model set is too large to deliver in one update.", 400)
+            servers.append(clean)
+            config["llama_servers"] = servers
+            sync_managed_endpoints(config)
+            if len(config["servers"]) > 64:
+                return fail("Use at most 64 endpoints including managed servers.", 400)
+            tracker = agent_registry.sync_tracker(config)
+            # "servers" already includes the new definition; the reconcile
+            # delivers the whole host set, so its result confirms every entry.
+            delivered = [item["id"] for item in host_candidates(servers, target)]
+            tracker.note_persisted(target, [clean["id"]])
+            generation = tracker.generation(target)
+            config["agent_sync"] = tracker.to_state()
+            save_config(acc[3], config)
+            operation, error = queue_host_reconcile(target, payload, tracker, generation, delivered)
+            if operation is None:
+                # Persisted but undeliverable: record the failure instead of
+                # pretending the host received anything.
+                mark_delivery_failed(config, acc, target, generation, delivered, error)
+                return fail(error, 503)
+            sync = tracker.snapshot(clean["id"])
+        return jsonify({"server": unavailable_snapshot(
+            clean, agent_registry.snapshot(config), sync), "sync": sync}), 201
+
     @app.post("/api/llm-servers")
     def llama_servers_create():
         body = g.payload
+        requested = body.get("execution_target", "local") if isinstance(body, dict) else "local"
+        if requested != "local":
+            return remote_llm_server_create(body, requested)
         try:
             clean = validate_server(body)
         except (ValueError, TypeError) as exc:
@@ -1642,9 +1772,69 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         result = llama_controller.snapshot(clean)
         return jsonify({"server": result}), 201
 
+    def remote_llm_server_update(server_id, body, target):
+        if not is_remote_target(target):
+            return fail("Remote execution targets must be an approved agent identity.", 400)
+        with lock:
+            acc = account()
+            config = get_config(acc[3])
+            servers = list(config.get("llama_servers", []))
+            index = next((i for i, item in enumerate(servers) if item["id"] == server_id), None)
+            if index is None:
+                return fail("LLM server not found.", 404)
+            previous = servers[index]
+            if previous.get("execution_target", "local") not in ("local", target):
+                # Moving a saved definition between execution hosts (remote to
+                # a different agent, or remote back to local) is not enabled
+                # yet; the old host must be stopped explicitly first.
+                return fail("Moving a saved definition between execution hosts is not enabled "
+                            "yet. No change was saved.", 409)
+            problem = remote_target_problem(config, target)
+            if problem is not None:
+                return fail(problem, 409)
+            try:
+                clean = validate_remote_definition(
+                    {**body, "id": server_id, "execution_target": target}, target)
+            except (ValueError, TypeError) as exc:
+                return fail(str(exc), 400)
+            if any(i != index and item["name"].casefold() == clean["name"].casefold()
+                   for i, item in enumerate(servers)):
+                return fail("An LLM server with that name already exists.", 400)
+            updated = [clean if item["id"] == server_id else item for item in servers]
+            conflict = host_port_conflict(host_candidates(updated, target))
+            if conflict is not None:
+                return fail(f"Another enabled model on this host already uses port {conflict}.", 400)
+            payload = reconcile_payload(config, target, updated)
+            if payload_too_large(payload):
+                return fail("The full host model set is too large to deliver in one update.", 400)
+            servers[index] = clean
+            config["llama_servers"] = servers
+            sync_managed_endpoints(config)
+            if len(config["servers"]) > 64:
+                return fail("Use at most 64 endpoints including managed servers.", 400)
+            tracker = agent_registry.sync_tracker(config)
+            delivered = [item["id"] for item in host_candidates(updated, target)]
+            tracker.note_persisted(target, [server_id])
+            generation = tracker.generation(target)
+            config["agent_sync"] = tracker.to_state()
+            save_config(acc[3], config)
+            operation, error = queue_host_reconcile(target, payload, tracker, generation, delivered)
+            if operation is None:
+                mark_delivery_failed(config, acc, target, generation, delivered, error)
+                return fail(error, 503)
+            sync = tracker.snapshot(server_id)
+        if previous.get("execution_target", "local") == "local":
+            # The definition no longer runs on this machine; stop what it owned.
+            llama_controller.stop(previous)
+        return jsonify({"server": unavailable_snapshot(
+            clean, agent_registry.snapshot(config), sync), "sync": sync})
+
     @app.put("/api/llm-servers/<server_id>")
     def llama_servers_update(server_id: str):
         body = g.payload
+        requested = body.get("execution_target", "local") if isinstance(body, dict) else "local"
+        if requested != "local":
+            return remote_llm_server_update(server_id, body, requested)
         try:
             clean = validate_server({**body, "id": server_id})
         except (ValueError, TypeError) as exc:
@@ -1726,6 +1916,35 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             view_func=bind_llama_action(action_name), methods=["POST"],
         )
 
+    def remote_llm_server_delete(server_id, server, config, acc, servers):
+        target = server.get("execution_target")
+        if not is_remote_target(target):
+            # A malformed saved identity can never be resolved to an agent;
+            # fail closed without removing anything.
+            return fail("The saved target is not a valid agent identity. No definition was removed.", 409)
+        problem = remote_target_problem(config, target)
+        if problem is not None:
+            return fail(problem, 409)
+        remaining = [item for item in servers if item["id"] != server_id]
+        payload = reconcile_payload(config, target, remaining)
+        if payload_too_large(payload):
+            return fail("The full host model set is too large to deliver in one update.", 400)
+        config["llama_servers"] = remaining
+        sync_managed_endpoints(config)
+        tracker = agent_registry.sync_tracker(config)
+        # Bump the agent's generation so an in-flight result for an older
+        # delivery cannot mark the removed definition's state afterwards.
+        tracker.note_persisted(target, [])
+        generation = tracker.generation(target)
+        config["agent_sync"] = tracker.to_state()
+        save_config(acc[3], config)
+        operation, error = queue_host_reconcile(
+            target, payload, tracker, generation,
+            [item["id"] for item in host_candidates(remaining, target)])
+        if operation is None:
+            return fail(error, 503)
+        return jsonify({"ok": True, "operation": operation["id"]})
+
     @app.delete("/api/llm-servers/<server_id>")
     def llama_servers_delete(server_id: str):
         with lock:
@@ -1736,7 +1955,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             if server is None:
                 return fail("LLM server not found.", 404)
             if not is_local(server):
-                return fail("Remote target routing is not enabled. No definition was removed.", 409)
+                return remote_llm_server_delete(server_id, server, config, acc, servers)
             remaining = [item for item in servers if item["id"] != server_id]
             config["llama_servers"] = remaining
             sync_managed_endpoints(config)

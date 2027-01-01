@@ -10,8 +10,12 @@ def local_servers(servers):
     return [server for server in servers if is_local(server)]
 
 
-def unavailable_snapshot(server, agents):
-    """Do not infer process state or contact another host for a saved target."""
+def unavailable_snapshot(server, agents, sync=None):
+    """Do not infer process state or contact another host for a saved target.
+
+    ``sync`` carries the dashboard-side delivery state ({state, operation,
+    error, at} or None) for the saved definition; queued/dispatched is never
+    proof of applied state."""
     target = server.get("execution_target")
     agent = next((item for item in agents if item["id"] == target), None)
     hosted_on = agent["ip"] if agent else "Unavailable agent"
@@ -25,4 +29,5 @@ def unavailable_snapshot(server, agents):
         "standby_pending": False,
         "standby_error": "",
         "error": "Remote target routing is not enabled. No local execution was attempted.",
+        "sync": sync,
     }

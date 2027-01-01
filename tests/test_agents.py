@@ -16,9 +16,11 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from agent_protocol import MAX_BODY, encode, identity, message, verify
 from agent_control import AgentError, AgentRegistry, MAX_AGENTS, MAX_PENDING
+from agent_sync import RESTART_ERROR
 from agent_listener import agent_access
 from app import create_app
 from llama_server_controller import build_command, validate_server
@@ -463,6 +465,453 @@ class AgentIntegrationTests(unittest.TestCase):
                 process.kill()
                 process.communicate(timeout=5)
             tls_fixtures.stop_test_supervisor(self.folder / "app")
+
+
+class RemoteRoutingTests(unittest.TestCase):
+    """Route-level regressions for host-aware definitions: remote targets are
+    validated without local filesystem semantics, scoped per host, routed
+    asynchronously as FULL host-set reconciles, persisted before delivery and
+    fail closed. Queued/dispatched is never proof of applied state."""
+
+    credentials = fixtures.DashboardTests.credentials
+    challenge = fixtures.DashboardTests.challenge
+    setup = fixtures.DashboardTests.setup
+
+    def setUp(self):
+        fixtures.DashboardTests.setUp(self)
+        self.app = create_app(self.folder / "app", enable_monitor=False,
+                              active_agent_access={"host": "127.0.0.1", "port": 48762})
+        self.app.testing = True
+        self.client = self.app.test_client()
+        self.transport = self.app.extensions["agent_transport"].test_client()
+        self.key = Ed25519PrivateKey.generate()
+        self.registry = self.app.extensions["agent_registry"]
+
+    def post(self, path, body):
+        return self.transport.post(path, json=body, base_url="https://127.0.0.1:48762")
+
+    def enroll(self, session, key):
+        status, invitation = session.post("/api/agents/invitations")
+        self.assertEqual(status, 200)
+        nonce = self.post("/agent/v1/challenge", {"public_key": public(key)}).json["nonce"]
+        response = self.post("/agent/v1/check-in", signed(key, nonce, invitation=invitation["code"]))
+        self.assertEqual(response.status_code, 200)
+        return response.json["id"], invitation
+
+    def online_agent(self, session, key=None):
+        """Enroll, approve and check in an operation-capable agent; return its id."""
+        key = key or self.key
+        key_id, _ = self.enroll(session, key)
+        self.assertEqual(session.post(f"/api/agents/{key_id}/approve", {"fingerprint": key_id})[0], 200)
+        nonce = self.post("/agent/v1/challenge", {"public_key": public(key)}).json["nonce"]
+        response = self.post("/agent/v1/check-in",
+                             signed(key, nonce, capabilities=["operations_v1"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["status"], "approved")
+        return key_id
+
+    def check_in(self, session, key, results=()):
+        nonce = self.post("/agent/v1/challenge", {"public_key": public(key)}).json["nonce"]
+        response = self.post("/agent/v1/check-in", signed(
+            key, nonce, capabilities=["operations_v1"], results=list(results)))
+        self.assertEqual(response.status_code, 200)
+        return response.json
+
+    def remote_body(self, name, port, **extra):
+        # Port lives ONLY in args (the agent policy reads args["port"]); a
+        # top-level port in the body is ignored, exactly like local validate_server.
+        return {"name": name, "executable": "/usr/bin/llama-server",
+                "model_path": "/srv/models/model.gguf", "host": "127.0.0.1",
+                "args": {"port": port}, **extra}
+
+    def listings(self, session):
+        return session.get("/api/llm-servers")[1]["servers"]
+
+    def queued_reconciles(self):
+        return [item for item in self.registry.broker.operations.values()
+                if item["name"] == "reconcile"]
+
+    def test_remote_create_persists_port_in_args_and_queues_full_host_set(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        # A top-level port is ignored; the user port rides in args only.
+        status, created = session.post("/api/llm-servers", {
+            **self.remote_body("Host model", 9101, execution_target=key_id), "port": 1})
+        self.assertEqual(status, 201, created)
+        server = created["server"]
+        saved = next(item for item in self.listings(session) if item["id"] == server["id"])
+        self.assertEqual(saved["execution_target"], key_id)
+        self.assertEqual(saved["args"]["port"], 9101)
+        # DEFAULT_ARGS are merged into the stored args, exactly like validate_server.
+        self.assertEqual(saved["args"]["ctx-size"], 65536)
+        self.assertEqual(saved["args"]["parallel"], 1)
+        self.assertNotIn("port", saved)  # no top-level port on the stored definition
+        self.assertEqual(created["sync"]["state"], "pending")
+        self.assertEqual(saved["sync"]["state"], "pending")
+        operations = self.queued_reconciles()
+        self.assertEqual(len(operations), 1)
+        payload = operations[0]["payload"]
+        self.assertEqual([item["id"] for item in payload["servers"]], [server["id"]])
+        wire = payload["servers"][0]
+        # The agent policy requires local/missing targets, empty env and no downloads.
+        self.assertEqual(wire["execution_target"], "local")
+        self.assertEqual(wire["args"]["port"], 9101)
+        self.assertEqual(wire["env"], {})
+        self.assertFalse(wire["download_model"])
+        self.assertEqual(wire["model_source"], "local")
+        self.assertEqual(operations[0]["status"], "queued")
+        self.assertEqual(created["sync"]["operation"], operations[0]["id"])
+
+    def test_second_model_delivers_the_full_host_set_not_one_model(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "First", 9101, execution_target=key_id))[0], 201)
+        status, created = session.post("/api/llm-servers", self.remote_body(
+            "Second", 9102, execution_target=key_id))
+        self.assertEqual(status, 201, created)
+        operations = self.queued_reconciles()
+        self.assertEqual(len(operations), 2)
+        # Reconcile is full-set replacement: the second delivery carries BOTH
+        # definitions, never just the edited one.
+        self.assertEqual(sorted(item["id"] for item in operations[-1]["payload"]["servers"]),
+                         sorted([item["id"] for item in self.listings(session)]))
+
+    def test_duplicate_enabled_port_same_host_400_but_other_hosts_are_independent(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "Host one", 9101, execution_target=key_id))[0], 201)
+        status, second = session.post("/api/llm-servers", self.remote_body(
+            "Host two", 9101, execution_target=key_id))
+        self.assertEqual(status, 400)
+        self.assertIn("port", second["error"])
+        # A disabled definition does not occupy the port.
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "Host two off", 9101, execution_target=key_id, enabled=False))[0], 201)
+        # The identical port on a DIFFERENT host is fine.
+        key_b = self.online_agent(session, Ed25519PrivateKey.generate())
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "Other host", 9101, execution_target=key_b))[0], 201)
+
+    def test_remote_update_and_delete_route_full_sets_and_never_delete_models(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "First", 9101, execution_target=key_id))[0], 201)
+        _, second = session.post("/api/llm-servers", self.remote_body(
+            "Second", 9102, execution_target=key_id))
+        second_id = second["server"]["id"]
+        first_id = next(item["id"] for item in self.listings(session) if item["name"] == "First")
+        status, updated = session.put(f"/api/llm-servers/{second_id}", self.remote_body(
+            "Second edited", 9103, execution_target=key_id))
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["server"]["args"]["port"], 9103)
+        self.assertEqual(updated["sync"]["state"], "pending")
+        operations = self.queued_reconciles()
+        self.assertEqual(len(operations), 3)
+        self.assertEqual(sorted(item["id"] for item in operations[-1]["payload"]["servers"]),
+                         sorted([first_id, second_id]))
+        # Deleting one definition delivers the remaining full set; model files
+        # are never deleted by any verb (only the desired set changes).
+        status, result = session.request("DELETE", f"/api/llm-servers/{second_id}")
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["ok"])
+        operations = self.queued_reconciles()
+        self.assertEqual(len(operations), 4)
+        self.assertEqual([item["id"] for item in operations[-1]["payload"]["servers"]], [first_id])
+        self.assertEqual([item["id"] for item in self.listings(session)], [first_id])
+        # Deleting the last definition delivers an empty set (stops the host).
+        status, result = session.request("DELETE", f"/api/llm-servers/{first_id}")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.queued_reconciles()[-1]["payload"]["servers"], [])
+        self.assertEqual(self.listings(session), [])
+
+    def test_unapproved_offline_blocked_and_uncapable_targets_fail_closed(self):
+        session, _ = self.setup()
+        # Unknown target: 409, nothing saved, nothing queued.
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "Stranger", 9201, execution_target="ab" * 32))
+        self.assertEqual(status, 409)
+        self.assertEqual(self.listings(session), [])
+        self.assertEqual(self.queued_reconciles(), [])
+        # Enrolled but not approved: 409.
+        key_id, _ = self.enroll(session, self.key)
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "Pending", 9202, execution_target=key_id))
+        self.assertEqual(status, 409)
+        # Approved but never checked in (offline): 409.
+        session.post(f"/api/agents/{key_id}/approve", {"fingerprint": key_id})
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "Offline", 9203, execution_target=key_id))
+        self.assertEqual(status, 409)
+        self.assertIn("online", result["error"])
+        # Online WITHOUT the operations capability: 409.
+        nonce = self.post("/agent/v1/challenge", {"public_key": public(self.key)}).json["nonce"]
+        self.post("/agent/v1/check-in", signed(self.key, nonce))
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "Uncapable", 9204, execution_target=key_id))
+        self.assertEqual(status, 409)
+        # With the operations capability the same approved agent can receive work.
+        nonce = self.post("/agent/v1/challenge", {"public_key": public(self.key)}).json["nonce"]
+        self.post("/agent/v1/check-in",
+                  signed(self.key, nonce, capabilities=["operations_v1"]))
+        self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+            "Blocked later", 9205, execution_target=key_id))[0], 201)
+        session.post(f"/api/agents/{key_id}/block")
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "After block", 9206, execution_target=key_id))
+        self.assertEqual(status, 409)
+        status, result = session.request("DELETE",
+                                         f"/api/llm-servers/{self.listings(session)[0]['id']}")
+        self.assertEqual(status, 409)
+        self.assertEqual(len(self.listings(session)), 1)
+
+    def test_stale_result_cannot_overwrite_a_newer_edit(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        _, created = session.post("/api/llm-servers", self.remote_body(
+            "Racing", 9101, execution_target=key_id))
+        server_id = created["server"]["id"]
+        first_op = self.queued_reconciles()[0]["id"]
+        # The agent receives the first delivery...
+        delivered = self.check_in(session, self.key)["operations"]
+        self.assertEqual(delivered[0]["id"], first_op)
+        # ...and BEFORE reporting it, the user edits the definition (generation 2).
+        self.assertEqual(session.put(f"/api/llm-servers/{server_id}", self.remote_body(
+            "Racing edited", 9102, execution_target=key_id))[0], 200)
+        # The stale result for generation 1 is ignored: still pending, never applied.
+        self.check_in(session, self.key, results=[{"id": first_op, "status": "succeeded"}])
+        saved = next(item for item in self.listings(session) if item["id"] == server_id)
+        self.assertEqual(saved["sync"]["state"], "pending")
+        # The newer full-set delivery confirms the edit.
+        second_op = self.queued_reconciles()[-1]["id"]
+        self.check_in(session, self.key, results=[{"id": second_op, "status": "succeeded"}])
+        saved = next(item for item in self.listings(session) if item["id"] == server_id)
+        self.assertEqual(saved["sync"]["state"], "applied")
+
+    def test_failed_agent_result_surfaces_as_failed_sync_state(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        _, created = session.post("/api/llm-servers", self.remote_body(
+            "Refused", 9101, execution_target=key_id))
+        server_id = created["server"]["id"]
+        operation_id = self.queued_reconciles()[0]["id"]
+        self.check_in(session, self.key)["operations"]
+        self.check_in(session, self.key, results=[{
+            "id": operation_id, "status": "failed",
+            "error": "Path is outside the agent's approved model-library roots."}])
+        saved = next(item for item in self.listings(session) if item["id"] == server_id)
+        self.assertEqual(saved["sync"]["state"], "failed")
+        self.assertIn("approved model-library roots", saved["sync"]["error"])
+
+    def test_restart_turns_pending_into_unknown_and_never_replays(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        _, created = session.post("/api/llm-servers", self.remote_body(
+            "Orphan", 9101, execution_target=key_id))
+        server_id = created["server"]["id"]
+        self.assertEqual(self.queued_reconciles()[0]["status"], "queued")
+        restarted = create_app(self.folder / "app", enable_monitor=False)
+        restarted.testing = True
+        resumed = fixtures.SessionClient(restarted.test_client(), session.token,
+                                         session.enc_private, session.enc_pub)
+        saved = next(item for item in resumed.get("/api/llm-servers")[1]["servers"]
+                     if item["id"] == server_id)
+        self.assertEqual(saved["sync"]["state"], "unknown")
+        self.assertEqual(saved["sync"]["error"], RESTART_ERROR)
+        # The lost delivery is never replayed against the agent.
+        self.assertEqual(restarted.extensions["agent_registry"].broker.operations, {})
+
+    def test_queue_refusal_after_persist_marks_failed_and_returns_503(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        # Fill the agent's eight-outstanding allowance without check-ins.
+        for index in range(8):
+            self.assertEqual(session.post("/api/llm-servers", self.remote_body(
+                f"Bulk {index}", 9200 + index, execution_target=key_id))[0], 201)
+        status, result = session.post("/api/llm-servers", self.remote_body(
+            "Refused by queue", 9300, execution_target=key_id))
+        self.assertEqual(status, 503, result)
+        self.assertIn("eight outstanding", result["error"])
+        # Persist-before-effect: the definition IS saved, but its delivery is
+        # recorded failed instead of silently pending.
+        saved = {item["name"]: item for item in self.listings(session)}
+        self.assertIn("Refused by queue", saved)
+        self.assertEqual(saved["Refused by queue"]["sync"]["state"], "failed")
+        self.assertEqual(len(self.queued_reconciles()), 8)
+
+    def test_oversized_host_set_is_rejected_cleanly_without_splitting(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        executable = "/opt/llama/" + "e" * 2000
+        model_path = "/srv/models/" + "m" * 2000 + ".gguf"
+        delivered = None
+        rejected_at = None
+        for index in range(20):
+            status, result = session.post("/api/llm-servers", self.remote_body(
+                f"Big {index}", 11000 + index, execution_target=key_id,
+                executable=executable, model_path=model_path))
+            if status == 400 and "too large" in result.get("error", ""):
+                rejected_at = index
+                break
+            self.assertEqual(status, 201, result)
+            # Drain the queue so the per-agent allowance never masks the cap.
+            results = [{"id": delivered, "status": "succeeded"}] if delivered else []
+            response = self.check_in(session, self.key, results)
+            operations = response.get("operations", [])
+            if operations:
+                delivered = operations[0]["id"]
+        self.assertIsNotNone(rejected_at, "the accumulated host set never hit the payload cap")
+        self.assertLess(rejected_at, 32)  # the payload cap, not the server cap, fired
+        # The oversized definition was never saved and nothing was split-queued.
+        self.assertEqual(len(self.listings(session)), rejected_at)
+
+    def test_host_moves_and_remote_lifecycle_actions_stay_gated(self):
+        session, _ = self.setup()
+        key_a = self.online_agent(session)
+        key_b = self.online_agent(session, Ed25519PrivateKey.generate())
+        _, created = session.post("/api/llm-servers", self.remote_body(
+            "Mover", 9101, execution_target=key_a))
+        server_id = created["server"]["id"]
+        # Remote A -> remote B and remote -> local are not enabled yet: 409.
+        status, result = session.put(f"/api/llm-servers/{server_id}", self.remote_body(
+            "Mover", 9101, execution_target=key_b))
+        self.assertEqual(status, 409)
+        self.assertIn("not enabled", result["error"])
+        status, result = session.put(f"/api/llm-servers/{server_id}", self.remote_body(
+            "Mover", 9101, execution_target="local"))
+        self.assertEqual(status, 409)
+        self.assertEqual(self.listings(session)[0]["execution_target"], key_a)
+        # Lifecycle actions on a saved remote definition stay 409 (milestone 1).
+        for action in ("start", "stop", "restart", "enable", "disable"):
+            status, result = session.post(f"/api/llm-servers/{server_id}/{action}")
+            self.assertEqual(status, 409, result)
+            self.assertIn("Remote target routing", result["error"])
+
+    def test_local_definition_can_move_to_remote_and_stops_locally(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        controller = self.app.extensions["llama_server_controller"]
+        with patch.object(controller, "request_start"), \
+             patch.object(controller, "stop") as stop:
+            status, created = session.post("/api/llm-servers", {
+                "name": "Local mover", "executable": "C:/llama/llama-server.exe",
+                "model_path": "org/model-gguf", "host": "127.0.0.1",
+                "model_source": "huggingface",
+                "model_directory": str(self.folder / "cache"),
+                "args": {"port": 9301}})
+            self.assertEqual(status, 201, created)
+            server_id = created["server"]["id"]
+            stop.reset_mock()
+            status, updated = session.put(f"/api/llm-servers/{server_id}", self.remote_body(
+                "Local mover", 9301, execution_target=key_id))
+            self.assertEqual(status, 200, updated)
+            self.assertEqual(updated["server"]["execution_target"], key_id)
+            # The local process it owned is stopped after the save.
+            stop.assert_called_once()
+        payload = self.queued_reconciles()[-1]["payload"]
+        self.assertEqual([item["id"] for item in payload["servers"]], [server_id])
+        self.assertEqual(payload["servers"][0]["execution_target"], "local")
+
+    def test_generic_operations_surface_rejects_raw_reconcile(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        status, result = session.post(f"/api/agents/{key_id}/operations", {
+            "name": "reconcile", "payload": {"servers": []}})
+        self.assertEqual(status, 400)
+        self.assertIn("saved definitions", result["error"])
+        # Read-only operations remain available on the generic surface.
+        self.assertEqual(session.post(f"/api/agents/{key_id}/operations",
+                                      {"name": "describe"})[0], 202)
+
+    def test_remote_paths_are_string_validated_without_filesystem_access(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        # A Windows drive path is accepted on the Windows dashboard: remote path
+        # validation is OS-agnostic string shape, never pathlib semantics.
+        status, created = session.post("/api/llm-servers", {
+            "name": "Windows host", "executable": "C:/llama/llama-server.exe",
+            "model_path": "C:/models/model.gguf", "host": "127.0.0.1",
+            "args": {"port": 9401}, "execution_target": key_id})
+        self.assertEqual(status, 201, created)
+        rejected = (
+            ("UNC executable", {"executable": "\\\\files\\llama-server"}),
+            ("UNC model", {"model_path": "\\\\files\\models\\model.gguf"}),
+            ("double-slash model", {"model_path": "//files/models/model.gguf"}),
+            ("tilde model", {"model_path": "~/models/model.gguf"}),
+            ("relative model", {"model_path": "models/model.gguf"}),
+            ("null-byte model", {"model_path": "/srv/models\0evil.gguf"}),
+            ("oversized model", {"model_path": "/srv/models/" + "m" * 2048 + ".gguf"}),
+            ("non-gguf model", {"model_path": "/srv/models/model.bin"}),
+        )
+        with patch("llama_server_controller.model_directory") as controller_dir, \
+                patch("model_library.model_directory") as library_dir:
+            for label, extra in rejected:
+                status, result = session.post(
+                    "/api/llm-servers",
+                    self.remote_body(f"Bad {label}", 9400, execution_target=key_id, **extra))
+                self.assertEqual(status, 400, (label, result))
+            # Remote paths never cross the local filesystem boundary.
+            controller_dir.assert_not_called()
+            library_dir.assert_not_called()
+        self.assertEqual([item["name"] for item in self.listings(session)], ["Windows host"])
+        self.assertEqual(len(self.queued_reconciles()), 1)
+
+    def test_persistence_failure_queues_nothing_and_changes_no_saved_state(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        # Warm up so the failing request's get_config cannot save internally.
+        self.assertEqual(session.get("/api/llm-servers")[0], 200)
+
+        class FailingAESGCM:
+            # AESGCM is a Rust type and cannot be subclassed; wrap it so config
+            # decryption still works while every encryption (i.e. the save) fails.
+            def __init__(self, key):
+                self._cipher = AESGCM(key)
+
+            def encrypt(self, *args, **kwargs):
+                raise OSError("Synthetic encryption failure.")
+
+            def decrypt(self, *args, **kwargs):
+                return self._cipher.decrypt(*args, **kwargs)
+
+        status, result = None, None
+        with patch("app.AESGCM", FailingAESGCM):
+            try:
+                status, result = session.post("/api/llm-servers", self.remote_body(
+                    "Unsaved", 9101, execution_target=key_id))
+            except OSError:
+                status = 500  # propagated unhandled exception (testing mode)
+        self.assertEqual(status, 500, result)
+        # Persist-before-effect: a failed save queues nothing and persists
+        # nothing, so the owner's retry starts from the unchanged state.
+        self.assertEqual(self.queued_reconciles(), [])
+        self.assertEqual(self.listings(session), [])
+        status, created = session.post("/api/llm-servers", self.remote_body(
+            "Unsaved", 9101, execution_target=key_id))
+        self.assertEqual(status, 201, created)
+        self.assertEqual(len(self.queued_reconciles()), 1)
+
+    def test_dispatched_operation_expiry_surfaces_unknown_and_never_replays(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        _, created = session.post("/api/llm-servers", self.remote_body(
+            "Lost", 9101, execution_target=key_id))
+        server_id = created["server"]["id"]
+        operation_id = self.queued_reconciles()[0]["id"]
+        # The agent receives the delivery but never reports back...
+        delivered = self.check_in(session, self.key)["operations"]
+        self.assertEqual(delivered[0]["id"], operation_id)
+        # ...and the delivery window elapses with an uncertain outcome.
+        self.registry.broker.operations[operation_id]["expires_at"] = time.time() - 1
+        # The read path expires it and surfaces the loss instead of staying pending.
+        saved = next(item for item in self.listings(session) if item["id"] == server_id)
+        self.assertEqual(saved["sync"]["state"], "unknown")
+        self.assertIn("unknown", saved["sync"]["error"].lower())
+        # The lost operation is never replayed: a later check-in gets nothing.
+        self.assertEqual(self.check_in(session, self.key).get("operations", []), [])
+        self.assertEqual(len(self.queued_reconciles()), 1)
 
 
 class AgentServerConfigurationTests(unittest.TestCase):
