@@ -19,6 +19,9 @@ assert.equal(run('showCaSetupOnLogin(true,"https:",true)'),false);
 assert.equal(run('showCaSetupOnLogin(true,"https:",false)'),true);
 assert.equal(run('showCaSetupOnLogin(true,"http:",true)'),true);
 assert.equal(run('showCaSetupOnLogin(false,"https:",false)'),false);
+assert.equal(run('agentStatusLabel({status:"approved",online:true})'),"Online");
+assert.equal(run('agentStatusLabel({status:"approved",online:false})'),"Offline");
+assert.equal(run('agentStatusLabel({status:"pending",online:false})'),"pending");
 
 assert.equal(run("compactGrowing(1000000000)"),"1.00000B");
 assert.equal(run("compactGrowing(1000000000000)"),"1.00000T");
@@ -248,6 +251,49 @@ assert.equal(card.children[1].children[0].children[0].children[0].textContent, "
 assert.equal(card.children[1].children[1].textContent, "View changes on GitHub");
 assert.equal(card.children[1].children[1].href,
   "https://github.com/WarBringerLT/OpenCode-Stats/compare/v1.2.6...v1.3.0");
+
+// Enrollment preview never enables a remote execution target. Untrusted names
+// and IP metadata must remain text, never HTML.
+const originalQuery=context.document.querySelector;
+const originalCreate=context.document.createElement;
+const agentSelect={children:[],append(node){this.children.push(node);},
+  replaceChildren(...nodes){this.children=[...nodes];}};
+context.document.createElement=tag=>({
+  tag,children:[],append(...nodes){this.children.push(...nodes);},addEventListener(){},
+  set innerHTML(_){throw Error("Agent metadata must not be parsed as HTML");}
+});
+context.document.querySelector=selector=>selector==="#llm-execution-target"?agentSelect:null;
+run(`agentRecords=[
+  {id:"approved",name:"<img src=x onerror=alert(1)>",ip:"192.168.1.50",status:"approved"},
+  {id:"pending",name:"Pending",ip:"192.168.1.51",status:"pending"}
+];refreshAgentTargets();`);
+assert.equal(agentSelect.value,"local");
+assert.equal(agentSelect.children.length,3);
+assert.equal(agentSelect.children[0].textContent,"This Machine");
+assert.equal(Boolean(agentSelect.children[0].disabled),false);
+assert.equal(agentSelect.children[1].disabled,true);
+assert.match(agentSelect.children[1].textContent,/<img src=x onerror=alert\(1\)>/);
+assert.equal(agentSelect.children[2].textContent,"(+) Add agent in Agents dashboard");
+assert.equal(agentSelect.children[2].disabled,true);
+const agentCard=run(`renderAgentCard({
+  id:"fingerprint",name:"<script>not HTML</script>",ip:"192.168.1.50",
+  platform:"linux",version:"0.1.0",status:"pending",online:false
+})`);
+assert.equal(agentCard.children[1].textContent,"<script>not HTML</script>");
+assert.equal(agentCard.children.at(-1).children.length,3);
+const invitationInput={value:"one-use-code"};
+const invitationBox={hidden:false};
+const originalTimeout=context.clearTimeout;
+context.clearTimeout=()=>{};
+context.document.querySelector=selector=>selector==="#agent-invitation-code"?invitationInput:
+  selector==="#agent-invitation"?invitationBox:null;
+run("clearAgentInvitation()");
+assert.equal(invitationInput.value,"");
+assert.equal(invitationBox.hidden,true);
+context.clearTimeout=originalTimeout;
+context.document.querySelector=originalQuery;
+context.document.createElement=originalCreate;
+run("agentRecords=[]");
 
 // Personalised 31-day recap: UTC window [today-30, today], inclusive.
 const factsToday = 'new Date("2026-12-29T00:00:00Z")';

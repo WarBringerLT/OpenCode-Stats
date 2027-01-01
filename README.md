@@ -238,3 +238,84 @@ Read [the architecture and data guide](docs/architecture.md) and [the product br
 ## Forgot the owner password?
 
 Stop the server first. Run `.\.venv\Scripts\python scripts\reset_owner.py` locally, then restart `run.py` and open the login page. Read the one-use code from **`data/recovery-code.txt`** on this computer and enter it in the recovery form alongside a new username and password. The code file is removed when setup succeeds. The old account is revoked; encrypted settings and monitoring history are preserved. **Never commit, paste, or share the recovery code.** See [the recovery notes](docs/architecture.md#local-owner-recovery).
+
+## Remote agents — enrollment preview
+
+The **Agents** sidebar page links to the independently released
+[OpenCode-Stats-agent](https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest)
+and provides Windows/Ubuntu instructions, one-use invitations,
+**Approve / Deny / Block**, revocation and live presence.
+Configured agents also support **Inspect resources** and
+policy-restricted backend model operations. The normal LLM editor's remote
+execution choices remain disabled until target routing is complete; existing
+managed LLM cards continue to run on **This Machine**, with no remote-to-local fallback.
+
+Enable the dedicated agent HTTPS port explicitly on the main server, using an
+active private interface address. For example, before your usual launch:
+
+```powershell
+# Windows PowerShell — replace this with the main server's private interface IP.
+$env:OPENCODE_STATS_AGENT_HOST="192.168.1.10"
+$env:OPENCODE_STATS_AGENT_PORT="48761"
+python run.py
+```
+
+```sh
+# Ubuntu — replace this with the main server's private interface IP.
+export OPENCODE_STATS_AGENT_HOST=192.168.1.10
+export OPENCODE_STATS_AGENT_PORT=48761
+python run.py
+```
+
+The agent port must be 1024–65535 and different from the dashboard port.
+Omitting `OPENCODE_STATS_AGENT_PORT` leaves the listener disabled. If enabled
+without a host, it binds only to `127.0.0.1`. Restrict firewall access to intended
+LAN/VPN clients; do not expose this preview to the public internet. Agent control
+and model inference are separate: enabling this listener exposes no model API.
+
+Open **Agents**, use **Get agent from GitHub**, choose its versioned source ZIP,
+and follow the platform tab. The package needs Python 3.10+; installation and
+local permissions are documented in the
+[agent repository](https://github.com/WarBringerLT/OpenCode-Stats-agent#readme).
+Copy the
+main server's **public** `.tls/ca.crt` through a trusted channel and independently
+verify its fingerprint; never transfer `.tls/ca.key` or `server.key`. Generated
+certificates cover both listener addresses; custom certificates must cover the
+address used by the agent. The client requires verified HTTPS and accepts only
+private/loopback literal IP destinations or `localhost`; it follows no redirects
+and ignores ambient proxies.
+
+Create a one-use invitation (valid ten minutes), enter it at the client's hidden
+prompt, then compare the **full agent fingerprint** printed on that machine with
+the pending dashboard request before approving. Requests expire after ten minutes.
+Denied/expired requests need a fresh invitation and `run --enroll`; blocked or
+revoked identities cannot re-enroll. Approval is bound to the agent's key, not its
+IP. Protect `agent/data/identity.key` with account-only permissions, including
+Windows ACLs, and do not share identities between machines.
+
+Keep the preview client running; Ctrl+C stops it. It reconnects after network
+interruptions and reports a heartbeat every 15 seconds pending approval, or every
+five seconds once approved. Presence becomes offline
+after 45 seconds without a heartbeat, including after a dashboard restart until
+the next check-in. By default the client has no model/filesystem permissions.
+To opt in, stop the client and run its **local** `configure` command with exact
+executable paths and separate model roots; see the agent repository. The main server
+cannot expand this policy. Remote downloads, environment overrides, arbitrary
+flags and model deletion remain prohibited. Background-service installation,
+host shutdown and in-app agent updates are not implemented.
+
+### Repository boundary
+
+OpenCode Stats owns the server-side protocol (`agent_protocol.py`), approval
+registry, operation queue, TLS listener and dashboard. The companion repository
+owns the client, local policy, process runtime, client tests and independent
+Windows/Ubuntu CI/releases. There are no cross-checkout imports, embedded agent
+runtime tree, export scripts or dashboard-served agent ZIP in this repository.
+Dashboard release packages do not ship the remote agent.
+
+Agent versions advance independently of OpenCode Stats. The companion's protected
+`master` requires both platform checks, and its owner-PR workflow matches the
+tested head before merging and dispatching its own post-merge release.
+For compatibility, see [the server-side protocol boundary](docs/agent-protocol.md).
+The GitHub download link opens without dashboard credentials or session tokens;
+it is not an automatic agent updater.

@@ -29,6 +29,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
   redirects or send credentials. Keep localhost as default. Do not describe
   challenge-response as PAKE or HTTP as safe for untrusted LAN access.
 - Keep dark, AMOLED and light themes responsive. Never hardcode user stats.
+- Remote agent runtime/tests/releases belong to `WarBringerLT/OpenCode-Stats-agent`. Keep only server protocol, approval, queue/listener and UI here; never import a sibling checkout or bundle agent runtime/build/export tooling. See `docs/agent-protocol.md`.
 
 ## Repo map
 
@@ -38,6 +39,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
 - `recovery.py`; `scripts/reset_owner.py` — recovery cryptography and local
   owner reset; service must be stopped before reset.
 - `run.py`, `tls_manager.py` — Hypercorn HTTPS on loopback by default; automatic local TLS or explicit certificates.
+- `agent_protocol.py`, `agent_control.py`, `agent_operations.py`, `agent_listener.py` — remote-agent server boundary, not the separately released runtime.
 - `templates/index.html`; `static/js/site.js`; `static/css/` — single-page UI,
   encrypted API client and theme/component styles.
 - `scripts/check_source.py`, `scripts/create_tls.py`, `scripts/next_version.py`,

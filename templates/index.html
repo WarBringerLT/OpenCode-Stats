@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/static/css/monitor.css?v={{ assets['css/monitor.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/llm-servers.css?v={{ assets['css/llm-servers.css']|default(version, true) }}">
   <link rel="stylesheet" href="/static/css/configuration.css?v={{ assets['css/configuration.css']|default(version, true) }}">
+  <link rel="stylesheet" href="/static/css/agents.css?v={{ assets['css/agents.css']|default(version, true) }}">
   <script defer src="/static/js/site.js?v={{ assets['js/site.js']|default(version, true) }}"></script>
   <script defer src="/static/js/snow.js?v={{ assets['js/snow.js']|default(version, true) }}"></script>
 </head>
@@ -94,6 +95,7 @@
         <button class="nav-item" data-view="models"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 4.6C10.9 3.1 8.6 2.8 7.2 4.1 5.4 3.9 3.9 5.3 4 7.1 2.6 7.9 2 9.7 2.8 11.1 1.9 12.4 2.3 14.2 3.7 15 3.6 16.8 5 18.2 6.8 18.2 7.4 19.7 9.1 20.5 10.6 19.9 11.1 20.4 11.6 20.6 12 20.5"/><path d="M12 4.6C13.1 3.1 15.4 2.8 16.8 4.1 18.6 3.9 20.1 5.3 20 7.1 21.4 7.9 22 9.7 21.2 11.1 22.1 12.4 21.7 14.2 20.3 15 20.4 16.8 19 18.2 17.2 18.2 16.6 19.7 14.9 20.5 13.4 19.9 12.9 20.4 12.4 20.6 12 20.5"/><path d="M12 4.6v15.9"/><path d="M6.9 8.6c1.2 1 1.2 2.6 0 3.6M17.1 8.6c-1.2 1-1.2 2.6 0 3.6"/></svg></span><span class="side-label">Models & tokens</span></button>
         <div class="nav-heading side-label">SYSTEM</div>
         <button class="nav-item" data-view="servers"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg></span><span class="side-label">LLM servers</span></button>
+        <button class="nav-item" data-view="agents"><span aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="6" rx="1"/><rect x="2" y="16" width="8" height="6" rx="1"/><rect x="14" y="16" width="8" height="6" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/></svg></span><span class="side-label">Agents</span></button>
         <button class="nav-item" data-view="config"><span aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.4"/><path d="M12 4.8v3.8M12 15.4v3.8M4.8 12h3.8M15.4 12h3.8M14.4 9.6l2.7-2.7M14.4 14.4l2.7 2.7M9.6 14.4l-2.7 2.7M9.6 9.6l-2.7-2.7"/></svg></span><span class="side-label">Configuration</span></button>
         <button class="nav-item" data-view="changelog"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span><span class="side-label">Changelog</span></button>
       </nav>
@@ -181,6 +183,47 @@
             <article class="panel monitor-detail"><div class="panel-head"><div><div class="eyebrow">RESPONSE TIME (MS) / LAST 24 HOURS</div><h2 id="server-detail-name">Choose a server</h2></div><span class="panel-symbol">⌁</span></div><div id="server-detail-meta" class="detail-meta"></div><div class="latency-chart-wrap"><div id="latency-chart" role="img" aria-label="Server response time in milliseconds over the last 24 hours"></div><div id="latency-time-axis" class="latency-axis"><span id="latency-start">—</span><span id="latency-middle">—</span><span id="latency-end">—</span></div></div><div class="latency-scroll-hint" aria-hidden="true">← SWIPE FOR EARLIER CHECKS</div><div class="latency-legend"><span><i class="swatch-good"></i> HEALTHY</span><span><i class="swatch-warn"></i> UNHEALTHY RESPONSE</span><span><i class="swatch-bad"></i> NO RESPONSE</span></div></article>
           </div><p class="footnote">Local/private provider endpoints from your OpenCode config are added automatically; public endpoints and credentials are never imported. The monitor requests <code>/health</code>, times out after 2.5 seconds, and never follows redirects. A non-2xx response is yellow; no response is red. History is stored encrypted in this installation.</p>
           </section>
+        </section>
+        <section id="view-agents" class="view hidden">
+          <div class="page-heading"><div><div class="eyebrow">SYSTEM / REMOTE MACHINES</div><h1>Your <em>agents.</em></h1><p>Approve machines you trust. Agents connect outbound; you stay in control.</p></div><button id="agents-refresh" class="secondary" type="button">↻ Refresh</button></div>
+          <p class="notice">Enrollment preview with agent-local resource inspection and policy-restricted backend operations. Remote targets in the normal LLM editor, service installers and agent updates are not enabled yet.</p>
+          <div id="agents-feedback" role="status" aria-live="polite"></div>
+          <p id="agents-summary" class="panel-description">Open this dashboard to load agent status.</p>
+          <div class="agents-layout">
+            <article class="panel agent-setup">
+              <div class="eyebrow">ADD AN AGENT</div><h2>Connect a machine</h2>
+              <p id="agents-listener" class="panel-description"></p>
+              <p class="panel-description">On the main server, explicitly enable a dedicated listener and restart. Use your main server's private interface IP; allow only trusted LAN/VPN clients through its firewall. Never forward this port to the internet.</p>
+              <pre><code>OPENCODE_STATS_AGENT_HOST=MAIN_PRIVATE_IP
+OPENCODE_STATS_AGENT_PORT=48761</code></pre>
+              <p class="panel-description">These are environment variables, not Python commands. PowerShell: <code>$env:NAME="value"</code>; Ubuntu: <code>export NAME=value</code>. Start the main server with its usual command afterwards.</p>
+              <a class="secondary agent-download" href="https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest" target="_blank" rel="noopener noreferrer">Get agent from GitHub ↗</a>
+              <p class="panel-description">The agent is maintained and released separately in OpenCode-Stats-agent. Choose its versioned agent ZIP, not the dashboard package. No dashboard credentials or session tokens are sent to GitHub.</p>
+              <p class="panel-description">Copy only the main server's public <code>.tls/ca.crt</code> through a trusted channel. Verify its fingerprint independently. Never copy its private keys. Extract the agent ZIP, then run these commands from the extracted root.</p>
+              <div class="llm-tabs" role="tablist" aria-label="Agent installation platform">
+                <button id="agent-tab-windows" class="llm-tab" role="tab" type="button" aria-selected="true" aria-controls="agent-guide-windows" data-agent-os="windows">Windows</button>
+                <button id="agent-tab-linux" class="llm-tab" role="tab" type="button" aria-selected="false" aria-controls="agent-guide-linux" data-agent-os="linux" tabindex="-1">Linux (Ubuntu)</button>
+              </div>
+              <section id="agent-guide-windows" role="tabpanel" aria-labelledby="agent-tab-windows">
+                <p>Use Python 3.10+ and an unprivileged account. PowerShell:</p>
+                <pre><code id="agent-command-windows"></code></pre>
+                <p>Reconnect with <code>.\.venv\Scripts\python.exe agent\client.py run</code>.</p>
+                <p>Optional local permissions: stop the client with Ctrl+C, approve paths on this machine, then run it again:</p>
+                <pre><code>.\.venv\Scripts\python.exe agent\client.py configure --executable C:\LLM\llama-server.exe --model-root C:\Models</code></pre>
+              </section>
+              <section id="agent-guide-linux" role="tabpanel" aria-labelledby="agent-tab-linux" hidden>
+                <p>Use Python 3.10+ with venv support and a dedicated unprivileged account:</p>
+                <pre><code id="agent-command-linux"></code></pre>
+                <p>Reconnect with <code>.venv/bin/python agent/client.py run</code>.</p>
+                <p>Optional local permissions: stop the client with Ctrl+C, approve paths on this machine, then run it again:</p>
+                <pre><code>.venv/bin/python agent/client.py configure --executable /opt/llama/llama-server --model-root /srv/models</code></pre>
+              </section>
+              <p class="panel-description">Setup asks for the code below without putting it in shell history. Keep the process running, compare its full fingerprint with the pending request, then approve. Ctrl+C stops this preview client.</p>
+              <button id="agents-invite" class="primary" type="button" disabled>Create one-use invitation</button>
+              <div id="agent-invitation" hidden><label class="field-label" for="agent-invitation-code">ENROLLMENT CODE · KEEP PRIVATE</label><input id="agent-invitation-code" type="text" readonly autocomplete="off" spellcheck="false"><small id="agent-invitation-expiry"></small></div>
+            </article>
+            <div><h2>Requests &amp; machines</h2><div id="agent-list" class="agent-list" aria-live="polite"></div></div>
+          </div>
         </section>
         <section id="view-config" class="view hidden"><div class="page-heading"><div><div class="eyebrow">SYSTEM / SETTINGS</div><h1>Make it <em>yours.</em></h1><p>Only the configuration is stored here. OpenCode stays the source of truth.</p></div></div>
           <nav class="llm-tabs" role="tablist" aria-label="Configuration sections">
@@ -312,6 +355,9 @@
       <div class="llm-dialog-body">
         <div class="llm-label-line"><label for="llm-name">SERVER NAME</label><button type="button" class="llm-help" data-tip="A display name for this managed process." aria-label="Server name: A display name for this managed process." aria-expanded="false">(?)</button></div>
         <input id="llm-name" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="e.g. Qwen4 local" required>
+        <label for="llm-execution-target">Run LLM Model on:</label>
+        <select id="llm-execution-target" aria-describedby="llm-target-help"><option value="local">This Machine</option><option value="add-agent" disabled>(+) Add agent in Agents dashboard</option></select>
+        <small id="llm-target-help" class="llm-hint">Remote execution is not enabled in the enrollment preview. <button class="text-link" type="button" data-view="agents" id="llm-open-agents">Open Agents dashboard ↗</button></small>
         <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-label="Executable: Path to llama-server.exe. Saved paths are reused; common local install folders are checked when none is available." aria-expanded="false">(?)</button></div>
         <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
         <div class="llm-label-line"><label for="llm-model-directory">MODEL LIBRARY FOLDER</label><button type="button" class="llm-help" data-tip="Folder on the computer running this dashboard. Browse downloaded GGUF files here, or use it as the cache for an explicitly authorized download." aria-label="Model library folder: Folder on the computer running this dashboard; browse GGUF files or use as the download cache." aria-expanded="false">(?)</button></div>

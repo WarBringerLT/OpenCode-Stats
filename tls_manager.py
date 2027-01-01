@@ -53,12 +53,14 @@ def warn_custom_cert_coverage(certfile, host):
               "and let Site access manage .tls/ credentials automatically.", file=sys.stderr)
 
 
-def ensure_leaf_addresses(directory, host):
+def ensure_leaf_addresses(directory, host, additional_hosts=()):
     """Reissue only the generated server cert if the new bind needs more SANs."""
     directory = Path(directory)
     cert_path = directory / "server.crt"
     leaf = x509.load_pem_x509_certificate(cert_path.read_bytes())
     desired = desired_addresses(host)
+    for additional in additional_hosts:
+        desired.update(desired_addresses(additional))
     try:
         current = {str(ip) for ip in leaf.extensions.get_extension_for_class(
             x509.SubjectAlternativeName).value.get_values_for_type(x509.IPAddress)}
@@ -105,12 +107,14 @@ def ensure_leaf_addresses(directory, host):
             os.unlink(staged)
 
 
-def server_credentials(directory, host, certfile=None, keyfile=None):
+def server_credentials(directory, host, certfile=None, keyfile=None, *, additional_hosts=()):
     """Return certificate and key paths, creating a private CA on first launch."""
     if bool(certfile) != bool(keyfile):
         raise ValueError("Set both OPENCODE_STATS_TLS_CERT and OPENCODE_STATS_TLS_KEY.")
     if certfile:
         warn_custom_cert_coverage(certfile, host)
+        for additional in additional_hosts:
+            warn_custom_cert_coverage(certfile, additional)
         return str(certfile), str(keyfile)
     directory = Path(directory)
     if not directory.exists():
@@ -118,5 +122,5 @@ def server_credentials(directory, host, certfile=None, keyfile=None):
     cert, key, ca = (directory / name for name in ("server.crt", "server.key", "ca.crt"))
     if not all(path.is_file() for path in (cert, key, ca)):
         raise ValueError(f"Incomplete TLS credentials in {directory}; restore them or configure explicit TLS credentials.")
-    ensure_leaf_addresses(directory, host)
+    ensure_leaf_addresses(directory, host, additional_hosts)
     return str(cert), str(key)

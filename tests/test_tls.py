@@ -286,7 +286,7 @@ class TLSIntegrationTests(unittest.TestCase):
                        OPENCODE_STATS_TLS_CERT=str(tls / "server.crt"),
                        OPENCODE_STATS_TLS_KEY=str(tls / "server.key"))
             proc = subprocess.Popen([sys.executable, str(ROOT / "run.py")], cwd=ROOT, env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             try:
                 for _ in range(100):
                     try:
@@ -294,7 +294,8 @@ class TLSIntegrationTests(unittest.TestCase):
                             break
                     except OSError:
                         if proc.poll() is not None:
-                            self.fail("HTTPS server exited during startup")
+                            output = proc.communicate(timeout=5)[0].decode("utf-8", errors="replace")
+                            self.fail(f"HTTPS server exited during startup:\n{output}")
                         time.sleep(0.05)
                 else:
                     self.fail("HTTPS server did not start")
@@ -321,7 +322,7 @@ class TLSIntegrationTests(unittest.TestCase):
                 conn.close()
             finally:
                 proc.terminate()
-                proc.wait(timeout=10)
+                proc.communicate(timeout=10)
                 stop_test_supervisor(Path(temp) / "app")
 
 

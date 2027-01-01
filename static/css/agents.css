@@ -1,0 +1,19 @@
+/* Theme tokens keep the enrollment dashboard consistent in all three themes. */
+.agents-layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:22px;align-items:start}
+.agents-layout .panel{min-width:0;padding:24px}
+.agent-setup pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface2);border:1px solid var(--line);padding:14px;border-radius:8px;font-size:11px;line-height:1.8}
+.agent-setup p{font-size:12px;line-height:1.7}
+.agent-download{display:inline-block;text-decoration:none;margin:10px 0}
+.agent-list{display:grid;gap:14px;margin-top:18px}
+.agent-card h3{margin:6px 0 12px}
+.agent-card p{font-size:12px;line-height:1.7;color:var(--muted)}
+.agent-fingerprint{display:block;font-size:11px;overflow-wrap:anywhere;padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:8px;margin:12px 0}
+.agent-status{color:var(--accent);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+.agent-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.agent-resource-info{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.7;color:var(--muted);padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:8px}
+#agent-invitation{margin-top:18px}
+#agent-invitation input{display:block;width:100%;min-width:0;padding:12px;background:var(--surface2);color:var(--text);border:1px solid var(--line);border-radius:8px;font-family:monospace}
+#agent-invitation small{display:block;color:var(--muted);margin-top:8px}
+#agents-feedback:not(:empty){color:var(--accent);margin:12px 0}
+.llm-hosted-on{display:block;color:var(--muted);font-size:11px;margin:4px 0 12px}
+@media(max-width:1000px){.agents-layout{grid-template-columns:minmax(0,1fr)}}

@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from flask import Flask, g, jsonify, render_template, request, send_file
 
 from analytics import read_day, read_stats
+from agent_control import AgentError, AgentRegistry, create_agent_transport
 from llama_server_controller import (LlamaServerController, find_llama_server_executable,
                                      inspect_llama_executable, validate_server)
 from llama_server_supervisor import SupervisorClient
@@ -55,6 +56,7 @@ REFRESH_INTERVAL = 60
 REFRESH_MIN = 15
 REFRESH_MAX = 120
 GITHUB_REPO = "WarBringerLT/OpenCode-Stats"
+AGENT_REPOSITORY = "https://github.com/WarBringerLT/OpenCode-Stats-agent"
 # Per-session transport encryption: every login performs a fresh ECDH exchange;
 # the derived AES-256-GCM key lives only in server memory for that session.
 SESSION_KDF_SALT = b"opencode-stats-salt-v1"
@@ -276,7 +278,8 @@ def probe(url: str) -> dict:
 def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = True,
                ca_cert_path: str | Path | None = None,
                tls_cert_path: str | Path | None = None,
-               active_site_access: dict | None = None) -> Flask:
+               active_site_access: dict | None = None,
+               active_agent_access: dict | None = None) -> Flask:
     app = Flask(__name__, template_folder="templates", static_folder="static")
     try:
         app_version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
@@ -466,6 +469,65 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 "ON CONFLICT(id) DO UPDATE SET nonce=excluded.nonce,ciphertext=excluded.ciphertext",
                 (nonce, ciphertext),
             )
+
+    agent_registry = AgentRegistry()
+
+    def agent_transaction(operation):
+        with lock:
+            acc = account()
+            if acc is None:
+                raise AgentError("Owner setup is required before connecting agents.", 503)
+            config = get_config(acc[3])
+            result, changed = operation(config)
+            if changed:
+                save_config(acc[3], config)
+            return jsonify(result)
+
+    app.extensions["agent_transport"] = create_agent_transport(agent_registry, agent_transaction)
+
+    @app.errorhandler(AgentError)
+    def agent_error(exc):
+        return jsonify(error=str(exc)), exc.status
+
+    @app.get("/api/agents")
+    def agents_get():
+        with lock:
+            config = get_config(account()[3])
+            return jsonify({"agents": agent_registry.snapshot(config),
+                            "listener": active_agent_access,
+                            "remote_execution": False,
+                            "agent_repository": AGENT_REPOSITORY,
+                            "agent_releases_url": AGENT_REPOSITORY + "/releases/latest"})
+
+    @app.post("/api/agents/invitations")
+    def agents_invite():
+        if active_agent_access is None:
+            raise AgentError("Enable the dedicated agent listener and restart the dashboard first.", 409)
+        return agent_transaction(lambda config: (agent_registry.issue_invitation(config), True))
+
+    @app.post("/api/agents/<agent_id>/<action>")
+    def agents_action(agent_id, action):
+        def update(config):
+            agent_registry.action(config, agent_id, action, g.payload.get("fingerprint"))
+            return {"ok": True}, True
+        return agent_transaction(update)
+
+    @app.post("/api/agents/<agent_id>/operations")
+    def agents_operation_create(agent_id):
+        with lock:
+            config = get_config(account()[3])
+            operation = agent_registry.submit_operation(
+                config, agent_id, g.payload.get("name"), g.payload.get("payload", {}))
+            return jsonify(operation), 202
+
+    @app.get("/api/agents/<agent_id>/operations/<operation_id>")
+    def agents_operation_get(agent_id, operation_id):
+        with lock:
+            # Results are private and retained only in this web process.
+            try:
+                return jsonify(agent_registry.broker.snapshot(agent_id, operation_id))
+            except KeyError:
+                return fail("Agent operation not found (or dashboard restarted).", 404)
 
     def server_snapshot(config: dict) -> list[dict]:
         history = config.get("history", {})
@@ -766,7 +828,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         versions = {}
         for rel in ("css/site.css", "css/ca-onboarding.css", "css/configuration.css",
                     "css/update-settings.css", "css/monitor.css",
-                    "css/llm-console.css", "js/site.js", "js/snow.js",
+                    "css/llm-console.css", "css/agents.css", "js/site.js", "js/snow.js",
                     "js/llm-console.js", "favicon.svg"):
             try:
                 versions[rel] = hashlib.sha256((static_root / rel).read_bytes()).hexdigest()[:12]
