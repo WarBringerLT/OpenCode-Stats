@@ -1,31 +1,28 @@
 # PROGRESS
 
 ## Status
-active — non-interactive agent onboarding and automatic pinned trust verified; PR pending CI.
+active — remote model discovery/download UI verified; PR submission pending.
 
 ## Goal
-- **Objective:** Enable CLI-configured agent listener and OTP-pinned automatic agent enrollment without manual CA distribution.
-- **Verify:** Synthetic CA/trust route, CLI config and fail-closed tests; full Python/JS suite, compileall and diff audit; owner PR CI controls merge.
-- **Scope:** Dashboard listener, owner invitation/UI/docs here; client bootstrap in companion repository. No private key export, unverified enrollment traffic, protocol-v1 check-in change or deployment.
+- **Objective:** Browse GGUFs under agent-approved mounted model roots, create agent-hosted Hugging Face downloads into opt-in per-agent caches, and surface verified running status via refreshed snapshots.
+- **Verify:** Dashboard API, UI, JS and full suite; companion policy/runtime tests, Python compile, diff audit and PR CI.
+- **Scope:** Dashboard remote editor, validation and guidance; companion agent owns filesystem policy and execution. No direct SMB credentials, dashboard-to-agent model transfer, or unapproved paths.
 
 ## Decisions
-- Keep the existing private CA, TLS chain/hostname verification and Ed25519 agent identity. OTP bundles the one-use invitation and SHA-256 public CA fingerprint; first unauthenticated GET fetches **only public** CA bytes. Client must verify pin before any signed check-in or secret.
-- Server CLI `--agent-host`/`--agent-port` overrides optional environment settings. Custom TLS without accessible CA retains explicit legacy CA mode.
-- Command-line tokens are bearer secrets visible in process listings; document this tradeoff. Admin approval remains separate from invitation consumption.
-- Companion worktree: `C:/Users/WarBringerLT/AppData/Local/Temp/opencode/stats-agent-otp-client`; preserve its original dirty checkout.
+- Each machine/container mounts its own NAS path; agent-local `--model-root` controls browsing and sharing. User chose per-agent download caches, not a NAS writer.
+- Require explicit per-definition download checkbox and agent-local exact `--download-root`; preserve `-hf`, `LLAMA_CACHE`, and existing controller supervision. Reconcile is not readiness; agent snapshot probes HTTP health without proxies or redirects.
+- Prior OTP PR #79 merged; this is a separate branch from updated `origin/master`, with companion worktree `stats-remote-model-agent`.
 
 ## Key files / sources
-- `agent_control.py`, `app.py` — invitation token and public-only trust route.
-- `run.py`, `agent_listener.py` — dedicated listener CLI.
-- `static/js/site.js`, `templates/index.html`, `README.md`, `docs/architecture.md` — owner guidance.
-- `tests/test_agents.py` — synthetic trust and listener regression.
+- `agent_definitions.py`, `static/js/site.js`, `templates/index.html` — remote definition validation and editor/browser.
+- `tests/test_agents.py`, `tests/test_agent_ui.js` — dashboard checks.
+- `README.md` — operational storage policy.
 
 ## Done (verified)
-- [x] New branches from current `origin/master`; original companion checkout untouched.
-- [x] Targeted dashboard tests: 45 passed; full suite: 226 passed; compileall, JS suites and diff whitespace checks pass.
+- [x] Remote HF wire validation and model browsing — 227 dashboard tests, 35 definition tests, JS suites and Python compile passed; diff whitespace clean.
 
 ## Failed / blocked (do not repeat)
-- Real remote-machine enrollment and GPU/service execution remain unverified.
+- Real NAS mounting and actual large Hugging Face model download cannot be verified with synthetic local fixtures.
 
 ## Next
-1. Let owner CI verify and merge the dashboard PR on its tested head; do not manually publish.
+1. Audit staged files and submit dashboard PR; do not merge/publish manually.

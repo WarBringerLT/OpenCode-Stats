@@ -444,7 +444,7 @@ class AgentIntegrationTests(unittest.TestCase):
                          "https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest")
         self.assertNotIn("agent_version", metadata)
         for text in (b'data-view="agents"', b"Linux (Ubuntu)", b"Run LLM Model on:",
-                     b"(+) Add agent in Agents dashboard", b"Enrollment preview"):
+                     b"(+) Add agent in Agents dashboard", b"browsable model roots"):
             self.assertIn(text, page)
 
     def test_remote_target_never_falls_back_to_local_execution(self):
@@ -622,6 +622,28 @@ class RemoteRoutingTests(unittest.TestCase):
         # definitions, never just the edited one.
         self.assertEqual(sorted(item["id"] for item in operations[-1]["payload"]["servers"]),
                          sorted([item["id"] for item in self.listings(session)]))
+
+    def test_remote_hugging_face_download_is_explicit_and_agent_policy_remains_authoritative(self):
+        session, _ = self.setup()
+        key_id = self.online_agent(session)
+        base = self.remote_body("Download", 9101, execution_target=key_id)
+        base.update(model_source="huggingface", model_path="org/repo:Q4_K_M",
+                    model_directory="/var/cache/agent-models", download_model=True)
+        status, result = session.post("/api/llm-servers", base)
+        self.assertEqual(status, 201, result)
+        self.assertEqual(result["server"]["sync"]["state"], "pending")
+        wire = self.queued_reconciles()[-1]["payload"]["servers"][0]
+        self.assertEqual(wire["model_source"], "huggingface")
+        self.assertTrue(wire["download_model"])
+        self.assertEqual(wire["model_directory"], "/var/cache/agent-models")
+        for change in ({"download_model": False}, {"model_path": "https://untrusted.invalid/model"},
+                       {"model_directory": ""}, {"mmproj_path": "/models/mmproj.gguf"},
+                       {"model_path": "../../other"}):
+            with self.subTest(change=change):
+                status, _ = session.post("/api/llm-servers", {**base, **change,
+                                                "name": "Bad download"})
+                self.assertEqual(status, 400)
+        self.assertEqual(len(self.queued_reconciles()), 1)
 
     def test_duplicate_enabled_port_same_host_400_but_other_hosts_are_independent(self):
         session, _ = self.setup()

@@ -2454,11 +2454,7 @@ async function confirmKillAllLlamaServers(){
 /* ---- Create/edit dialog ---- */
 function setLlmModelSource(){
   const remote=editorTarget()!=="local";
-  if(remote){
-    $("#llm-model-source").value="local";
-    $("#llm-download-model").checked=false;
-  }
-  $("#llm-model-source").disabled=remote;
+  $("#llm-model-source").disabled=false;
   $("#llm-add-env").disabled=remote;
   $("#llm-env-vars").hidden=remote;
   const local=$("#llm-model-source").value==="local";
@@ -2541,6 +2537,12 @@ async function loadLlmFolder(path){
     if(!active()||result===null) return;
     $("#llm-folder-path").value=result.path;
     list.replaceChildren();
+    if(target!=="local"&&result.path){
+      const roots=make("button","","↖  Approved roots");
+      roots.type="button";
+      roots.addEventListener("click",()=>loadLlmFolder(""));
+      list.append(roots);
+    }
     if(result.parent){
       const up=make("button","","↖  Parent folder");
       up.type="button";
@@ -2553,7 +2555,7 @@ async function loadLlmFolder(path){
       button.addEventListener("click",()=>loadLlmFolder(folder.path));
       list.append(button);
     });
-    text(status,`${result.folders.length} subfolders${result.truncated?" (showing first 200)":""}. Type a drive or path above to navigate elsewhere.`);
+    text(status,`${result.folders.length} ${target!=="local"&&!result.path?"approved model roots":"subfolders"}${result.truncated?" (showing first 200)":""}. ${target==="local"?"Type a drive or path above to navigate elsewhere.":"Only agent-approved paths are browsable. Select a mounted NAS folder to reuse its GGUFs."}`);
   }catch(error){
     if(!active()) return;
     text(status,error.message);
@@ -2803,13 +2805,19 @@ function collectLlmServerForm(){
     fail($("#llm-model"),"Choose a local GGUF from the list or enter a local GGUF path.");
   if(remote){
     for(const [input,path,gguf] of [
-      [$("#llm-executable"),executable,false],[$("#llm-model"),modelPath,true],
-      ...directory?[[$("#llm-model-directory"),directory,false]]:[],
-      ...$("#llm-mmproj").value?[[$("#llm-mmproj"),$("#llm-mmproj").value,true]]:[]
+      [$("#llm-executable"),executable,false],
+      ...(source==="local"?[[$("#llm-model"),modelPath,true]]:[]),
+      ...(directory||source==="huggingface"?[[$("#llm-model-directory"),directory,false]]:[]),
+      ...($("#llm-mmproj").value?[[$("#llm-mmproj"),$("#llm-mmproj").value,true]]:[])
     ]){
       if(path){const problem=remoteEditorPathProblem(path,gguf);if(problem) fail(input,problem);}
     }
-    if(source!=="local") fail($("#llm-model-source"),"Agent-hosted models must use local GGUF files.");
+    if(source==="huggingface"){
+      if(!/^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?$/.test(modelPath))
+        fail($("#llm-model"),"Enter a Hugging Face org/repo:quant identifier.");
+      if(!directory) fail($("#llm-model-directory"),"Choose an agent-approved local cache folder.");
+      if(!$("#llm-download-model").checked) fail($("#llm-download-model"),"Allow this agent to download into its approved local cache.");
+    }
   }else if(!directory) fail($("#llm-model-directory"),"Choose a model folder on the dashboard computer.");
   if(source==="huggingface"&&!$("#llm-download-model").checked&&$("#llm-enabled").checked&&$("#llm-desired").checked)
     fail($("#llm-download-model"),"Allow the download into the selected folder, or disable automatic startup.");
@@ -2879,8 +2887,8 @@ function collectLlmServerForm(){
   if(bindHosts.some(value=>!["127.0.0.1","localhost","::1","[::1]"].includes(value))&&
      !window.confirm("This llama-server will listen beyond loopback. Other devices may reach its inference API, depending on your firewall and network. Continue with this host binding?"))
     throw Error("Server creation cancelled because the selected host is not loopback-only.");
-  return{name,executable,execution_target:executionTarget,model_path:modelPath,model_source:remote?"local":source,model_directory:directory,
-    download_model:!remote&&source==="huggingface"&&$("#llm-download-model").checked,
+  return{name,executable,execution_target:executionTarget,model_path:modelPath,model_source:source,model_directory:directory,
+    download_model:source==="huggingface"&&$("#llm-download-model").checked,
     mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:remote?{}:env.result,
     enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
 }
@@ -3233,7 +3241,7 @@ async function agentModelAction(agent,server,action,button){
 function renderAgentModel(agent,server){
   const model=make("section","agent-model");
   model.append(make("h4","",server.name||server.id||"Unnamed model"));
-  model.append(make("p","",`Hosted on: ${agent.ip} · Snapshot state: ${server.status||"unknown"}`));
+  model.append(make("p","",`Hosted on: ${agent.ip} · Snapshot state: ${server.status||"unknown"} · ${server.health_verified===true?"HTTP health verified":"HTTP health not verified"}`));
   const filename=String(server.model_path||"").replace(/\\/g,"/").split("/").pop();
   model.append(make("p","",filename||"No model path reported"));
   if(server.error) model.append(make("p","llm-error",server.error));
