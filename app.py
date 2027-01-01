@@ -487,7 +487,14 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             return jsonify(result)
 
     app.extensions["agent_registry"] = agent_registry
-    app.extensions["agent_transport"] = create_agent_transport(agent_registry, agent_transaction)
+    def agent_ca():
+        # Reuse the browser trust route's public-only validation, including
+        # proof that this CA signed the active server certificate.
+        validated = public_ca()
+        return validated[0] if validated is not None and len(validated[0]) <= 8192 else None
+
+    app.extensions["agent_transport"] = create_agent_transport(
+        agent_registry, agent_transaction, agent_ca)
 
     @app.errorhandler(AgentError)
     def agent_error(exc):
@@ -507,7 +514,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
     def agents_invite():
         if active_agent_access is None:
             raise AgentError("Enable the dedicated agent listener and restart the dashboard first.", 409)
-        return agent_transaction(lambda config: (agent_registry.issue_invitation(config), True))
+        return agent_transaction(lambda config: (
+            agent_registry.issue_invitation(config, agent_ca()), True))
 
     @app.post("/api/agents/<agent_id>/<action>")
     def agents_action(agent_id, action):

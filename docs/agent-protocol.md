@@ -12,6 +12,10 @@ and export scripts to this repository.
 
 - Agent runtime/release version and wire version are independent.
 - Check-ins use verified HTTPS and a single-use key/IP-bound challenge.
+- Optional `os1.<invitation>.<CA SHA-256>` enrollment tokens provide pinned
+  trust without a manual CA file. A public-only trust GET never carries the
+  invitation; regular check-ins still use chain/hostname-verified TLS and
+  the unchanged Ed25519 wire protocol.
 - Sign sorted, compact, ASCII-escaped JSON excluding `signature`, prefixed by
   `opencode-stats-agent-check-in-v1\n`. Refuse non-finite numbers.
 - Public key and nonce encode 32 bytes; Ed25519 signatures encode 64 bytes,

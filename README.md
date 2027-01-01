@@ -253,30 +253,25 @@ explicit refresh afterwards. Removing a definition never deletes model files.
 Failed, expired, uncertain or lost replies are not automatically retried; inspect
 model state before issuing another action. Leaving Agents stops waiting in the
 browser, not an operation already accepted by the agent.
-The normal LLM editor's remote
-execution choices remain disabled until target routing is complete; existing
-managed LLM cards continue to run on **This Machine**, with no remote-to-local fallback.
+The normal LLM editor offers approved online agents with local policy and
+`operations_v1`; an unavailable saved host remains visible, with no remote-to-local fallback.
 
 Enable the dedicated agent HTTPS port explicitly on the main server, using an
-active private interface address. For example, before your usual launch:
+active private interface address:
 
 ```powershell
-# Windows PowerShell — replace this with the main server's private interface IP.
-$env:OPENCODE_STATS_AGENT_HOST="192.168.1.10"
-$env:OPENCODE_STATS_AGENT_PORT="48761"
-python run.py
+python run.py --agent-host 192.168.1.10 --agent-port 48761
 ```
 
 ```sh
-# Ubuntu — replace this with the main server's private interface IP.
-export OPENCODE_STATS_AGENT_HOST=192.168.1.10
-export OPENCODE_STATS_AGENT_PORT=48761
-python run.py
+python run.py --agent-host 192.168.1.10 --agent-port 48761
 ```
 
 The agent port must be 1024–65535 and different from the dashboard port.
-Omitting `OPENCODE_STATS_AGENT_PORT` leaves the listener disabled. If enabled
-without a host, it binds only to `127.0.0.1`. Restrict firewall access to intended
+Existing `OPENCODE_STATS_AGENT_HOST`/`OPENCODE_STATS_AGENT_PORT` environment
+variables also work; explicit CLI arguments override them. Omitting both port
+settings leaves the listener disabled. If enabled without a host, it binds only
+to `127.0.0.1`. Restrict firewall access to intended
 LAN/VPN clients; do not expose this preview to the public internet. Agent control
 and model inference are separate: enabling this listener exposes no model API.
 
@@ -284,18 +279,25 @@ Open **Agents**, use **Get agent from GitHub**, choose its versioned source ZIP,
 and follow the platform tab. The package needs Python 3.10+; installation and
 local permissions are documented in the
 [agent repository](https://github.com/WarBringerLT/OpenCode-Stats-agent#readme).
-Copy the
-main server's **public** `.tls/ca.crt` through a trusted channel and independently
-verify its fingerprint; never transfer `.tls/ca.key` or `server.key`. Generated
-certificates cover both listener addresses; custom certificates must cover the
-address used by the agent. The client requires verified HTTPS and accepts only
+The dashboard displays a one-use enrollment token containing a fingerprint of
+its public CA. Pass it to the agent via `--enrollment-token`: the client
+downloads **only public CA material**, checks its fingerprint before sending
+the invitation, then verifies the TLS chain and hostname on all subsequent
+requests. No manual certificate copy or interactive prompt is needed with
+automatically managed TLS. Never transfer `.tls/ca.key` or `server.key`.
+Custom TLS without an available CA still uses the legacy manual `--ca` path.
+Generated certificates cover both listener addresses; custom certificates must
+cover the address used by the agent. The client accepts only
 private/loopback literal IP destinations or `localhost`; it follows no redirects
 and ignores ambient proxies.
 
-Create a one-use invitation (valid ten minutes), enter it at the client's hidden
-prompt, then compare the **full agent fingerprint** printed on that machine with
-the pending dashboard request before approving. Requests expire after ten minutes.
-Denied/expired requests need a fresh invitation and `run --enroll`; blocked or
+Create a one-use invitation (valid ten minutes), pass the token as an argument
+on a trusted machine, then approve or deny/block the pending dashboard request.
+If available, compare the full agent fingerprint printed on that machine before
+approval. The token is a bearer secret: arguments can be visible in shell
+history, container specifications and process listings; never log/share it.
+Requests expire after ten minutes. Denied/expired requests need a fresh token
+and `run --enroll --enrollment-token NEW_TOKEN`; blocked or
 revoked identities cannot re-enroll. Approval is bound to the agent's key, not its
 IP. Protect `agent/data/identity.key` with account-only permissions, including
 Windows ACLs, and do not share identities between machines.

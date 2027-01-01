@@ -1,34 +1,31 @@
 # PROGRESS
 
 ## Status
-active — Milestone 2 editor/card/console host routing verified; dashboard PR pending CI.
+active — non-interactive agent onboarding and automatic pinned trust verified; PR pending CI.
 
 ## Goal
-- **Objective:** Manage local and approved agent-hosted LLM definitions from the normal dashboard editor and cards.
-- **Verify:** 225 Python tests, compileall, JS syntax/chart/agent-UI checks, diff audit and CI PR matrix; actual remote GPU/service validation remains a later milestone.
-- **Scope:** Dashboard/server/UI only. Agent runtime is in `OpenCode-Stats-agent` and its required operations are already merged (PR #3). No remote path interpretation on dashboard OS, no local fallback, no replay or model-file deletion; preserve original checkout and private data.
+- **Objective:** Enable CLI-configured agent listener and OTP-pinned automatic agent enrollment without manual CA distribution.
+- **Verify:** Synthetic CA/trust route, CLI config and fail-closed tests; full Python/JS suite, compileall and diff audit; owner PR CI controls merge.
+- **Scope:** Dashboard listener, owner invitation/UI/docs here; client bootstrap in companion repository. No private key export, unverified enrollment traffic, protocol-v1 check-in change or deployment.
 
 ## Decisions
-- Milestone 1 backend PR #76 merged (`b9a36b6`) and tracker PR #77 merged (`6e28f69`); this branch `feat/editor-target-routing` starts from current `origin/master`.
-- `remote_execution: true` reports dashboard support; per-agent eligibility still requires approved, online `operations_v1` presence.
-- Remote start/stop/enable/disable update persisted desired definitions and enqueue full-host reconcile; restart uses an operation; delete uses the saved-definition endpoint. Queued is not applied.
-- Resource discovery and console use existing bounded agent operations. Editor generations suppress stale cross-host results; remote console samples ten recent lines/server in memory.
+- Keep the existing private CA, TLS chain/hostname verification and Ed25519 agent identity. OTP bundles the one-use invitation and SHA-256 public CA fingerprint; first unauthenticated GET fetches **only public** CA bytes. Client must verify pin before any signed check-in or secret.
+- Server CLI `--agent-host`/`--agent-port` overrides optional environment settings. Custom TLS without accessible CA retains explicit legacy CA mode.
+- Command-line tokens are bearer secrets visible in process listings; document this tradeoff. Admin approval remains separate from invitation consumption.
+- Companion worktree: `C:/Users/WarBringerLT/AppData/Local/Temp/opencode/stats-agent-otp-client`; preserve its original dirty checkout.
 
 ## Key files / sources
-- `docs/agent-roadmap.md` §3 — acceptance checklist.
-- `docs/architecture.md` — host-aware routing and delivery semantics.
-- `static/js/site.js`, `static/js/llm-console.js` — editor, cards and console.
-- `agent_definitions.py`, `agent_sync.py`, `app.py` — validation and delivery contracts.
+- `agent_control.py`, `app.py` — invitation token and public-only trust route.
+- `run.py`, `agent_listener.py` — dedicated listener CLI.
+- `static/js/site.js`, `templates/index.html`, `README.md`, `docs/architecture.md` — owner guidance.
+- `tests/test_agents.py` — synthetic trust and listener regression.
 
 ## Done (verified)
-- [x] Milestone 1 merged/released; 225-test backend baseline.
-- [x] Backend capability and stale 409 text updates; 44 targeted agent tests and 9 target tests pass.
-- [x] Normal editor, cards and console target routing implemented; `node --check` for both scripts and `node tests/test_agent_ui.js` pass, including remote target retention, stale discovery, persisted stop and Agents-view host mismatch rejection.
-- [x] Full 225-test Python suite, compileall, chart suite and `git diff --check` pass. Interpreter-shutdown watchdog warning remains non-fatal.
+- [x] New branches from current `origin/master`; original companion checkout untouched.
+- [x] Targeted dashboard tests: 45 passed; full suite: 226 passed; compileall, JS suites and diff whitespace checks pass.
 
 ## Failed / blocked (do not repeat)
-- Remote hardware/service acceptance is not validated by synthetic tests; roadmap §4 and later milestones remain open.
+- Real remote-machine enrollment and GPU/service execution remain unverified.
 
 ## Next
-1. Let owner CI verify and auto-merge the tested dashboard PR head. Do not manually merge or publish.
-2. Continue roadmap §4 runtime resilience in a separate milestone after this PR.
+1. Let owner CI verify and merge the dashboard PR on its tested head; do not manually publish.
