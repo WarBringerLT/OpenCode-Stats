@@ -499,7 +499,7 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
             config = get_config(account()[3])
             return jsonify({"agents": agent_registry.snapshot(config),
                             "listener": active_agent_access,
-                            "remote_execution": False,
+                            "remote_execution": True,
                             "agent_repository": AGENT_REPOSITORY,
                             "agent_releases_url": AGENT_REPOSITORY + "/releases/latest"})
 
@@ -1517,7 +1517,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
         if server is None:
             return fail("LLM server not found.", 404)
         if not is_local(server):
-            return fail("Remote target routing is not enabled. No local console was accessed.", 409)
+            return fail("This definition is hosted on an agent. Its console is read through "
+                        "bounded agent snapshots, not the local log endpoint.", 409)
         snapshot = llama_controller.snapshot(server, log_limit=1000)
         return jsonify({
             "id": server_id,
@@ -1851,7 +1852,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("An LLM server with that name already exists.", 400)
             previous = servers[index]
             if not is_local(previous):
-                return fail("Remote target routing is not enabled. Saved host cannot be changed locally.", 409)
+                return fail("This definition is hosted on an agent. No local change was saved; "
+                            "edit it through its agent execution target.", 409)
             servers[index] = clean
             if body.get("model_directory"):
                 config["model_directory"] = clean["model_directory"]
@@ -1880,7 +1882,8 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                 return fail("LLM server not found.", 404)
             server = dict(servers[index])
             if not is_local(server):
-                return fail("Remote target routing is not enabled. No local action was attempted.", 409)
+                return fail("This definition is hosted on an agent. No local action was "
+                            "attempted; use the agent-hosted controls for this server.", 409)
             if action in {"start", "restart", "enable"}:
                 server["enabled"] = True
                 server["desired_running"] = True

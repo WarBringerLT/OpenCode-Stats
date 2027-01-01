@@ -259,12 +259,11 @@ Heartbeat metadata is transient, not a disk-write every poll. Remote metadata is
 untrusted and rendered with safe text nodes. Invitations are never saved in
 browser storage and are hidden on navigation, expiry or session end.
 
-The normal LLM editor's target selector remains gated with
-`remote_execution: false`: approved agents are visible but disabled until the
-editor integration (roadmap section 3) is complete. Legacy definitions normalize
-to `execution_target: local`; local execution and command construction still
-reject non-local targets with no local fallback, while a saved remote
-definition's desired state routes through the operation queue (next section).
+The normal LLM editor enables approved, online agents advertising `operations_v1`;
+`remote_execution: true` reflects this dashboard capability, not per-agent
+authorization. Saved offline targets remain visible but cannot be saved or acted
+on until eligible. Legacy definitions normalize to `execution_target: local`;
+local execution and command construction reject non-local targets without fallback.
 
 `llm_targets.py` additionally partitions all local supervisor entry points,
 including watchdog reconciliation, start-neighbor lists, manager changes,
@@ -299,8 +298,9 @@ bounded.
 Agent-local policy is enforced by the companion runtime, not expanded by a
 dashboard request. This is not a sandbox: approved binaries run with the agent
 OS account's permissions. Resource inspection is exposed in Agents, and
-authenticated `/api/agents/<id>/operations` endpoints support explicit backend
-operations while normal editor targeting remains gated. Connection loss,
+authenticated `/api/agents/<id>/operations` endpoints support bounded resource
+discovery, executable inspection and sampled console output by selected host.
+The editor suppresses stale cross-host responses. Connection loss,
 revocation or client shutdown does not guarantee that running models stop.
 Server output may contain sensitive text; bounded results stay in main-server
 memory and are available only to the authenticated owner.
@@ -362,9 +362,13 @@ Restart never replays: pending work becomes unknown, and a dispatched delivery
 whose window elapses also surfaces as unknown. Connection loss or revocation does
 not stop models already running on the agent.
 
-The normal LLM editor's target selector stays gated (`remote_execution: false`)
-until the editor integration in roadmap section 3; this milestone delivers the
-backend definitions, validation and routing only.
+The normal editor uses agent-local path discovery and string-shape validation
+for remote definitions, without interpreting remote paths on the dashboard OS.
+Remote edits and desired start/stop/enable/disable changes use persisted
+definition updates and full-host reconcile; restart submits an operation and
+delete uses the definition route. Cards show delivery and connection state, not
+inferred remote process state. The popup console samples bounded agent snapshots
+(ten log lines per server); output is memory-only and never persisted.
 
 ## Troubleshooting and extension
 

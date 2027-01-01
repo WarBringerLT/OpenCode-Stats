@@ -11,6 +11,8 @@ let refreshTimer = null;
 let refreshing = false;
 let priorLines = [];
 let fontScale = 2;
+let remoteTarget = "";
+let remoteName = "";
 
 function decodeUrlBytes(value){
   const padded=value.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-value.length%4)%4);
@@ -43,14 +45,26 @@ function readSession(){
   token=stored.token;
   const raw=decodeUrlBytes(stored.key);
   if(raw.length!==32) throw Error("Stored dashboard session is invalid. Sign in again.");
-  return crypto.subtle.importKey("raw",raw,"AES-GCM",false,["decrypt"])
+  return crypto.subtle.importKey("raw",raw,"AES-GCM",false,["encrypt","decrypt"])
     .then(key=>{sessionKey=key;});
 }
 
-async function getLogs(){
-  const path=`/api/llm-servers/${encodeURIComponent(serverId)}/logs?lines=1000`;
+function encodeUrlBytes(bytes){
+  let value="";
+  for(const byte of bytes) value+=String.fromCharCode(byte);
+  return btoa(value).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+}
+async function consoleRequest(path,method="GET",payload={}){
+  let body;
+  if(method!=="GET"){
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:"AES-GCM",iv,
+      additionalData:encoder.encode(`${token}:${method}:${path}`)},
+    sessionKey,encoder.encode(JSON.stringify(payload)));
+    body=JSON.stringify({enc:1,iv:encodeUrlBytes(iv),ct:encodeUrlBytes(new Uint8Array(ct))});
+  }
   const response=await fetch(path,{
-    method:"GET",
+    method,body,
     headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
     cache:"no-store",
     credentials:"omit"
@@ -62,7 +76,7 @@ async function getLogs(){
     throw Error("Dashboard session expired. Sign in again and reopen this console.");
   }
   if(result?.enc===1){
-    const aad=encoder.encode(`${token}:GET:${path.split("?")[0]}`);
+    const aad=encoder.encode(`${token}:${method}:${path.split("?")[0]}`);
     const clear=await crypto.subtle.decrypt(
       {name:"AES-GCM",iv:decodeUrlBytes(result.iv),additionalData:aad},
       sessionKey,decodeUrlBytes(result.ct));
@@ -72,6 +86,26 @@ async function getLogs(){
   }
   if(!response.ok) throw Error(result?.error||`Console request failed (${response.status}).`);
   return result;
+}
+async function getLogs(){
+  return consoleRequest(`/api/llm-servers/${encodeURIComponent(serverId)}/logs?lines=1000`);
+}
+async function getRemoteSnapshot(){
+  const base=`/api/agents/${encodeURIComponent(remoteTarget)}/operations`;
+  // A read-only snapshot may be requested again on the next interval. Never
+  // retry an uncertain submission within the same request.
+  const operation=await consoleRequest(base,"POST",{name:"snapshot",payload:{}});
+  for(let attempt=0;attempt<65;attempt++){
+    const state=await consoleRequest(`${base}/${encodeURIComponent(operation.id)}`);
+    if(["succeeded","failed","unknown","expired"].includes(state.status)){
+      if(state.status!=="succeeded") throw Error(state.error||`Snapshot ${state.status}.`);
+      const server=state.result?.servers?.find(item=>item.id===serverId);
+      if(!server) throw Error("This model is not present in the latest agent snapshot.");
+      return server;
+    }
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  throw Error("Agent snapshot timed out; live state is unknown.");
 }
 
 function parseConsoleLine(value){
@@ -168,13 +202,13 @@ async function refresh(){
   if(refreshing||!serverId) return;
   refreshing=true;
   try{
-    const result=await getLogs();
-    text($("#console-title"),result.name||"Managed llama-server");
-    document.title=`OpenCode-Stats - Console - [${result.name||"Managed llama-server"}]`;
+    const result=remoteTarget?await getRemoteSnapshot():await getLogs();
+    text($("#console-title"),result.name||remoteName||"Managed llama-server");
+    document.title=`OpenCode-Stats - Console - [${result.name||remoteName||"Managed llama-server"}]`;
     setStatus(result.status);
     const logs=Array.isArray(result.logs)?result.logs:[];
     renderLogs(logs);
-    text($("#console-summary"),`${logs.length.toLocaleString()} recent lines · newest at bottom`);
+    text($("#console-summary"),`${logs.length.toLocaleString()} recent lines${remoteTarget?" · bounded agent snapshot (not live)":""} · newest at bottom`);
     $("#console-updated").textContent=new Date().toLocaleTimeString();
     setNotice(result.error||"");
   }catch(error){
@@ -219,8 +253,14 @@ document.addEventListener("DOMContentLoaded",async()=>{
   }
   try{
     await readSession();
+    const listing=await consoleRequest("/api/llm-servers");
+    const selected=listing.servers?.find(item=>item.id===serverId);
+    if(!selected) throw Error("Managed server not found.");
+    remoteTarget=selected.execution_target&&selected.execution_target!=="local"?selected.execution_target:"";
+    remoteName=selected.name||"";
+    if(remoteTarget) setNotice("Agent snapshots are bounded and sampled; process state may change between requests.");
     await refresh();
-    refreshTimer=window.setInterval(refresh,1000);
+    refreshTimer=window.setInterval(refresh,remoteTarget?10000:1000);
   }catch(error){setNotice(error.message||"Could not restore the dashboard session.");}
 });
 

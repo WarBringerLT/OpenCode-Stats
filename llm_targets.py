@@ -28,6 +28,6 @@ def unavailable_snapshot(server, agents, sync=None):
         "metrics": {"enabled": False, "values": {}},
         "standby_pending": False,
         "standby_error": "",
-        "error": "Remote target routing is not enabled. No local execution was attempted.",
+        "error": "",
         "sync": sync,
     }
