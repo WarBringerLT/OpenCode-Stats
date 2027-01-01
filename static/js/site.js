@@ -3114,7 +3114,7 @@ function refreshAgentTargets(preferred=$("#llm-execution-target")?.value||"local
 async function agentAction(agent,action,button){
   const approval=action==="approve";
   const question=approval
-    ?`Compare this FULL fingerprint with the terminal on the machine you intended to add:\n\n${agent.id}\n\nApprove only if both fingerprints match. Do they match?`
+    ?`Approve this pending agent?\n\n${agent.name} (${agent.ip})\nFingerprint: ${agent.id}\n\nIf you can, compare the fingerprint with the agent's logs. Approve only the machine you intended to enroll; anyone holding the one-use token can request approval.`
     :`${action==="deny"?"Deny":action==="block"?"Block":"Revoke"} access for ${agent.name} (${agent.ip})? This does not guarantee any running models stop.`;
   if(!window.confirm(question)) return;
   button.disabled=true;
@@ -3315,9 +3315,8 @@ async function loadAgents(){
     text($("#agents-listener"),bind?`Listener: ${bind.host}:${bind.port} (HTTPS)`:"Agent listener is disabled. Set its environment variables on the main server, then restart.");
     $("#agents-invite").disabled=!bind;
     const host=bind&&!["0.0.0.0","127.0.0.1"].includes(bind.host)?bind.host:"MAIN_PRIVATE_IP";
-    const url=`https://${host}:${bind?.port||48761}`;
-    text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --server ${url} --ca C:\\path\\to\\ca.crt --name GPU-PC`);
-    text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --server ${url} --ca /path/to/ca.crt --name HomeVault`);
+    text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name GPU-PC`);
+    text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name HomeVault`);
     refreshAgentTargets();
     if(!$("#view-servers").classList.contains("hidden")&&
        !$("#llm-panel-managed").classList.contains("hidden")) renderManagedServers();
@@ -3333,9 +3332,14 @@ function initAgents(){
     try{
       const invitation=await api("/api/agents/invitations",{method:"POST",body:"{}"});
       if(!token) return;
-      $("#agent-invitation-code").value=invitation.code;
+      $("#agent-invitation-code").value=invitation.enrollment_token||invitation.code;
       $("#agent-invitation").hidden=false;
-      text($("#agent-invitation-expiry"),`One use · expires ${new Date(invitation.expires_at*1000).toLocaleTimeString()}. Leaving this page hides the code.`);
+      if(!invitation.enrollment_token){
+        text($("#agents-feedback"),"Automatic trust is unavailable for this TLS setup. Use the legacy --server and --ca arguments, then enter the displayed invitation at the prompt.");
+        text($("#agent-command-windows"),".\\.venv\\Scripts\\python.exe agent\\client.py setup --server https://MAIN_PRIVATE_IP:48761 --ca C:\\path\\to\\trusted-ca.crt --name GPU-PC");
+        text($("#agent-command-linux"),".venv/bin/python agent/client.py setup --server https://MAIN_PRIVATE_IP:48761 --ca /path/to/trusted-ca.crt --name HomeVault");
+      }
+      text($("#agent-invitation-expiry"),`${invitation.enrollment_token?"Includes server trust fingerprint · ":"Manual CA trust required for custom certificates · "}one use · expires ${new Date(invitation.expires_at*1000).toLocaleTimeString()}. ${invitation.enrollment_token?"Command-line tokens may be visible in shell history and process listings. ":""}Leaving this page hides the token.`);
       agentInvitationTimer=setTimeout(clearAgentInvitation,Math.max(0,invitation.expires_at*1000-Date.now()));
     }catch(error){text($("#agents-feedback"),error.message);}
     finally{button.disabled=false;}

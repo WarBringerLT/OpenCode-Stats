@@ -6,8 +6,9 @@ import hashlib
 import hmac
 import secrets
 import time
+import ssl
 
-from flask import Flask, jsonify, request
+from flask import Flask, Response, jsonify, request
 
 from agent_protocol import MAX_BODY, PROTOCOL_VERSION, encode, identity, verify
 from agent_operations import OperationBroker
@@ -84,7 +85,7 @@ class AgentRegistry:
             tracker.note_result(record.get("agent", ""), operation_id, "unknown",
                                 "Delivery outcome unknown; inspect model state before retrying.")
 
-    def issue_invitation(self, config):
+    def issue_invitation(self, config, ca_certificate=None):
         state = self.state(config)
         now = time.time()
         state["invitations"] = [item for item in state["invitations"] if item["expires_at"] > now]
@@ -94,7 +95,12 @@ class AgentRegistry:
         expiry = now + INVITATION_TTL
         state["invitations"].append({
             "digest": hashlib.sha256(code.encode("ascii")).hexdigest(), "expires_at": expiry})
-        return {"code": code, "expires_at": expiry}
+        result = {"code": code, "expires_at": expiry}
+        if ca_certificate is not None:
+            fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(
+                ca_certificate.decode("ascii"))).hexdigest()
+            result["enrollment_token"] = f"os1.{code}.{fingerprint}"
+        return result
 
     def challenge(self, public_key, ip):
         key_id = identity(public_key)
@@ -254,7 +260,7 @@ class AgentRegistry:
             raise AgentError(str(exc), 400) from exc
 
 
-def create_agent_transport(registry, transaction):
+def create_agent_transport(registry, transaction, ca_certificate=None):
     """A deliberately separate HTTP surface; never exposes dashboard routes."""
     app = Flask("opencode_stats_agent_transport", static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
@@ -276,6 +282,15 @@ def create_agent_transport(registry, transaction):
     @app.errorhandler(AgentError)
     def agent_error(exc):
         return jsonify(error=str(exc)), exc.status
+
+    @app.get("/agent/v1/trust")
+    def trust():
+        # Public CA material only. The untrusted first download must be
+        # authenticated against the hash delivered in the owner's OTP.
+        certificate = ca_certificate() if callable(ca_certificate) else ca_certificate
+        if certificate is None:
+            raise AgentError("Automatic CA enrollment is unavailable.", 503)
+        return Response(certificate, mimetype="application/x-pem-file")
 
     @app.post("/agent/v1/challenge")
     def challenge():

@@ -1,5 +1,6 @@
 """Synthetic agent enrollment, isolation and client interoperability tests."""
 from http.client import HTTPSConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -270,6 +271,50 @@ class AgentIntegrationTests(unittest.TestCase):
         session, _ = self.setup()
         self.assertEqual(session.get("/api/agents")[0], 200)
         self.assertEqual(session.raw("POST", "/api/agents/invitations", body={}).status_code, 400)
+        self.assertEqual(self.transport.get("/agent/v1/trust",
+                        base_url="https://127.0.0.1:48761").status_code, 503)
+
+    def test_enrollment_token_pins_public_ca_without_exposing_private_keys(self):
+        tls_dir = self.folder / "auto-tls"
+        server_credentials(tls_dir, "127.0.0.1")
+        app = create_app(self.folder / "pinned", enable_monitor=False,
+                         ca_cert_path=tls_dir / "ca.crt",
+                         tls_cert_path=tls_dir / "server.crt",
+                         active_agent_access={"host": "127.0.0.1", "port": 48761})
+        app.testing = True
+        self.app, self.client = app, app.test_client()
+        session, _ = self.setup()
+        status, invitation = session.post("/api/agents/invitations")
+        self.assertEqual(status, 200)
+        pem = app.extensions["agent_transport"].test_client().get(
+            "/agent/v1/trust", base_url="https://127.0.0.1:48761")
+        self.assertEqual(pem.status_code, 200)
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.data.decode("ascii"))).hexdigest()
+        self.assertEqual(invitation["enrollment_token"],
+                         f"os1.{invitation['code']}.{digest}")
+        self.assertNotIn(invitation["code"], (self.folder / "pinned" / "stats.sqlite3").read_bytes().decode("latin1"))
+        self.assertEqual(app.extensions["agent_transport"].test_client().get(
+            "/agent/v1/trust", base_url="http://127.0.0.1:48761").status_code, 403)
+        (tls_dir / "bad-ca.crt").write_bytes(
+            (tls_dir / "ca.crt").read_bytes() + (tls_dir / "ca.key").read_bytes())
+        bad_app = create_app(self.folder / "no-leak", enable_monitor=False,
+                             ca_cert_path=tls_dir / "bad-ca.crt",
+                             tls_cert_path=tls_dir / "server.crt")
+        self.app, self.client = bad_app, bad_app.test_client()
+        self.setup()
+        sanitized = bad_app.extensions["agent_transport"].test_client().get(
+            "/agent/v1/trust", base_url="https://127.0.0.1:48761")
+        self.assertEqual(sanitized.status_code, 200)
+        self.assertEqual(sanitized.data, pem.data)
+        wrong_dir = self.folder / "wrong-ca"
+        server_credentials(wrong_dir, "127.0.0.1")
+        wrong_app = create_app(self.folder / "wrong", enable_monitor=False,
+                               ca_cert_path=wrong_dir / "ca.crt",
+                               tls_cert_path=tls_dir / "server.crt")
+        self.app, self.client = wrong_app, wrong_app.test_client()
+        self.setup()
+        self.assertEqual(wrong_app.extensions["agent_transport"].test_client().get(
+            "/agent/v1/trust", base_url="https://127.0.0.1:48761").status_code, 503)
 
     def test_enrollment_approval_heartbeat_and_encrypted_restart_persistence(self):
         session, _ = self.setup()
@@ -935,6 +980,11 @@ class AgentServerConfigurationTests(unittest.TestCase):
                     {"OPENCODE_STATS_AGENT_PORT": "invalid"}):
             with self.subTest(env=env), self.assertRaises(ValueError):
                 agent_access(8787, env)
+        with patch("site_access.interface_addresses", return_value=[{"host": "127.0.0.1"}]):
+            self.assertEqual(agent_access(8787, {}, host="127.0.0.1", port=48761),
+                             {"host": "127.0.0.1", "port": 48761})
+        with self.assertRaises(ValueError):
+            agent_access(8787, {}, host="127.0.0.1")
 
     def test_shared_certificate_covers_both_listener_addresses_without_rotating_ca(self):
         with tempfile.TemporaryDirectory() as temp:

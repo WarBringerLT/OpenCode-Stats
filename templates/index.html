@@ -193,13 +193,11 @@
             <article class="panel agent-setup">
               <div class="eyebrow">ADD AN AGENT</div><h2>Connect a machine</h2>
               <p id="agents-listener" class="panel-description"></p>
-              <p class="panel-description">On the main server, explicitly enable a dedicated listener and restart. Use your main server's private interface IP; allow only trusted LAN/VPN clients through its firewall. Never forward this port to the internet.</p>
-              <pre><code>OPENCODE_STATS_AGENT_HOST=MAIN_PRIVATE_IP
-OPENCODE_STATS_AGENT_PORT=48761</code></pre>
-              <p class="panel-description">These are environment variables, not Python commands. PowerShell: <code>$env:NAME="value"</code>; Ubuntu: <code>export NAME=value</code>. Start the main server with its usual command afterwards.</p>
+              <p class="panel-description">On the main server, start with <code>python run.py --agent-host MAIN_PRIVATE_IP --agent-port 48761</code>. Use a private LAN/VPN interface and firewall; never forward this port to the internet. Environment variables remain supported.</p>
               <a class="secondary agent-download" href="https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest" target="_blank" rel="noopener noreferrer">Get agent from GitHub ↗</a>
+              <a class="secondary agent-download" href="https://github.com/WarBringerLT/OpenCode-Stats-agent" target="_blank" rel="noopener noreferrer">Agent source repository ↗</a>
               <p class="panel-description">The agent is maintained and released separately in OpenCode-Stats-agent. Choose its versioned agent ZIP, not the dashboard package. No dashboard credentials or session tokens are sent to GitHub.</p>
-              <p class="panel-description">Copy only the main server's public <code>.tls/ca.crt</code> through a trusted channel. Verify its fingerprint independently. Never copy its private keys. Extract the agent ZIP, then run these commands from the extracted root.</p>
+              <p class="panel-description">The one-use token below includes a fingerprint of the main server's public CA. The agent fetches and verifies that CA automatically before sending the invitation; no certificate file needs copying. Never copy private keys. Extract the agent ZIP, then run these commands from the extracted root.</p>
               <div class="llm-tabs" role="tablist" aria-label="Agent installation platform">
                 <button id="agent-tab-windows" class="llm-tab" role="tab" type="button" aria-selected="true" aria-controls="agent-guide-windows" data-agent-os="windows">Windows</button>
                 <button id="agent-tab-linux" class="llm-tab" role="tab" type="button" aria-selected="false" aria-controls="agent-guide-linux" data-agent-os="linux" tabindex="-1">Linux (Ubuntu)</button>
@@ -218,9 +216,9 @@ OPENCODE_STATS_AGENT_PORT=48761</code></pre>
                 <p>Optional local permissions: stop the client with Ctrl+C, approve paths on this machine, then run it again:</p>
                 <pre><code>.venv/bin/python agent/client.py configure --executable /opt/llama/llama-server --model-root /srv/models</code></pre>
               </section>
-              <p class="panel-description">Setup asks for the code below without putting it in shell history. Keep the process running, compare its full fingerprint with the pending request, then approve. Ctrl+C stops this preview client.</p>
+              <p class="panel-description">Replace TOKEN_FROM_BELOW with the one-use token, then keep the process running and approve or reject/block the pending request here. Command-line tokens may be visible in shell history and process listings; use a trusted machine and rotate leaked tokens. Ctrl+C stops the client.</p>
               <button id="agents-invite" class="primary" type="button" disabled>Create one-use invitation</button>
-              <div id="agent-invitation" hidden><label class="field-label" for="agent-invitation-code">ENROLLMENT CODE · KEEP PRIVATE</label><input id="agent-invitation-code" type="text" readonly autocomplete="off" spellcheck="false"><small id="agent-invitation-expiry"></small></div>
+              <div id="agent-invitation" hidden><label class="field-label" for="agent-invitation-code">ONE-USE ENROLLMENT TOKEN · KEEP PRIVATE</label><input id="agent-invitation-code" type="text" readonly autocomplete="off" spellcheck="false"><small id="agent-invitation-expiry"></small></div>
             </article>
             <div><h2>Requests &amp; machines</h2><div id="agent-list" class="agent-list" aria-live="polite"></div></div>
           </div>

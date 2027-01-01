@@ -240,14 +240,24 @@ limit unauthenticated resource use. This is enrollment authentication, not a new
 encryption scheme or a replacement for TLS.
 
 The owner creates a ten-minute, single-use invitation through the existing
-authenticated/encrypted dashboard API. Only its digest and expiry enter the
-encrypted application configuration. Valid enrollment creates a pending record,
-never authorization to receive work. The owner compares the full terminal
-fingerprint and approves, denies or blocks the request. Approval requires a
-matching fingerprint and an unexpired pending request. Denial/expiry requires a
+authenticated/encrypted dashboard API. Its displayed `os1` token contains the
+random invitation and SHA-256 fingerprint of the dashboard's public CA. The
+agent's first unauthenticated HTTPS GET retrieves only that public CA; it
+compares the fingerprint from the owner-delivered token before sending any
+secret or check-in data. Normal traffic uses verified TLS chain and hostname
+validation with the pinned CA stored in agent-local connection settings.
+CA mismatch or rotation fails closed; no trust-on-first-use or silent key
+replacement. The token is a bearer secret visible in process arguments when
+passed by CLI; keep shell histories/container definitions private. Only its
+invitation digest and expiry enter the encrypted application configuration.
+Valid enrollment creates a pending record, never authorization to receive work.
+The owner approves, denies or blocks the pending identity, optionally comparing
+its full fingerprint with the agent's logs. Approval requires a matching
+fingerprint in the API request and an unexpired pending request. Denial/expiry requires a
 fresh invitation; blocked/revoked identities cannot re-enroll. IP addresses are
-display metadata, not authority. Human comparison remains required: the API
-cannot prove the owner actually checked the physical machine.
+display metadata, not authority. A stolen token can request approval, so the
+owner must confirm the pending machine before approving; the API cannot prove
+physical-machine identity without independent fingerprint comparison.
 
 `agent_control` records live in the existing encrypted configuration and share
 its lock/read-modify-write transaction, preserving monitor history and other

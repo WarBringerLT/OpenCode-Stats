@@ -1,5 +1,6 @@
 """Start the HTTPS service, bound to loopback by default."""
 import asyncio
+import argparse
 import ipaddress
 import os
 from pathlib import Path
@@ -41,12 +42,16 @@ async def serve_listeners(app, config, agent_config=None):
                 signal.signal(signum, handler)
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--agent-host", help="Private IP for the dedicated agent listener.")
+    parser.add_argument("--agent-port", type=int, help="Agent listener port (1024–65535), distinct from the dashboard port.")
+    args = parser.parse_args(argv)
     data_dir = Path(os.environ.get("OPENCODE_STATS_DATA") or Path(__file__).resolve().parent / "data")
     try:
         bind = effective_site_access(data_dir)
         host, port = bind["host"], bind["port"]
-        agent_bind = agent_access(port)
+        agent_bind = agent_access(port, host=args.agent_host, port=args.agent_port)
         certfile, keyfile = server_credentials(
             Path(__file__).resolve().parent / ".tls", host,
             os.environ.get("OPENCODE_STATS_TLS_CERT"),
@@ -62,7 +67,7 @@ if __name__ == "__main__":
     config.alpn_protocols = ["http/1.1"]
     print(f"OpenCode Stats: https://{display}:{port}")
     if not os.environ.get("OPENCODE_STATS_TLS_CERT"):
-        print("Trust .tls/ca.crt on each client before opening the dashboard.")
+        print("Browsers need .tls/ca.crt trust; agents can pin it via a one-use enrollment token.")
     agent_config = None
     if agent_bind:
         agent_config = Config()
@@ -74,3 +79,7 @@ if __name__ == "__main__":
         create_app(ca_cert_path=Path(certfile).with_name("ca.crt"), tls_cert_path=certfile,
                    active_site_access=bind, active_agent_access=agent_bind),
         config, agent_config))
+
+
+if __name__ == "__main__":
+    main()
