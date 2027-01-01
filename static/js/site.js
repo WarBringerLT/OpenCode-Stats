@@ -222,6 +222,8 @@ function expireSession(result) {
 function lockTab() {
   clearAgentInvitation();
   agentRecords=[];
+  remoteExecutionAvailable=false;
+  llmEditorEpoch++;
   agentResources.clear();
   agentModelSnapshots.clear();
   agentMessages.clear();
@@ -2003,7 +2005,24 @@ let availableModels=[];
 let selectedModelPath="";
 let llamaOptionCatalog=[];
 let llamaOptionExecutable="";
+let llamaOptionTarget="";
+let llmEditorEpoch=0;
+let llmFolderEpoch=0;
+let llmModelEpoch=0;
+let llmOptionEpoch=0;
 let llmManagerSettings={max_active:1,mode:"native",idle_seconds:60};
+function editorTarget(){return $("#llm-execution-target").value;}
+function editorCurrent(epoch,target){
+  return $("#llm-server-dialog").open&&epoch===llmEditorEpoch&&editorTarget()===target;
+}
+function editorAgent(target){
+  if(!remoteExecutionAvailable) return null;
+  return agentRecords.find(agent=>agent.id===target&&agentCanOperate(agent));
+}
+async function editorOperation(target,name,payload,active){
+  if(!editorAgent(target)) throw Error("Agent is offline, unavailable, or not approved for operations.");
+  return requestAgentOperation(target,name,payload,active);
+}
 
 function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
@@ -2011,6 +2030,13 @@ function ctxStopLabel(value){
   return String(value);
 }
 function managedStatus(server){
+  if(typeof server==="object"&&server&&!managedIsLocal(server)){
+    if(server.sync?.state==="pending") return {label:"Queued",cls:"starting"};
+    if(server.sync?.state==="failed") return LLM_STATUS.failed;
+    if(server.sync?.state==="unknown") return {label:"Outcome uncertain",cls:"failed"};
+    if(server.enabled===false) return {label:"Desired: disabled",cls:"disabled"};
+    return {label:"State unverified",cls:"stopped"};
+  }
   const rawStatus=typeof server==="string"?server:server?.status;
   if(rawStatus==="disabled"||server?.enabled===false) return LLM_STATUS.disabled;
   const metrics=server?.metrics||{};
@@ -2020,6 +2046,14 @@ function managedStatus(server){
   return LLM_STATUS[rawStatus]||{label:rawStatus||"unknown",cls:"stopped"};
 }
 function managedActivityNote(server){
+  if(!managedIsLocal(server)){
+    const state=server.sync?.state||"untracked";
+    const delivery={pending:"Delivery pending; not yet applied.",applied:"Definition applied; process state is not live.",
+      failed:"Delivery failed; definition may not be applied.",unknown:"Outcome uncertain; inspect the agent before another change.",
+      untracked:"Delivery state unavailable; process state is not live."}[state]||"Delivery state unavailable.";
+    const agent=agentRecords.find(item=>item.id===server.execution_target);
+    return `${agentCanOperate(agent||{})?"Agent online":"Agent offline or unavailable"} · ${delivery}${server.sync?.error?` ${server.sync.error}`:""}`;
+  }
   const metrics=server?.metrics||{};
   const active=Number(metrics.active_requests);
   if(Number.isFinite(active)&&active>0){
@@ -2103,7 +2137,7 @@ async function loadManagedServers(){
     if(result?.manager) llmManagerSettings=result.manager;
     suggestedLlmExecutable=result?.suggested_executable||"";
     suggestedModelDirectory=result?.model_directory||"";
-    if($("#llm-server-dialog").open&&!$("#llm-model-directory").value){
+    if($("#llm-server-dialog").open&&editorTarget()==="local"&&!$("#llm-model-directory").value){
       $("#llm-model-directory").value=suggestedModelDirectory;
       scanLocalModels();
     }
@@ -2226,13 +2260,14 @@ function renderManagedCard(server){
     button.addEventListener("click",()=>managedAction(server,action,button));
     row.append(button);
   };
-  addButton(controls,"▶ Start","start","llm-btn-accent",remote||!enabled||!["stopped","failed","suspended"].includes(server.status));
-  addButton(controls,"■ Stop","stop","",remote||!["running","starting"].includes(server.status));
-  addButton(controls,"↻ Restart","restart","",remote||!enabled||!["running","starting","failed"].includes(server.status));
-  addButton(controls,enabled?"Disable":"Enable",enabled?"disable":"enable","",remote);
-  addButton(details,"Edit","edit","",remote);
-  addButton(details,"Open Console","console","",remote);
-  addButton(details,"Delete","delete","llm-btn-danger",remote);
+  const eligible=!remote||Boolean(editorAgent(server.execution_target));
+  addButton(controls,"▶ Start","start","llm-btn-accent",!eligible||(remote?enabled&&server.desired_running!==false:!enabled||!["stopped","failed","suspended"].includes(server.status)));
+  addButton(controls,"■ Stop","stop","",!eligible||(remote?!server.desired_running:!["running","starting"].includes(server.status)));
+  addButton(controls,"↻ Restart","restart","",!eligible||!enabled||(remote?server.desired_running===false:!["running","starting","failed"].includes(server.status)));
+  addButton(controls,enabled?"Disable":"Enable",enabled?"disable":"enable","",!eligible);
+  addButton(details,"Edit","edit","",false);
+  addButton(details,"Open Console","console","",false);
+  addButton(details,"Delete","delete","llm-btn-danger",!eligible);
   actions.append(controls,details);
   card.append(actions);
   const monitoring=make("div","llm-card-monitor");
@@ -2347,22 +2382,36 @@ async function managedAction(server,action,button){
     }
     return;
   }
-  if(action==="delete"&&!window.confirm(`Delete "${server.name}"? Its process will be stopped and its definition removed.`)) return;
+  if(action==="delete"&&!window.confirm(`Delete "${server.name}"? Its ${managedIsLocal(server)?"process will be stopped and its":"agent-hosted"} definition will be removed. Model files are never deleted.`)) return;
   const card=button.closest(".llm-card");
   card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=true;});
   let message;
   try{
     const id=encodeURIComponent(server.id);
+    if(!managedIsLocal(server)&&!editorAgent(server.execution_target))
+      throw Error("Agent is offline or unavailable. No action was queued.");
     if(action==="delete"){
       await api(`/api/llm-servers/${id}`,{method:"DELETE"});
-      message=`Deleted "${server.name}".`;
+      message=managedIsLocal(server)?`Deleted "${server.name}".`:`Removed "${server.name}" locally; agent reconciliation queued. Check delivery state.`;
+    }else if(!managedIsLocal(server)&&action==="restart"){
+      const requestToken=token;
+      await requestAgentOperation(server.execution_target,"restart",{server_id:server.id},
+        ()=>Boolean(token)&&token===requestToken);
+      message=`Restart acknowledged for "${server.name}". Inspect agent state before another action.`;
+    }else if(!managedIsLocal(server)){
+      const {id:_id,status:_status,pid:_pid,logs:_logs,error:_error,metrics:_metrics,
+        sync:_sync,hosted_on:_hosted,...definition}=server;
+      const desired={...definition,enabled:action==="disable"?false:true,
+        desired_running:action==="disable"||action==="stop"?false:true};
+      await api(`/api/llm-servers/${id}`,{method:"PUT",body:JSON.stringify(desired)});
+      message=`"${server.name}": desired state saved for agent reconciliation. Queued is not applied.`;
     }else{
       await api(`/api/llm-servers/${id}/${action}`,{method:"POST",body:"{}"});
       message=`"${server.name}": ${action} requested.`;
     }
   }catch(error){
-    card.querySelectorAll(".llm-actions button").forEach(item=>{item.disabled=false;});
     showToast(error.message,"error");
+    await loadManagedServers();
     return;
   }
   showToast(message);
@@ -2404,6 +2453,14 @@ async function confirmKillAllLlamaServers(){
 
 /* ---- Create/edit dialog ---- */
 function setLlmModelSource(){
+  const remote=editorTarget()!=="local";
+  if(remote){
+    $("#llm-model-source").value="local";
+    $("#llm-download-model").checked=false;
+  }
+  $("#llm-model-source").disabled=remote;
+  $("#llm-add-env").disabled=remote;
+  $("#llm-env-vars").hidden=remote;
   const local=$("#llm-model-source").value==="local";
   $("#llm-local-choice").classList.toggle("hidden",!local);
   $("#llm-projector-choice").classList.toggle("hidden",!local);
@@ -2434,13 +2491,18 @@ function populateProjectors(model){
 async function scanLocalModels(){
   if($("#llm-model-source").value!=="local") return;
   const status=$("#llm-model-status"),directory=$("#llm-model-directory").value.trim();
+  const epoch=llmEditorEpoch,request=++llmModelEpoch,target=editorTarget();
+  const active=()=>editorCurrent(epoch,target)&&request===llmModelEpoch&&
+    $("#llm-model-source").value==="local"&&directory===$("#llm-model-directory").value.trim();
   status.classList.remove("llm-model-warning");
   text(status,"Checking local GGUF files…");
   availableModels=[];
   $("#llm-model-select").replaceChildren(llmOption("Checking local GGUF files…"));
   try{
-    const result=await api(`/api/llm-models?directory=${encodeURIComponent(directory)}`);
-    if(directory!==$("#llm-model-directory").value.trim()) return;
+    const result=target==="local"
+      ?await api(`/api/llm-models?directory=${encodeURIComponent(directory)}`)
+      :await editorOperation(target,"list_models",directory?{directory}:{},active);
+    if(!active()||result===null) return;
     availableModels=result.models||[];
     const select=$("#llm-model-select");
     select.replaceChildren(llmOption("Choose a downloaded GGUF…"));
@@ -2454,10 +2516,11 @@ async function scanLocalModels(){
     if(availableModels.some(item=>item.path===current)) select.value=current;
     const model=availableModels.find(item=>item.path===select.value);
     populateProjectors(model);
-    text(status,result.missing?"This folder does not exist yet. Switch to Hugging Face and opt in if you want to download here.":
+    text(status,result.missing?(target==="local"?"This folder does not exist yet. Switch to Hugging Face and opt in if you want to download here.":"This folder is unavailable on the selected agent."):
       `${availableModels.length} local model${availableModels.length===1?"":"s"} found${result.incomplete?` · ${result.incomplete} incomplete split model(s) hidden`:""}${result.truncated?" · scan limit reached":""}.`);
     status.classList.toggle("llm-model-warning",Boolean(result.missing||result.incomplete||result.truncated));
   }catch(error){
+    if(!active()) return;
     availableModels=[];
     $("#llm-model-select").replaceChildren(llmOption("No models available"));
     populateProjectors(null);
@@ -2467,10 +2530,15 @@ async function scanLocalModels(){
 }
 async function loadLlmFolder(path){
   const status=$("#llm-folder-status"),list=$("#llm-folder-list");
+  const epoch=llmEditorEpoch,request=++llmFolderEpoch,target=editorTarget();
+  const active=()=>editorCurrent(epoch,target)&&request===llmFolderEpoch&&$("#llm-folder-dialog").open;
   status.classList.remove("llm-model-warning");
   text(status,"Loading folders…");
   try{
-    const result=await api(`/api/llm-folders${path?`?path=${encodeURIComponent(path)}`:""}`);
+    const result=target==="local"
+      ?await api(`/api/llm-folders${path?`?path=${encodeURIComponent(path)}`:""}`)
+      :await editorOperation(target,"list_folders",path?{path}:{},active);
+    if(!active()||result===null) return;
     $("#llm-folder-path").value=result.path;
     list.replaceChildren();
     if(result.parent){
@@ -2487,6 +2555,7 @@ async function loadLlmFolder(path){
     });
     text(status,`${result.folders.length} subfolders${result.truncated?" (showing first 200)":""}. Type a drive or path above to navigate elsewhere.`);
   }catch(error){
+    if(!active()) return;
     text(status,error.message);
     status.classList.add("llm-model-warning");
   }
@@ -2642,26 +2711,33 @@ function renderLlmOptionBrowser(){
 }
 async function discoverLlmOptions(force=false){
   const executable=$("#llm-executable").value.trim();
+  const epoch=llmEditorEpoch,request=++llmOptionEpoch,target=editorTarget();
+  const active=()=>editorCurrent(epoch,target)&&request===llmOptionEpoch&&executable===$("#llm-executable").value.trim();
   const status=$("#llm-option-status"),button=$("#llm-discover-options");
   if(!status||!button||!$("#llm-option-list")) return;
   if(!executable){text(status,"Choose the llama-server executable first.");return;}
-  if(!force&&llamaOptionExecutable===executable&&llamaOptionCatalog.length){
+  if(!force&&llamaOptionTarget===target&&llamaOptionExecutable===executable&&llamaOptionCatalog.length){
     renderLlmOptionBrowser();return;
   }
   button.disabled=true;
   text(status,"Running this executable's --version and --help (bounded to 15 seconds each)…");
   try{
-    const result=await api(`/api/llm-server-options?executable=${encodeURIComponent(executable)}`);
+    const result=target==="local"
+      ?await api(`/api/llm-server-options?executable=${encodeURIComponent(executable)}`)
+      :await editorOperation(target,"inspect_executable",{executable},active);
+    if(!active()||result===null) return;
+    llamaOptionTarget=target;
     llamaOptionExecutable=executable;
     llamaOptionCatalog=Array.isArray(result.options)?result.options:[];
     text(status,`${result.count} options discovered · ${result.version||"version unavailable"}`);
     renderLlmOptionBrowser();
   }catch(error){
+    if(!active()) return;
     llamaOptionExecutable="";
     llamaOptionCatalog=[];
     text(status,error.message);
     renderLlmOptionBrowser();
-  }finally{button.disabled=false;}
+  }finally{if(active()) button.disabled=false;}
 }
 function collectLlmPairs(container){
   const errors=[];
@@ -2699,30 +2775,48 @@ function clearLlmFormErrors(){
   text($("#llm-form-error"),"");
   $("#llm-server-form").querySelectorAll("[aria-invalid]").forEach(input=>input.removeAttribute("aria-invalid"));
 }
+function remoteEditorPathProblem(path,gguf=false){
+  if(path.length>2048||/[\x00-\x1f\x7f]/.test(path)) return "Path is too long or contains control characters.";
+  if(path.startsWith("~")||path.startsWith("//")||path.startsWith("\\\\")||
+     !(/^\//.test(path)||/^[A-Za-z]:[\\/]/.test(path)))
+    return "Enter an absolute agent-local path (/... or C:\\...), not a network share.";
+  if(gguf&&!/\.gguf$/i.test(path)) return "Choose an agent-local .gguf file.";
+  return "";
+}
 function collectLlmServerForm(){
   const problems=[];
   const invalid=[];
   const fail=(input,message)=>{problems.push(message);invalid.push(input);};
   const name=$("#llm-name").value.trim();
   const executionTarget=$("#llm-execution-target").value;
+  const remote=executionTarget!=="local";
   const executable=$("#llm-executable").value.trim();
   const modelPath=$("#llm-model").value.trim();
   const directory=$("#llm-model-directory").value.trim();
   const source=$("#llm-model-source").value;
   const host=$("#llm-host").value.trim();
   if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
-  if(executionTarget!=="local") fail($("#llm-execution-target"),"Remote agent execution is not enabled yet. Choose This Machine.");
+  if(remote&&!editorAgent(executionTarget)) fail($("#llm-execution-target"),"The selected agent must be approved, online and support operations.");
   if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
   if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
-  if(source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
+  if(!remote&&source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
     fail($("#llm-model"),"Choose a local GGUF from the list or enter a local GGUF path.");
-  if(!directory) fail($("#llm-model-directory"),"Choose a model folder on the dashboard computer.");
+  if(remote){
+    for(const [input,path,gguf] of [
+      [$("#llm-executable"),executable,false],[$("#llm-model"),modelPath,true],
+      ...directory?[[$("#llm-model-directory"),directory,false]]:[],
+      ...$("#llm-mmproj").value?[[$("#llm-mmproj"),$("#llm-mmproj").value,true]]:[]
+    ]){
+      if(path){const problem=remoteEditorPathProblem(path,gguf);if(problem) fail(input,problem);}
+    }
+    if(source!=="local") fail($("#llm-model-source"),"Agent-hosted models must use local GGUF files.");
+  }else if(!directory) fail($("#llm-model-directory"),"Choose a model folder on the dashboard computer.");
   if(source==="huggingface"&&!$("#llm-download-model").checked&&$("#llm-enabled").checked&&$("#llm-desired").checked)
     fail($("#llm-download-model"),"Allow the download into the selected folder, or disable automatic startup.");
   if(!host) fail($("#llm-host"),"Enter a host, e.g. 127.0.0.1.");
   const portValue=$("#llm-port").value.trim();
   const port=Number(portValue);
-  if(!portValue||!Number.isInteger(port)||port<1||port>65535) fail($("#llm-port"),"Port must be an integer from 1 to 65535.");
+  if(!portValue||!Number.isInteger(port)||port<(remote?1024:1)||port>65535) fail($("#llm-port"),`Port must be an integer from ${remote?1024:1} to 65535.`);
   const parallelValue=$("#llm-parallel").value.trim();
   const parallel=Number(parallelValue);
   if(!parallelValue||!Number.isInteger(parallel)||parallel<1||parallel>1024) fail($("#llm-parallel"),"Parallel slots must be an integer from 1 to 1024.");
@@ -2776,6 +2870,7 @@ function collectLlmServerForm(){
   const extra=collectLlmPairs($("#llm-extra-args"));
   const env=collectLlmPairs($("#llm-env-vars"));
   problems.push(...extra.errors,...env.errors);
+  if(remote&&Object.keys(env.result).length) fail($("#llm-add-env"),"Agent-hosted definitions cannot include environment variables.");
   if(problems.length){
     invalid.forEach(input=>input.setAttribute("aria-invalid","true"));
     throw Error(problems.join("\n"));
@@ -2784,34 +2879,58 @@ function collectLlmServerForm(){
   if(bindHosts.some(value=>!["127.0.0.1","localhost","::1","[::1]"].includes(value))&&
      !window.confirm("This llama-server will listen beyond loopback. Other devices may reach its inference API, depending on your firewall and network. Continue with this host binding?"))
     throw Error("Server creation cancelled because the selected host is not loopback-only.");
-  return{name,executable,execution_target:executionTarget,model_path:modelPath,model_source:source,model_directory:directory,
-    download_model:source==="huggingface"&&$("#llm-download-model").checked,
-    mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:env.result,
+  return{name,executable,execution_target:executionTarget,model_path:modelPath,model_source:remote?"local":source,model_directory:directory,
+    download_model:!remote&&source==="huggingface"&&$("#llm-download-model").checked,
+    mmproj_path:source==="local"?$("#llm-mmproj").value:"",host,args:{...args,...extra.result},env:remote?{}:env.result,
     enabled:$("#llm-enabled").checked,desired_running:$("#llm-desired").checked};
 }
+function switchLlmTarget(){
+  llmEditorEpoch++;
+  llmFolderEpoch++;
+  llmModelEpoch++;
+  llmOptionEpoch++;
+  $("#llm-folder-dialog").close();
+  $("#llm-executable").value="";
+  $("#llm-model").value="";
+  $("#llm-model-directory").value="";
+  $("#llm-mmproj").replaceChildren(llmOption("None"));
+  delete $("#llm-mmproj").dataset.savedPath;
+  $("#llm-model-select").replaceChildren(llmOption("Choose a downloaded GGUF…"));
+  $("#llm-option-list").replaceChildren();
+  $("#llm-option-status").textContent="";
+  $("#llm-discover-options").disabled=false;
+  availableModels=[];
+  selectedModelPath="";
+  llamaOptionCatalog=[];
+  llamaOptionExecutable="";
+  llamaOptionTarget="";
+  setLlmModelSource();
+  text($("#llm-dialog-subtitle"),editorTarget()==="local"
+    ?"The dashboard launches this process and supervises it locally."
+    :"The selected agent applies saved definitions asynchronously; queued does not mean running.");
+}
 function openLlmServerDialog(server=null){
-  if(server&&!managedIsLocal(server)){
-    showToast("Remote target routing is not enabled. The saved host has not been changed.","error");
-    return;
-  }
+  llmEditorEpoch++;
   editingServerId=server?.id||null;
   const form=$("#llm-server-form");
   form.reset();
-  refreshAgentTargets();
+  refreshAgentTargets(server?.execution_target||"local");
+  loadAgents();
   clearLlmFormErrors();
   $("#llm-extra-args").replaceChildren();
   $("#llm-env-vars").replaceChildren();
   const optionFilter=$("#llm-option-filter");
   if(optionFilter) optionFilter.value="";
   text($("#llm-dialog-title"),server?`Edit "${server.name}"`:"Create a new LLM Server");
-  text($("#llm-dialog-subtitle"),server?
+  text($("#llm-dialog-subtitle"),server&&!managedIsLocal(server)?
+    "Agent-hosted changes are queued for reconciliation; inspect sync state before assuming they applied.":server?
     "Changes apply when the server is next started or restarted.":
     "The dashboard launches this process and supervises it locally.");
   const args=server?.args||{};
   $("#llm-name").value=server?.name||"";
-  $("#llm-executable").value=server?.executable||suggestedLlmExecutable||managedServers.find(item=>managedIsLocal(item)&&item.executable)?.executable||"";
+  $("#llm-executable").value=server?.executable||(editorTarget()==="local"?(suggestedLlmExecutable||managedServers.find(item=>managedIsLocal(item)&&item.executable)?.executable):"")||"";
   $("#llm-model").value=server?.model_path||"";
-  $("#llm-model-directory").value=server?.model_directory||suggestedModelDirectory||"";
+  $("#llm-model-directory").value=server?.model_directory||(editorTarget()==="local"?suggestedModelDirectory:"")||"";
   $("#llm-model-source").value=server?.model_source||(server?.model_path&&!server.model_path.toLowerCase().endsWith(".gguf")&&/^[^\\/]+\/[^\\/]+/.test(server.model_path)?"huggingface":"local");
   $("#llm-download-model").checked=server?.download_model===true;
   $("#llm-mmproj").dataset.savedPath=server?.mmproj_path||server?.args?.mmproj||"";
@@ -2864,7 +2983,7 @@ function openLlmServerDialog(server=null){
   setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
   $("#llm-server-dialog").showModal();
   setLlmModelSource();
-  if(llamaOptionExecutable!==$("#llm-executable").value.trim()||!llamaOptionCatalog.length)
+  if(llamaOptionTarget!==editorTarget()||llamaOptionExecutable!==$("#llm-executable").value.trim()||!llamaOptionCatalog.length)
     discoverLlmOptions();
   else renderLlmOptionBrowser();
   $("#llm-name").focus();
@@ -2887,7 +3006,9 @@ async function submitLlmServerForm(event){
       {method:editing?"PUT":"POST",body:JSON.stringify(payload)});
     const name=result?.server?.name||payload.name;
     $("#llm-server-dialog").close();
-    showToast(editing?`Saved "${name}".`:`Created "${name}".`);
+    llmEditorEpoch++;
+    showToast(payload.execution_target==="local"?(editing?`Saved "${name}".`:`Created "${name}".`):
+      `Saved "${name}" for agent reconciliation. Check delivery state; queued is not applied.`);
     await loadManagedServers();
   }catch(error){
     text($("#llm-form-error"),error.message);
@@ -2954,6 +3075,7 @@ async function importServerJson(file){
 }
 
 let agentRecords=[];
+let remoteExecutionAvailable=false;
 const agentResources=new Map();
 const agentModelSnapshots=new Map();
 const agentMessages=new Map();
@@ -2972,19 +3094,22 @@ function clearAgentInvitation(){
 function agentStatusLabel(agent){
   return agent.status==="approved"?(agent.online?"Online":"Offline"):agent.status;
 }
-function refreshAgentTargets(){
+function refreshAgentTargets(preferred=$("#llm-execution-target")?.value||"local"){
   const select=$("#llm-execution-target");
   if(!select) return;
   select.replaceChildren(llmOption("This Machine","local"));
   for(const agent of agentRecords.filter(item=>item.status==="approved")){
-    const option=llmOption(`${agent.name} (${agent.ip}) — remote execution not enabled`,agent.id);
-    option.disabled=true;
+    const eligible=Boolean(editorAgent(agent.id));
+    const option=llmOption(`${agent.name} (${agent.ip})${eligible?"":" — unavailable"}`,agent.id);
+    option.disabled=!eligible&&agent.id!==preferred;
     select.append(option);
   }
+  if(preferred!=="local"&&![...select.options].some(option=>option.value===preferred))
+    select.append(llmOption("Saved agent unavailable ("+preferred.slice(0,12)+"…) ",preferred));
   const add=llmOption("(+) Add agent in Agents dashboard","add-agent");
   add.disabled=true;
   select.append(add);
-  select.value="local";
+  select.value=preferred;
 }
 async function agentAction(agent,action,button){
   const approval=action==="approve";
@@ -3073,9 +3198,30 @@ async function agentModelAction(agent,server,action,button){
   agentMessages.set(agent.id,`${action} requested. Waiting for the agent; no automatic retry will be issued.`);
   button.disabled=true;
   try{
-    await requestAgentOperation(agent.id,action,{server_id:server.id},active);
+    // Never infer ownership from an old tab snapshot: fetch current saved
+    // definitions before deciding whether an action needs reconciliation.
+    const listing=await api("/api/llm-servers");
+    if(!Array.isArray(listing?.servers)) throw Error("Cannot verify the saved model host.");
+    const saved=listing.servers.find(item=>item.id===server.id);
+    if(saved&&saved.execution_target!==agent.id)
+      throw Error("This model's saved host changed. Refresh models before another action.");
+    const owned=saved;
+    if(owned&&action!=="restart"){
+      const id=encodeURIComponent(server.id);
+      if(action==="remove") await api(`/api/llm-servers/${id}`,{method:"DELETE"});
+      else{
+        const {id:_id,status:_status,pid:_pid,logs:_logs,error:_error,
+          metrics:_metrics,sync:_sync,hosted_on:_hosted,...definition}=owned;
+        await api(`/api/llm-servers/${id}`,{method:"PUT",body:JSON.stringify({
+          ...definition,enabled:action!=="disable",desired_running:action==="start"
+        })});
+      }
+      if(active()) await loadManagedServers();
+    }else await requestAgentOperation(agent.id,action,{server_id:server.id},active);
     if(!active()) return;
-    agentMessages.set(agent.id,`${action} acknowledged by agent. Refresh models to inspect the current state.`);
+    agentMessages.set(agent.id,owned&&action!=="restart"
+      ?`${action} saved for reconciliation. Delivery is not proof of application; refresh models to inspect current state.`
+      :`${action} acknowledged by agent. Refresh models to inspect the current state.`);
   }catch(error){
     if(active()) agentMessages.set(agent.id,error.message);
   }finally{
@@ -3156,6 +3302,7 @@ async function loadAgents(){
     const result=await api("/api/agents");
     if(!token||token!==requestToken) return;
     text($("#agents-feedback"),"");
+    remoteExecutionAvailable=result.remote_execution===true;
     agentRecords=result.agents||[];
     const list=$("#agent-list");
     list.replaceChildren(...agentRecords.map(renderAgentCard));
@@ -3172,6 +3319,8 @@ async function loadAgents(){
     text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --server ${url} --ca C:\\path\\to\\ca.crt --name GPU-PC`);
     text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --server ${url} --ca /path/to/ca.crt --name HomeVault`);
     refreshAgentTargets();
+    if(!$("#view-servers").classList.contains("hidden")&&
+       !$("#llm-panel-managed").classList.contains("hidden")) renderManagedServers();
   }catch(error){if(token&&token===requestToken) text($("#agents-feedback"),error.message);}
   finally{agentLoading=false;}
 }
@@ -3212,7 +3361,9 @@ function initAgents(){
   });
   $("#llm-open-agents").addEventListener("click",()=>$("#llm-server-dialog").close());
   setInterval(()=>{
-    if(token&&!document.hidden&&!$("#view-agents").classList.contains("hidden")) loadAgents();
+    if(token&&!document.hidden&&
+      (!$("#view-agents").classList.contains("hidden")||
+       !$("#view-servers").classList.contains("hidden"))) loadAgents();
   },15000);
 }
 function view(name) {
@@ -3231,6 +3382,7 @@ function view(name) {
     const tab=sessionStorage.getItem("stats.llm-tab")||"managed";
     llmTab(tab,false);
     loadManagedServers();
+    loadAgents();
     loadServers();
   }
   if(name==="changelog") ensureChangelogFeed();
@@ -3448,6 +3600,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
   });
   $("#llm-advanced-toggle").addEventListener("click",()=>setLlmAdvanced($("#llm-advanced").classList.contains("hidden")));
   $("#llm-model-source").addEventListener("change",setLlmModelSource);
+  $("#llm-execution-target").addEventListener("change",switchLlmTarget);
   $("#llm-scan-models").addEventListener("click",scanLocalModels);
   $("#llm-model-directory").addEventListener("change",()=>{
     if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
@@ -3481,6 +3634,14 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
   $("#llm-budget").addEventListener("input",()=>updateLlmBudget());
   $("#llm-discover-options")?.addEventListener("click",()=>discoverLlmOptions(true));
+  $("#llm-executable").addEventListener("input",()=>{
+    llmOptionEpoch++;
+    llamaOptionExecutable="";
+    llamaOptionCatalog=[];
+    $("#llm-discover-options").disabled=false;
+    text($("#llm-option-status"),"Executable changed; inspect it again to refresh options.");
+    renderLlmOptionBrowser();
+  });
   $("#llm-option-filter")?.addEventListener("input",renderLlmOptionBrowser);
   $("#llm-server-form").addEventListener("click",event=>{
     const help=event.target.closest(".llm-help");

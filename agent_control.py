@@ -183,7 +183,7 @@ class AgentRegistry:
             commands, acknowledged = [], []
         result = {"status": record["status"], "id": key_id, "protocol": PROTOCOL_VERSION,
                   "heartbeat_seconds": 5 if record["status"] == "approved" else 15,
-                  "remote_execution": False}
+                  "remote_execution": True}
         # Keep enrollment-only clients compatible.
         if "operations_v1" in body.get("capabilities", []) and record["status"] == "approved":
             result.update(operations=commands, acknowledged=acknowledged)
@@ -229,7 +229,7 @@ class AgentRegistry:
                  "online": status == "approved" and last_seen is not None
                            and 0 <= now - last_seen < ONLINE_TTL,
                  "capabilities": presence.get("capabilities", []),
-                 "remote_execution": False})
+                 "remote_execution": True})
         return result
 
     def submit_operation(self, config, key_id, name, payload):

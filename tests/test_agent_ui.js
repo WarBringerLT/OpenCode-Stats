@@ -100,6 +100,7 @@ async function main(){
   calls=[];
   context.mockApi=async(url,options)=>{
     calls.push({url,options});
+    if(url==="/api/llm-servers") return {servers:[]};
     return options?{id:"operation"}:{status:"succeeded",result:{server_id:server.id,action:"stop"}};
   };
   context.button={disabled:false};
@@ -107,7 +108,7 @@ async function main(){
   assert.equal(run("agentModelSnapshots.has(agent.id)"),false);
   assert.match(run("agentMessages.get(agent.id)"),/acknowledged.*Refresh models/);
   assert.equal(run("agentBusy.has(agent.id)"),false);
-  assert.deepEqual(JSON.parse(calls[0].options.body),{name:"stop",payload:{server_id:"owned-model"}});
+  assert.deepEqual(JSON.parse(calls.find(call=>call.options).options.body),{name:"stop",payload:{server_id:"owned-model"}});
   assert.equal(calls.filter(call=>call.options).length,1);
 
   calls=[];
@@ -121,6 +122,7 @@ async function main(){
   context.window.confirm=()=>true;
   context.mockApi=async(url,options)=>{
     calls.push({url,options});
+    if(url==="/api/llm-servers") return {servers:[]};
     return options?{id:"operation"}:{status:"unknown",error:"Lost supervisor reply"};
   };
   await run('agentModelAction(agent,server,"restart",button)');
@@ -129,6 +131,7 @@ async function main(){
 
   // A signed-out/navigation generation cannot repopulate resource caches.
   context.mockApi=async(_url,options)=>{
+    if(_url==="/api/llm-servers") return {servers:[]};
     if(options) return {id:"operation"};
     run("token=null;agentUiEpoch++;agentResources.clear();agentModelSnapshots.clear();agentMessages.clear();agentBusy.clear()");
     return {status:"succeeded",result:{model_roots:["/synthetic/private-root"]}};
@@ -137,6 +140,96 @@ async function main(){
   assert.equal(run("agentResources.size"),0);
   assert.equal(run("agentMessages.size"),0);
   assert.equal(run("agentBusy.size"),0);
+
+  // Normal editor: eligible agents can be selected; a saved offline target
+  // remains visible so it cannot be silently converted to local.
+  const nodes=new Map();
+  const getNode=id=>{
+    if(!nodes.has(id)) nodes.set(id,{
+      value:"",open:true,disabled:false,dataset:{},children:[],classList:{remove(){},add(){},toggle(){},contains(){return false;}},
+      replaceChildren(...children){this.children=children;},append(child){this.children.push(child);},
+      get options(){return this.children;},
+    });
+    return nodes.get(id);
+  };
+  context.document.querySelector=selector=>selector.startsWith("#")?getNode(selector):view;
+  run("remoteExecutionAvailable=true;agentRecords=[agent]");
+  run("refreshAgentTargets(agent.id)");
+  assert.equal(getNode("#llm-execution-target").value,agent.id);
+  assert.equal(getNode("#llm-execution-target").children[1].disabled,false);
+  run('agentRecords=[];refreshAgentTargets(agent.id)');
+  assert.equal(getNode("#llm-execution-target").value,agent.id);
+  assert.match(getNode("#llm-execution-target").children[1].textContent,/Saved agent unavailable/);
+  assert.equal(run('remoteEditorPathProblem("/home/model.gguf",true)'),"");
+  assert.match(run('remoteEditorPathProblem("models/relative.gguf",true)'),/absolute/);
+  assert.match(run('remoteEditorPathProblem("//share/model.gguf",true)'),/network share/);
+
+  // Target changes cancel asynchronous discovery results rather than injecting
+  // the old host's model list into the new editor.
+  run("agentRecords=[agent];token='synthetic-session';llmEditorEpoch=0");
+  getNode("#llm-execution-target").value=agent.id;
+  getNode("#llm-model-source").value="local";
+  getNode("#llm-model-directory").value="/models";
+  let reply;
+  context.mockApi=async(url,options)=>{
+    calls.push({url,options});
+    if(options) return {id:"operation"};
+    if(url.includes("/operation")) return new Promise(resolve=>{reply=resolve;});
+    return {models:[]};
+  };
+  const pending=run("scanLocalModels()");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(reply,`Remote model discovery submitted and is awaiting its result: ${JSON.stringify(calls.map(call=>call.url))}`);
+  run('llmEditorEpoch++;document.querySelector("#llm-execution-target").value="local"');
+  reply({status:"succeeded",result:{models:[{path:"/models/old.gguf",label:"old"}]}});
+  await pending;
+  assert.equal(run("availableModels.length"),0);
+
+  // Managed card actions change persisted desired state instead of issuing an
+  // isolated agent stop that a later full-host reconcile would undo.
+  context.owned={id:"owned-model",name:"Remote model",execution_target:agent.id,
+    executable:"/bin/llama-server",model_path:"/models/m.gguf",
+    model_source:"local",host:"127.0.0.1",args:{port:9001},
+    enabled:true,desired_running:true,status:"unavailable"};
+  run("managedServers=[owned];agentRecords=[agent];loadManagedServers=async()=>{};showToast=()=>{}");
+  const actions={querySelectorAll(){return [{disabled:false}]}};
+  context.card={querySelectorAll(){return actions.querySelectorAll();}};
+  context.actionButton={closest(){return context.card;}};
+  calls=[];
+  context.mockApi=async(url,options)=>{
+    calls.push({url,options});
+    return {server:context.owned};
+  };
+  await run('managedAction(owned,"stop",actionButton)');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/llm-servers/owned-model");
+  assert.equal(calls[0].options.method,"PUT");
+  assert.equal(JSON.parse(calls[0].options.body).desired_running,false);
+  assert.equal(JSON.parse(calls[0].options.body).enabled,true);
+  assert.equal(JSON.parse(calls[0].options.body).execution_target,agent.id);
+
+  // Agents-view controls also reconcile dashboard-owned definitions, even if
+  // the managed-server tab has never been loaded in this browser session.
+  run("agentModelSnapshots.set(agent.id,{servers:[server]})");
+  calls=[];
+  context.mockApi=async(url,options)=>{
+    calls.push({url,options});
+    if(url==="/api/llm-servers") return {servers:[context.owned]};
+    return {server:context.owned};
+  };
+  await run('agentModelAction(agent,server,"disable",button)');
+  assert.equal(calls[1].url,"/api/llm-servers/owned-model");
+  assert.equal(JSON.parse(calls[1].options.body).enabled,false);
+  assert.equal(calls.some(call=>call.url.includes("/operations")),false);
+
+  run("agentModelSnapshots.set(agent.id,{servers:[server]})");
+  calls=[];
+  context.mockApi=async(url,options)=>{
+    calls.push({url,options});
+    return {servers:[{...context.owned,execution_target:"b".repeat(64)}]};
+  };
+  await run('agentModelAction(agent,server,"stop",button)');
+  assert.equal(calls.length,1,"A stale agent snapshot cannot change a saved model on another host");
 
   console.log("Agent operation and model-control UI tests passed");
 }

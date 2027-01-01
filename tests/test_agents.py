@@ -119,7 +119,8 @@ class AgentRegistryTests(unittest.TestCase):
         result, changed = self.check_in()
         self.assertFalse(changed)
         self.assertEqual(result["status"], "pending")
-        self.assertFalse(result["remote_execution"])
+        # The dashboard-level capability is on; approval is carried by status.
+        self.assertTrue(result["remote_execution"])
         self.assertNotIn("commands", result)
         self.assertNotIn("servers", result)
         self.assertFalse(self.registry.snapshot(self.config)[0]["online"])
@@ -783,11 +784,13 @@ class RemoteRoutingTests(unittest.TestCase):
             "Mover", 9101, execution_target="local"))
         self.assertEqual(status, 409)
         self.assertEqual(self.listings(session)[0]["execution_target"], key_a)
-        # Lifecycle actions on a saved remote definition stay 409 (milestone 1).
+        # Lifecycle actions on a saved remote definition stay 409: the local
+        # action endpoints do not apply to agent-hosted definitions; the
+        # dashboard routes them through the agent instead.
         for action in ("start", "stop", "restart", "enable", "disable"):
             status, result = session.post(f"/api/llm-servers/{server_id}/{action}")
             self.assertEqual(status, 409, result)
-            self.assertIn("Remote target routing", result["error"])
+            self.assertIn("hosted on an agent", result["error"])
 
     def test_local_definition_can_move_to_remote_and_stops_locally(self):
         session, _ = self.setup()

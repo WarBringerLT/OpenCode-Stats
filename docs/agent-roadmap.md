@@ -35,15 +35,15 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 
 - [x] Interim Agents controls for agent-owned model snapshots and fixed lifecycle
       actions, with explicit confirmation, no replay and offline gating.
-- [ ] Load approved agent choices when opening the editor, not only after Agents.
-- [ ] Enable eligible targets with agent name/IP and retain unavailable saved targets.
-- [ ] Route resource discovery, folder/model browsing and executable inspection by host.
-- [ ] Clear host-specific paths/catalog/results when switching target.
-- [ ] Prevent stale asynchronous responses from changing the new target.
-- [ ] Save/edit remote definitions through policy-restricted reconciliation.
-- [ ] Show accurate Hosted on, connection state, pending and uncertain actions.
-- [ ] Route start/stop/restart/disable/remove to the selected host only.
-- [ ] Route bounded console/activity snapshots without persisting output.
+- [x] Load approved agent choices when opening the editor, not only after Agents.
+- [x] Enable eligible targets with agent name/IP and retain unavailable saved targets.
+- [x] Route resource discovery, folder/model browsing and executable inspection by host.
+- [x] Clear host-specific paths/catalog/results when switching target.
+- [x] Prevent stale asynchronous responses from changing the new target.
+- [x] Save/edit remote definitions through policy-restricted reconciliation.
+- [x] Show accurate Hosted on, connection state, pending and uncertain actions.
+- [x] Route start/stop/restart/disable/remove to the selected host only.
+- [x] Route bounded console/activity snapshots without persisting output.
 - [x] Keep local-only bulk actions and monitoring from touching remote hosts.
 
 ## 4. Agent runtime resilience
