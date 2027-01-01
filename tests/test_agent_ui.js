@@ -91,6 +91,12 @@ async function main(){
   assert.match(card.children[1].textContent,/HTTP health not verified/);
   context.healthy={...server,health_verified:true};
   assert.match(run("renderAgentModel(agent,healthy)").children[1].textContent,/HTTP health verified/);
+  context.withLogs={...server,logs:["starting <script>alert(1)</script>","listening on 127.0.0.1"]};
+  const logged=run("renderAgentModel(agent,withLogs)");
+  const details=logged.children.at(-2);
+  assert.equal(details.tag,"details");
+  assert.match(details.children[1].textContent,/starting <script>alert\(1\)<\/script>/);
+  assert.equal(details.children[1].innerHTML,undefined);
   assert.equal(card.children.at(-1).children.length,5);
   assert.ok(card.children.at(-1).children.every(button=>!button.disabled));
   context.offline={...agent,online:false};

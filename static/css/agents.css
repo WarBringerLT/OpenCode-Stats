@@ -12,6 +12,9 @@
 .agent-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
 .agent-model{border-top:1px solid var(--line);margin-top:18px;padding-top:16px;min-width:0;overflow-wrap:anywhere}
 .agent-model h4{margin:0 0 8px}
+.agent-console-snapshot{max-width:100%;font-size:12px;color:var(--muted)}
+.agent-console-snapshot summary{cursor:pointer;color:var(--accent)}
+.agent-console-lines{max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:11px;line-height:1.5;color:var(--text)}
 .agent-operation-message{color:var(--accent)!important;overflow-wrap:anywhere}
 .agent-resource-info{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.7;color:var(--muted);padding:12px;background:var(--surface2);border:1px solid var(--line);border-radius:8px}
 #agent-invitation{margin-top:18px}

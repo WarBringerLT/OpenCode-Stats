@@ -3245,6 +3245,14 @@ function renderAgentModel(agent,server){
   const filename=String(server.model_path||"").replace(/\\/g,"/").split("/").pop();
   model.append(make("p","",filename||"No model path reported"));
   if(server.error) model.append(make("p","llm-error",server.error));
+  const logs=Array.isArray(server.logs)?server.logs.filter(line=>typeof line==="string")
+    .slice(-10).map(line=>line.slice(0,2000)):[];
+  if(logs.length){
+    const details=make("details","agent-console-snapshot");
+    details.append(make("summary","","Recent console output · sampled snapshot"),
+      make("pre","agent-console-lines",logs.join("\n")));
+    model.append(details);
+  }
   const actions=make("div","agent-actions");
   for(const [label,action] of [["Start","start"],["Stop","stop"],["Restart","restart"],["Disable","disable"],["Remove definition","remove"]]){
     const button=make("button","secondary",label);
