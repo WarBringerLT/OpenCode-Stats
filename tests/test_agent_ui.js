@@ -88,6 +88,9 @@ async function main(){
   const card=run("renderAgentModel(agent,server)");
   assert.equal(card.children[0].textContent,server.name);
   assert.match(card.children[1].textContent,/Hosted on: 192\.168\.1\.50/);
+  assert.match(card.children[1].textContent,/HTTP health not verified/);
+  context.healthy={...server,health_verified:true};
+  assert.match(run("renderAgentModel(agent,healthy)").children[1].textContent,/HTTP health verified/);
   assert.equal(card.children.at(-1).children.length,5);
   assert.ok(card.children.at(-1).children.every(button=>!button.disabled));
   context.offline={...agent,online:false};

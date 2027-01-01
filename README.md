@@ -308,10 +308,20 @@ five seconds once approved. Presence becomes offline
 after 45 seconds without a heartbeat, including after a dashboard restart until
 the next check-in. By default the client has no model/filesystem permissions.
 To opt in, stop the client and run its **local** `configure` command with exact
-executable paths and separate model roots; see the agent repository. The main server
-cannot expand this policy. Remote downloads, environment overrides, arbitrary
-flags and model deletion remain prohibited. Background-service installation,
-host shutdown and in-app agent updates are not implemented.
+executable paths and separate model roots; see the agent repository. Mount a
+shared NAS on each agent (including inside containers), approve that mapped
+path as `--model-root`, then use **Browse…** and **Find models** with that agent
+selected in the Create LLM Server editor. GGUF files on the share are reused,
+not copied to each machine. The agent account must be able to read the mount;
+direct UNC shares are not browsable. For optional **per-agent** Hugging Face
+downloads, configure a separate local cache as both `--model-root` and
+`--download-root`; select that root and check **Allow this server to download**.
+The dashboard cannot grant this local permission. A queued/applied definition
+does not confirm download or readiness; use **Agents → Refresh models** to
+inspect the agent's latest status and logs (starting, running, failed). Model
+deletion, remote environment overrides and arbitrary flags remain prohibited.
+Background-service installation, host shutdown and in-app agent updates are
+not implemented.
 
 ### Repository boundary
 

@@ -6,7 +6,7 @@ import math
 import re
 import secrets
 
-from llama_server_controller import DEFAULT_ARGS
+from llama_server_controller import DEFAULT_ARGS, is_hf_repo
 
 # Shape rules mirror llama_server_controller.validate_server so stored definitions stay
 # consistent. The agent's local policy (executable approvals, model roots, SAFE_ARGS,
@@ -187,10 +187,21 @@ def _normalize_remote_definition(value: object, agent_id: object) -> dict:
     problem = remote_path_problem(executable)
     if problem:
         raise ValueError(problem)
+    source = value.get("model_source") or "local"
+    download = value.get("download_model", False)
+    if source not in ("local", "huggingface"):
+        raise ValueError("Choose a local GGUF or an explicitly permitted Hugging Face download.")
     model_path = value.get("model_path")
-    problem = remote_path_problem(model_path, require_gguf=True)
-    if problem:
-        raise ValueError(problem)
+    if source == "huggingface":
+        if download is not True or not isinstance(model_path, str) or not is_hf_repo(model_path.strip()):
+            raise ValueError("Remote downloads need a Hugging Face org/repo:quant and explicit permission.")
+    else:
+        if download:
+            raise ValueError("Downloaded GGUF files do not need download permission.")
+        download = False
+        problem = remote_path_problem(model_path, require_gguf=True)
+        if problem:
+            raise ValueError(problem)
     host = value.get("host", "127.0.0.1")
     if (not isinstance(host, str) or not host.strip() or len(host) > 253
             or any(ord(char) < 32 for char in host)):
@@ -213,11 +224,6 @@ def _normalize_remote_definition(value: object, agent_id: object) -> dict:
             raise ValueError(problem)
         if "mmproj" in clean_args:
             raise ValueError("Choose only one projector option.")
-    source = value.get("model_source")
-    if source is not None and source != "local":
-        raise ValueError("Remote models must come from a local GGUF file.")
-    if value.get("download_model", False):
-        raise ValueError("Downloading models on a remote agent is not supported.")
     env = value.get("env", {})
     if not isinstance(env, dict) or env:
         raise ValueError("Environment variables are not supported on remote agents.")
@@ -229,15 +235,17 @@ def _normalize_remote_definition(value: object, agent_id: object) -> dict:
         if problem:
             raise ValueError(problem)
         clean_directory = directory.strip()
+    if source == "huggingface" and (not clean_directory or mmproj):
+        raise ValueError("Remote downloads need an agent-local cache folder and no separate projector.")
     return {
         "id": definition_id,
         "execution_target": agent_id,
         "name": name.strip(),
         "executable": executable.strip(),
         "model_path": model_path.strip(),
-        "model_source": "local",
+        "model_source": source,
         "model_directory": clean_directory,
-        "download_model": False,
+        "download_model": download,
         "mmproj_path": mmproj,
         "host": host.strip(),
         "args": clean_args,
@@ -261,8 +269,8 @@ def validate_remote_definition(value: object, agent_id: object) -> dict:
 
 def wire_definition(server: dict) -> dict:
     """Convert a stored dashboard definition to the agent wire form. The agent policy
-    requires execution_target local/missing, empty env, no downloads and a local source, so
-    those are forced here; the port rides in args["port"] (the agent never reads a
+    requires execution_target local/missing and empty env; downloads are only
+    allowed through agent-local policy. The port rides in args["port"] (the agent never reads a
     top-level "port"); mmproj_path/model_directory ride along only when non-empty.
     Never mutates the input."""
     wire = {
@@ -276,8 +284,8 @@ def wire_definition(server: dict) -> dict:
         "desired_running": server.get("desired_running", True),
         "execution_target": "local",
         "env": {},
-        "download_model": False,
-        "model_source": "local",
+        "download_model": server.get("download_model", False),
+        "model_source": server.get("model_source", "local"),
     }
     mmproj = server.get("mmproj_path") or ""
     if mmproj:
