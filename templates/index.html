@@ -356,11 +356,19 @@
         <label for="llm-execution-target">Run LLM Model on:</label>
         <select id="llm-execution-target" aria-describedby="llm-target-help"><option value="local">This Machine</option><option value="add-agent" disabled>(+) Add agent in Agents dashboard</option></select>
         <small id="llm-target-help" class="llm-hint">Approved, online agents with operations support can host models. Agent-local paths and policy apply; delivery is asynchronous. <button class="text-link" type="button" data-view="agents" id="llm-open-agents">Open Agents dashboard ↗</button></small>
-        <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Absolute path to llama-server on the selected host. Remote executables must be allowed by the agent's local policy." aria-label="Executable: Absolute path to llama-server on the selected host; remote agent policy applies." aria-expanded="false">(?)</button></div>
-        <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
+        <div id="llm-executable-field">
+          <div class="llm-label-line"><label for="llm-executable">LLAMA-SERVER EXECUTABLE</label><button type="button" class="llm-help" data-tip="Absolute path to llama-server on the selected host. Remote executables must be allowed by the agent's local policy." aria-label="Executable: Absolute path to llama-server on the selected host; remote agent policy applies." aria-expanded="false">(?)</button></div>
+          <input id="llm-executable" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="Path to the llama-server executable" required>
+        </div>
+        <div id="llm-runtime-field" class="llm-runtime-field" hidden>
+          <div class="llm-label-line"><label for="llm-runtime-select">AGENT LLM RUNTIME</label><button id="llm-runtime-refresh" class="text-link" type="button">Refresh runtimes</button></div>
+          <select id="llm-runtime-select" aria-describedby="llm-runtime-status" hidden></select>
+          <p id="llm-runtime-status" class="llm-hint" role="status" aria-live="polite"></p>
+          <small class="llm-hint">Uses a llama-server approved on this agent. One runtime is selected automatically; no executable path or elevated permissions are requested here.</small>
+        </div>
         <div class="llm-label-line"><label for="llm-model-directory">MODEL LIBRARY FOLDER</label><button type="button" class="llm-help" data-tip="Folder on the selected execution host. Agents browse only approved roots, including mounted NAS folders. Remote downloads require an agent-approved local cache root." aria-label="Model library folder: Folder on the selected execution host." aria-expanded="false">(?)</button></div>
         <div class="llm-folder-controls"><input id="llm-model-directory" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Absolute path on the server"><button id="llm-browse-model-folder" class="secondary" type="button">Browse…</button><button id="llm-scan-models" class="secondary" type="button">Find models</button></div>
-        <small class="llm-hint">Browse folders visible to the selected host. For shared GGUFs, mount the NAS on each agent and approve its mount as a model root. Downloads on agents require a separately approved cache root.</small>
+        <small id="llm-library-host" class="llm-hint">Storage belongs to the selected execution host, not this browser. An agent's own disk works without a NAS; an optional mounted share must be approved on that agent.</small>
         <div class="llm-label-line"><label for="llm-model-source">MODEL SOURCE</label><button type="button" class="llm-help" data-tip="Local GGUF runs from disk without a download. Hugging Face ID downloads only after you explicitly allow it." aria-label="Model source: Local GGUF runs from disk; Hugging Face downloads require permission." aria-expanded="false">(?)</button></div>
         <select id="llm-model-source"><option value="local">Downloaded GGUF (no download)</option><option value="huggingface">Hugging Face ID (download)</option></select>
         <div id="llm-local-choice">
@@ -470,14 +478,17 @@
     </div>
   </dialog>
   <dialog id="llm-folder-dialog" class="llm-dialog llm-folder-dialog" aria-labelledby="llm-folder-title">
-    <div class="llm-dialog-head"><div><div class="eyebrow">SELECTED HOST / MODEL LIBRARY</div><h2 id="llm-folder-title">Choose a folder on the selected host</h2><p>Local folders or agent-approved mapped folders appear here; no model files are uploaded.</p></div><button id="llm-folder-close" type="button" aria-label="Close folder browser">×</button></div>
+    <div class="llm-dialog-head"><div><div class="eyebrow">SELECTED HOST / MODEL LIBRARY</div><h2 id="llm-folder-title">Choose a model folder</h2><p id="llm-folder-host">Browsing the selected execution host. No model files are uploaded.</p></div><button id="llm-folder-close" type="button" aria-label="Close folder browser">×</button></div>
     <div class="llm-folder-body">
+      <div class="llm-folder-toolbar"><span class="llm-folder-scope">HOST STORAGE · READ ONLY</span><div><button id="llm-folder-roots" class="text-link" type="button" hidden>Approved roots</button><button id="llm-folder-refresh" class="text-link" type="button">↻ Refresh</button></div></div>
       <label for="llm-folder-path">FOLDER PATH</label>
-      <div class="llm-folder-controls"><input id="llm-folder-path" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="e.g. E:\Models"><button id="llm-folder-open" class="secondary" type="button">Open</button></div>
-      <div id="llm-folder-list" class="llm-folder-list" role="group" aria-label="Subfolders"></div>
-      <small id="llm-folder-status" class="llm-hint" role="status"></small>
+      <div class="llm-folder-controls"><input id="llm-folder-path" type="text" maxlength="2048" spellcheck="false" autocomplete="off" placeholder="Path on the selected host" aria-describedby="llm-folder-status"><button id="llm-folder-open" class="secondary" type="button">Open folder</button></div>
+      <label class="llm-folder-filter-label" for="llm-folder-filter">FILTER FOLDERS</label>
+      <input id="llm-folder-filter" type="search" maxlength="200" autocomplete="off" placeholder="Filter this folder…" aria-controls="llm-folder-list">
+      <div id="llm-folder-list" class="llm-folder-list" role="group" aria-label="Folders on selected host" aria-busy="false"></div>
+      <small id="llm-folder-status" class="llm-hint" role="status" aria-live="polite"></small>
     </div>
-    <div class="llm-dialog-foot"><button id="llm-folder-cancel" class="secondary" type="button">Cancel</button><button id="llm-folder-use" class="primary" type="button">Use this folder</button></div>
+    <div class="llm-dialog-foot"><button id="llm-folder-cancel" class="secondary" type="button">Cancel</button><button id="llm-folder-use" class="primary" type="button" disabled>Use this folder</button></div>
   </dialog>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 </body>

@@ -54,6 +54,7 @@ python -m compileall -q app.py analytics.py recovery.py run.py scripts tests
 node --check static/js/site.js
 node tests/test_charts.js
 node tests/test_agent_ui.js
+node tests/test_llm_browser.js
 git diff --check
 ```
 

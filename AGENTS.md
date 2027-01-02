@@ -69,6 +69,7 @@ the repository map, codebase-memory workflow, verification and PR/release steps.
   verify frontend with `node --check static/js/site.js` and
   `node tests/test_charts.js`. Run `git diff --check`.
   Agent-operation UI changes also require `node tests/test_agent_ui.js`.
+  Selected-host picker/runtime changes also require `node tests/test_llm_browser.js`.
 - Commit and push only the feature branch, then open/update its PR. For an
   in-repository PR authored by `WarBringerLT` against `master`, the workflow
   merges it only after the required test job passes and the PR head still

@@ -308,10 +308,11 @@ five seconds once approved. Presence becomes offline
 after 45 seconds without a heartbeat, including after a dashboard restart until
 the next check-in. By default the client has no model/filesystem permissions.
 To opt in, stop the client and run its **local** `configure` command with exact
-executable paths and separate model roots; see the agent repository. Mount a
-shared NAS on each agent (including inside containers), approve that mapped
-path as `--model-root`, then use **Browse…** and **Find models** with that agent
-selected in the Create LLM Server editor. GGUF files on the share are reused,
+executable paths and separate model roots; see the agent repository. Approve a
+folder on the agent's own disk with `--model-root`, or optionally mount a shared
+NAS first and approve its agent-visible mount path. A NAS or shared drive is **not required**.
+Use **Browse…** and **Find models** with that agent selected in the Create LLM
+Server editor. GGUF files on an optional share are reused,
 not copied to each machine. The agent account must be able to read the mount;
 direct UNC shares are not browsable. For optional **per-agent** Hugging Face
 downloads, configure a separate local cache as both `--model-root` and
@@ -322,6 +323,36 @@ inspect the agent's latest status and logs (starting, running, failed). Model
 deletion, remote environment overrides and arbitrary flags remain prohibited.
 Background-service installation, host shutdown and in-app agent updates are
 not implemented.
+
+### Selected-host model setup
+
+The web folder picker runs on the **selected execution host**, never on the
+browser PC. Its heading names that host, **Go up a folder** is always the first
+row, and agents expose only their approved roots. **Approved roots** returns to
+the agent's permitted storage locations; filtering searches the currently loaded
+folder list. **Use this folder** is enabled only after a successful listing:
+typing a path requires **Open folder** first. Loading, failed navigation and late
+responses from an older host cannot select an unverified folder.
+
+Changing the execution host clears executable/model/projector paths, old model
+results and host-specific environment overrides. Windows drive paths and Ubuntu
+paths remain strings belonging to that agent; the dashboard does not reinterpret
+them as paths on its own OS. No model upload, browser-native file chooser or NAS
+connection from the browser is involved.
+
+For an Ubuntu/Linux agent, the executable path field is replaced by **Agent LLM
+runtime**. A single executable approved during agent-local setup is selected
+automatically; multiple approved binaries require a runtime choice. Missing or
+unavailable approvals fail closed rather than guessing a local binary. The agent
+can launch multiple ordinary llama-server child processes and capture their
+output under its own account; Docker and elevated privileges are not required
+by this editor. Python, a compatible approved binary, model access and any GPU
+device/runtime permissions must already be prepared on that machine.
+
+An agent need not share the master's LAN or storage. Under the current
+private-address connection policy, use a private VPN between remote networks and
+verified HTTPS for its outbound control connection; public endpoints and
+disabled TLS verification are not enabled by this feature.
 
 ### Repository boundary
 
