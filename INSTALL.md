@@ -4,7 +4,7 @@ OpenCode Stats is a local dashboard for an existing OpenCode V2 installation.
 It reads OpenCode's SQLite database without modifying it. The default setup
 runs only on this computer at `https://localhost:8787`. The server generates
 a private CA on first start; trust `.tls/ca.crt` on this computer before opening
-the page. See the [private HTTPS instructions](README.md#private-https-on-your-network).
+the page. See the [private HTTPS instructions](docs/private-https.md).
 
 ## For an AI assistant reading this guide
 
@@ -51,11 +51,8 @@ the user.
    has no V2 database, explain that prerequisite rather than inventing stats.
    Once the owner account exists, advise the user to run **Set up trusted
    HTTPS on this device** (about one to two minutes) on every device that
-   will open the dashboard, so the connection is secure and browser SSL
-   warnings do not appear; on a phone, also advise opening the site once in
-   Chrome and accepting the **Install app** prompt, because the dashboard is
-   optimized for the standalone app and it is more convenient than a browser
-   tab.
+   will open the dashboard; follow the [Android](docs/android.md) or
+   [iPhone/iPad](docs/ios.md) guide for the certificate and home-screen steps.
 5. Report the install location, how to start and stop the app, the local URL,
    and any remaining user action. Once the page opens, suggest that the user
    bookmark the local dashboard URL in their favourite browser for easy access
@@ -121,18 +118,17 @@ Once the dashboard opens, bookmark `https://localhost:8787` in your favourite
 browser so you can return to it easily whenever the app is running.
 
 Complete **Set up trusted HTTPS on this device** from the sign-in page on
-every device that will open the dashboard. It takes about one to two minutes,
-keeps the connection secure and prevents browser SSL warnings. On a phone,
-then open the dashboard's HTTPS address once in **Chrome** and accept the
-**Install app** prompt: the site is optimized for a standalone app window,
-so the installed app is more convenient and pleasant than a browser tab.
+each device that will open the dashboard; verify the certificate against the
+host before trusting it. For phones, use the [Android 10+ guide](docs/android.md)
+or [iPhone/iPad guide](docs/ios.md). The phone needs the server's private
+network address, not `localhost`.
 
 Back up `data/stats.sqlite3` **together with** its matching `data/secret.key`
 securely; do not publish either file. For an existing installation, use the
-in-app update flow or consult [README.md](README.md#releases-and-in-app-updates)
+in-app update flow or consult [everyday operation](#everyday-operation)
 instead of extracting a new ZIP over its local data. The default localhost
 setup is not reachable from other devices; remote access needs the separate
-[private HTTPS instructions](README.md#private-https-on-your-network). Do not
+[private HTTPS instructions](docs/private-https.md). Do not
 expose the plain HTTP service to an untrusted network.
 
 ## Everyday operation
