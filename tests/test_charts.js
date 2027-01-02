@@ -288,13 +288,23 @@ assert.equal(agentCard.children[1].textContent,"<script>not HTML</script>");
 assert.equal(agentCard.children.at(-1).children.length,3);
 const invitationInput={value:"one-use-code"};
 const invitationBox={hidden:false};
+const windowsCommand={};
+const linuxCommand={};
 const originalTimeout=context.clearTimeout;
 context.clearTimeout=()=>{};
 context.document.querySelector=selector=>selector==="#agent-invitation-code"?invitationInput:
-  selector==="#agent-invitation"?invitationBox:null;
+  selector==="#agent-invitation"?invitationBox:
+  selector==="#agent-command-windows"?windowsCommand:
+  selector==="#agent-command-linux"?linuxCommand:null;
+run('agentInvitationToken="os1.synthetic.token"');
 run("clearAgentInvitation()");
 assert.equal(invitationInput.value,"");
 assert.equal(invitationBox.hidden,true);
+// Clearing the invitation also removes the embedded token from the commands.
+assert.equal(run("agentInvitationToken"),"");
+assert.match(windowsCommand.textContent,/TOKEN_FROM_BELOW/);
+assert.match(linuxCommand.textContent,/TOKEN_FROM_BELOW/);
+assert.doesNotMatch(windowsCommand.textContent,/os1\.synthetic\.token/);
 context.clearTimeout=originalTimeout;
 context.document.querySelector=originalQuery;
 context.document.createElement=originalCreate;

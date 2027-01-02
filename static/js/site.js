@@ -3237,6 +3237,11 @@ const agentBusy=new Set();
 let agentUiEpoch=0;
 let agentLoading=false;
 let agentInvitationTimer=null;
+// The live one-use enrollment token and the listener address are rendered into
+// the setup commands; both clear together with the invitation display.
+let agentInvitationToken="";
+let agentCommandHost="MAIN_PRIVATE_IP";
+let agentCommandPort=48761;
 let agentComposeCache=null;
 let agentComposeLoading=false;
 // The Portainer/Docker tab shows the agent repository's compose.yaml verbatim.
@@ -3261,13 +3266,20 @@ async function loadAgentCompose(){
     if(status) text(status,`Could not load compose.yaml (${error.message}). Open it on GitHub via the link above, or click the tab again to retry.`);
   }finally{agentComposeLoading=false;}
 }
+function renderAgentCommands(){
+  const enrollment=agentInvitationToken||"TOKEN_FROM_BELOW";
+  text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --host ${agentCommandHost} --port ${agentCommandPort} --enrollment-token ${enrollment} --name GPU-PC`);
+  text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --host ${agentCommandHost} --port ${agentCommandPort} --enrollment-token ${enrollment} --name HomeVault`);
+}
 function clearAgentInvitation(){
   clearTimeout(agentInvitationTimer);
   agentInvitationTimer=null;
+  agentInvitationToken="";
   const code=$("#agent-invitation-code");
   if(code) code.value="";
   const container=$("#agent-invitation");
   if(container) container.hidden=true;
+  renderAgentCommands();
 }
 function agentStatusLabel(agent){
   return agent.status==="approved"?(agent.online?"Online":"Offline"):agent.status;
@@ -3500,9 +3512,9 @@ async function loadAgents(){
     const bind=result.listener;
     text($("#agents-listener"),bind?`Listener: ${bind.host}:${bind.port} (HTTPS)`:"Agent listener is disabled. Set its environment variables on the main server, then restart.");
     $("#agents-invite").disabled=!bind;
-    const host=bind&&!["0.0.0.0","127.0.0.1"].includes(bind.host)?bind.host:"MAIN_PRIVATE_IP";
-    text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name GPU-PC`);
-    text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name HomeVault`);
+    agentCommandHost=bind&&!["0.0.0.0","127.0.0.1"].includes(bind.host)?bind.host:"MAIN_PRIVATE_IP";
+    agentCommandPort=bind?.port||48761;
+    renderAgentCommands();
     refreshAgentTargets();
     if($("#llm-server-dialog").open&&editorUsesApprovedRuntime()&&
        llmRuntimeState?.target!==editorTarget()&&!llmRuntimeLoadingFor) prepareLlmHostRuntime();
@@ -3522,12 +3534,15 @@ function initAgents(){
       if(!token) return;
       $("#agent-invitation-code").value=invitation.enrollment_token||invitation.code;
       $("#agent-invitation").hidden=false;
-      if(!invitation.enrollment_token){
+      if(invitation.enrollment_token){
+        agentInvitationToken=invitation.enrollment_token;
+        renderAgentCommands();
+      }else{
         text($("#agents-feedback"),"Automatic trust is unavailable for this TLS setup. Use the legacy --server and --ca arguments, then enter the displayed invitation at the prompt.");
         text($("#agent-command-windows"),".\\.venv\\Scripts\\python.exe agent\\client.py setup --server https://MAIN_PRIVATE_IP:48761 --ca C:\\path\\to\\trusted-ca.crt --name GPU-PC");
         text($("#agent-command-linux"),".venv/bin/python agent/client.py setup --server https://MAIN_PRIVATE_IP:48761 --ca /path/to/trusted-ca.crt --name HomeVault");
       }
-      text($("#agent-invitation-expiry"),`${invitation.enrollment_token?"Includes server trust fingerprint · ":"Manual CA trust required for custom certificates · "}one use · expires ${new Date(invitation.expires_at*1000).toLocaleTimeString()}. ${invitation.enrollment_token?"Command-line tokens may be visible in shell history and process listings. ":""}Leaving this page hides the token.`);
+      text($("#agent-invitation-expiry"),`${invitation.enrollment_token?"Includes server trust fingerprint · ":"Manual CA trust required for custom certificates · "}one use · expires ${new Date(invitation.expires_at*1000).toLocaleTimeString()}. ${invitation.enrollment_token?"Filled into the commands above. ":""}Leaving this page hides the token.`);
       agentInvitationTimer=setTimeout(clearAgentInvitation,Math.max(0,invitation.expires_at*1000-Date.now()));
     }catch(error){text($("#agents-feedback"),error.message);}
     finally{button.disabled=false;}

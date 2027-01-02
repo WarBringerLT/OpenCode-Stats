@@ -197,7 +197,7 @@
               <a class="secondary agent-download" href="https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest" target="_blank" rel="noopener noreferrer">Get agent from GitHub ↗</a>
               <a class="secondary agent-download" href="https://github.com/WarBringerLT/OpenCode-Stats-agent" target="_blank" rel="noopener noreferrer">Agent source repository ↗</a>
               <p class="panel-description">The agent is maintained and released separately in OpenCode-Stats-agent. Choose its versioned agent ZIP, not the dashboard package. No dashboard credentials or session tokens are sent to GitHub.</p>
-              <p class="panel-description">The one-use token below includes a fingerprint of the main server's public CA. The agent fetches and verifies that CA automatically before sending the invitation; no certificate file needs copying. Never copy private keys. Extract the agent ZIP, then run these commands from the extracted root.</p>
+              <p class="panel-description">The one-use token includes a fingerprint of the main server's public CA. The agent fetches and verifies that CA automatically before sending the invitation; no certificate file needs copying. Never copy private keys. Extract the agent ZIP, then run these commands from the extracted root.</p>
               <div class="llm-tabs" role="tablist" aria-label="Agent installation platform">
                 <button id="agent-tab-windows" class="llm-tab" role="tab" type="button" aria-selected="true" aria-controls="agent-guide-windows" data-agent-os="windows">Windows</button>
                 <button id="agent-tab-linux" class="llm-tab" role="tab" type="button" aria-selected="false" aria-controls="agent-guide-linux" data-agent-os="linux" tabindex="-1">Linux (Ubuntu)</button>
@@ -222,7 +222,7 @@
                 <p id="agent-compose-status" class="setting-note" role="status" aria-live="polite"></p>
                 <pre id="agent-compose-box" hidden><code id="agent-command-docker"></code></pre>
               </section>
-              <p class="panel-description">Replace TOKEN_FROM_BELOW with the one-use token, then keep the process running and approve or reject/block the pending request here. Command-line tokens may be visible in shell history and process listings; use a trusted machine and rotate leaked tokens. Ctrl+C stops the client.</p>
+              <p class="panel-description">Create an invitation and its one-use token is filled into the commands above automatically. Keep the process running, then approve or reject/block the pending request here. The token works once and expires soon, and leaving this page hides it. Ctrl+C stops the client.</p>
               <button id="agents-invite" class="primary" type="button" disabled>Create one-use invitation</button>
               <div id="agent-invitation" hidden><label class="field-label" for="agent-invitation-code">ONE-USE ENROLLMENT TOKEN · KEEP PRIVATE</label><input id="agent-invitation-code" type="text" readonly autocomplete="off" spellcheck="false"><small id="agent-invitation-expiry"></small></div>
             </article>
