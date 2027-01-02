@@ -5,6 +5,29 @@ Stats is a private dashboard for your existing OpenCode V2 activity. It reads
 the live SQLite database in **read-only mode**; it does not upload your prompts,
 message text, API keys or usage history.
 
+It is also a control room for the LLMs you run yourself:
+
+- **Manage local models.** The LLM Servers page is a dashboard wrapper around
+  llama.cpp's `llama-server`: start and stop models, tune their settings, and
+  manage memory when several models share a machine. Bring a trusted
+  **custom `llama-server` build**—the editor inspects that executable's help
+  output instead of assuming every build has the same options.
+- **Use more than one computer.** Run models on the dashboard host and on
+  multiple approved **Windows or Ubuntu** machines at the same time. The
+  separately released [Open Source Agent Repository](https://github.com/WarBringerLT/OpenCode-Stats-agent)
+  supplies the agent for those machines. They can be at home or reached through
+  a private VPN; each agent controls access to its own executables and model
+  folders. No shared model drive is required.
+- **See what is happening.** Check model state and live throughput, open a
+  **read-only console** for recent server output, and follow uptime and
+  response-time history for your private inference endpoints.
+- **Keep control of access.** A dedicated owner login uses one-time challenges
+  and per-tab sessions. Authenticated dashboard API traffic is protected with
+  per-session AES-256-GCM encryption; app settings are encrypted at rest, and
+  approved agents connect using verified HTTPS. These safeguards **do not
+  replace trusted HTTPS or a private LAN/VPN**—the dashboard is not intended
+  to be exposed directly to the public internet.
+
 ![OpenCode Stats Overview in AMOLED with neon-lime accent: real usage cards and activity charts](docs/assets/overview-amoled.png)
 
 *The actual dashboard in AMOLED + neon lime. These screenshots show the
