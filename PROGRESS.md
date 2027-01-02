@@ -1,32 +1,34 @@
 # PROGRESS
 
 ## Status
-complete — documentation refresh and original illustrations verified locally on isolated `feat/readme-premium-guides` worktree.
+complete — README expanded, prompt restored, and four real-site AMOLED/neon-lime screenshots captured and verified; ready for PR.
 
 ## Goal
-- **Objective:** Make the README concise and navigable, add a clear Agents & Managed LLM Servers entry point, and move install/network/mobile certificate detail into linked guides with original illustrations.
-- **Verify:** Confirm links/anchors/assets resolve, generated SVGs parse, ignored art source stays private, and diff stays documentation-only.
-- **Scope:** README, installation links, new documentation/illustrations, private art-source ignore rule. No app behavior or user data.
+- **Objective:** Restore the copy-paste AI-agent installation prompt, give the README useful feature depth, and replace misleading concept art with screenshots of the actual signed-in site in AMOLED/neon-lime.
+- **Verify:** Screenshots come from the owner's real dashboard with explicit approval to show real stats; README links/anchors and image paths resolve; diff stays within docs/assets.
+- **Scope:** README, screenshot assets, removal of superseded concept hero, and this checkpoint. Keep focused installation/mobile guides intact.
 
 ## Decisions
-- Use a separate worktree from `origin/master` because the original checkout has unrelated uncommitted changes.
-- Use original illustrated walkthroughs, labelled as such; no real OS screenshots were available.
-- Retain `INSTALL.md` as the install procedure and put device trust details in `docs/`.
+- Fresh branch `feat/readme-real-screenshots` from `origin/master`, separate from unrelated user changes.
+- Owner rejected synthetic/demo data. Demo server and data were removed; captures come from the authenticated live dashboard.
+- Owner explicitly approved showing real usage figures and project/model names in the public README screenshots.
+- Screenshots are cropped from browser captures only; snowfall was temporarily disabled for clarity and the original browser preference restored.
 
 ## Key files / sources
-- `README.md`, `INSTALL.md` — entry point and installation.
-- `docs/private-https.md`, `docs/android.md`, `docs/ios.md`, `docs/llm-and-agents.md` — focused guides.
-- `docs/architecture.md` — product/security contract.
+- `README.md`, `INSTALL.md` — overview and canonical install procedure.
+- `docs/architecture.md` — privacy, theme and feature contract.
+- `docs/assets/` — public screenshots.
 
 ## Done (verified)
-- [x] Worktree isolated from unrelated edits — `git status --short --branch` was clean on new branch.
-- [x] Original SVG assets generated — local generator exited 0.
-- [x] Relative links and anchors resolve — `python docs/.art-source/check_links.py` checked 11 Markdown files.
-- [x] All three SVGs parse as XML; private generator and checker are ignored — XML parser and `git check-ignore -v`.
-- [x] Diff has no whitespace errors — `git diff --check`; scope is README/install/progress/ignore plus four guides and three illustrations.
+- [x] Live site reachable but requires login — browser showed the sign-in screen; user needs to authenticate.
+- [x] Isolated screenshot worktree clean at creation — `git worktree add` from `origin/master`.
+- [x] README expanded to restore the original AI-agent prompt and feature explanations — current draft in `README.md`.
+- [x] Four live captures reviewed — Overview, activity/calendar, Models & tokens, and LLM server cards; no demo values or raw prompts.
+- [x] Relative links and anchors valid in 11 Markdown files — `python docs/.art-source/check_links.py`.
+- [x] PNGs parse, sizes reviewed, no embedded metadata — Pillow `Image.open` and `.info`; `git diff --check` clean.
 
 ## Failed / blocked (do not repeat)
-- None.
+- None. Actual usage figures and model/project names are in these images with the owner's explicit public-README consent.
 
 ## Next
-None — complete. Real device screenshots and on-device menu verification were not available; guides use labelled illustrations and link to Apple/Google instructions.
+None — complete.

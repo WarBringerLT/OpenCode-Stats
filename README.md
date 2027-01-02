@@ -1,83 +1,162 @@
 # OpenCode Stats
 
-**A clearer view of the work behind your OpenCode sessions.** A private dashboard
-for activity, projects, models and token usage — with optional tools for your own
-LLM servers.
+**See what you built, where your time went, and which models helped.** OpenCode
+Stats is a private dashboard for your existing OpenCode V2 activity. It reads
+the live SQLite database in **read-only mode**; it does not upload your prompts,
+message text, API keys or usage history.
 
-![Illustrated OpenCode Stats overview: activity, projects, models and local servers](docs/assets/readme-overview.svg)
+![OpenCode Stats Overview in AMOLED with neon-lime accent: real usage cards and activity charts](docs/assets/overview-amoled.png)
 
-OpenCode Stats reads your existing OpenCode V2 database **without changing it**.
-Your data stays on the machine running the dashboard; no prompts, message text or
-API keys are uploaded. It runs at **https://localhost:8787** by default.
+*The actual dashboard in AMOLED + neon lime. These screenshots show the
+owner's real activity with permission; your figures will be different.*
 
 <details>
-<summary><strong>Explore this README · quick links</strong></summary>
+<summary><strong>Jump to a section</strong></summary>
 
-- [See what it does](#what-youll-find)
-- [Get started](#get-started)
+- [Install in a few steps](#install-in-a-few-steps)
+- [Explore your activity](#explore-your-activity)
 - [Agents & Managed LLM Servers](#agents--managed-llm-servers)
 - [Use it on another device](#use-it-on-another-device)
-- [Help and deeper guides](#help-and-deeper-guides)
+- [Privacy, updates & further reading](#privacy-updates--further-reading)
 
 </details>
 
-## What you'll find
+## Install in a few steps
 
-| Explore | Keep an eye on |
-| --- | --- |
-| Sessions, projects and a year of activity | Token trends, model usage and estimated written text |
-| Daily and hourly patterns | Health and response history for private endpoints you choose |
+**To install this, tell your AI agent:**
 
-The dashboard also adapts to phones and offers dark, AMOLED and light themes.
-It only shows usage OpenCode has recorded; it does not invent missing history.
+```text
+Have a look at this repository's guide at https://github.com/WarBringerLT/OpenCode-Stats/blob/master/INSTALL.md and follow its instructions to set up OpenCode Stats for me.
+```
 
-## Get started
+Want to do it yourself? Download the latest
+**[release ZIP](https://github.com/WarBringerLT/OpenCode-Stats/releases/latest)**
+and follow [INSTALL.md](INSTALL.md) for the correct commands on your system.
+You do not need Node.js, Git or a separate database server to run the app.
 
-1. Download the latest **[release ZIP](https://github.com/WarBringerLT/OpenCode-Stats/releases/latest)** and follow the [installation guide](INSTALL.md).
-2. Start the app on your computer, open **https://localhost:8787**, and create your owner account there.
-3. If your activity is missing, set the OpenCode database path in **Configuration**.
+The first launch creates a local HTTPS certificate. Trust it on the computer
+running the app, then open **https://localhost:8787** and create your owner
+account there. If OpenCode keeps its database somewhere other than the default
+location, set the path in **Configuration → Data & refresh**. Initial owner
+setup is local-only. The [installation guide](INSTALL.md) covers the details;
+[private HTTPS](docs/private-https.md) explains the certificate separately.
 
-The first launch creates a local HTTPS certificate. The [installation guide](INSTALL.md)
-walks through trusting it on this computer; [private HTTPS explained](docs/private-https.md)
-covers the why and the precautions. Initial owner setup must happen on the
-computer running the dashboard.
+## Explore your activity
+
+### Overview & calendar
+
+Start with sessions, tokens, leading projects and a daily token trend. The
+365-day activity calendar shows when sessions *started*; select a day for its
+session preview, message counts and tokens. The short recap beneath it puts
+the last 31 days in context. Hour-of-day patterns use UTC, so the busiest
+hour might not match your local clock.
+
+![OpenCode Stats activity calendar and project summary with real usage data](docs/assets/activity-amoled.png)
+
+### Projects, sessions & models
+
+**Projects & sessions** groups work by the project directory recorded by
+OpenCode and highlights the largest sessions. **Models & tokens** breaks
+usage down by recorded model, including prompt input, generated output and
+reused cached context. “User-written” text is an estimate based on stored
+message length, not a token counter. If OpenCode has removed older message
+history, the dashboard cannot reconstruct its model breakdown.
+
+![OpenCode Stats Models and tokens view in AMOLED with neon-lime accent and real usage data](docs/assets/models-amoled.png)
+
+The page updates when the source database changes. It reads aggregate usage,
+not full conversation bodies, and its appearance can be switched between dark,
+AMOLED and light themes. Choose an accent under **Configuration → Appearance**;
+the neon-lime option pairs especially well with AMOLED.
+
+### Private endpoint monitoring
+
+Add your own local or private inference endpoints under **Configuration →
+Endpoint Monitoring**. The dashboard checks their health, records response
+times and shows a rolling day of history. A server that returns an unhealthy
+response is different from one that cannot be reached at all. You can also
+ping the configured servers on demand. It will not probe public addresses,
+follow redirects or send credentials to monitored endpoints.
 
 ## Agents & Managed LLM Servers
 
-**Managed LLM Servers** let the dashboard start and watch local `llama-server`
-models. See whether a model is running, inspect its console, choose how idle
-models release memory, and view its response history. You don't need this
-feature to use the stats dashboard.
+These are optional. You can use the stats dashboard without running a single
+model from it.
 
-**Agents** connect another machine to the dashboard. You invite and approve
-each agent; its own local permissions determine which models and executables
-it can access. The agent is a [separate download](https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest),
-not something bundled into OpenCode Stats. An offline agent is never silently
-replaced by a local server.
+| | Managed LLM Servers | Agents |
+| --- | --- | --- |
+| Where? | On the dashboard computer | On another approved machine |
+| What for? | Start, stop and monitor local `llama-server` models | Manage models within that machine's own approved folders and executables |
+| Where to begin? | **LLM Servers** in the sidebar | **Agents** in the sidebar; install the separate companion |
 
-[How managed servers and agents work →](docs/llm-and-agents.md)
+For **local models**, point the server editor at a trusted `llama-server`
+executable and an existing GGUF, or explicitly allow a model download. Its card
+shows state and recent throughput; **Open Console** shows live output, and
+**View Uptime & Response (ms)** opens its endpoint history. If your machine
+cannot keep every model loaded at once, choose an awake-model limit and either
+native idle sleep or dashboard switching. The limit covers only models managed
+here, not unrelated processes.
+
+![OpenCode Stats managed LLM server cards in AMOLED with neon-lime accent](docs/assets/servers-amoled.png)
+
+For **other machines**, enable the separate agent listener, invite an agent,
+and approve its identity in the dashboard. The agent is downloaded from the
+independent [OpenCode-Stats-agent repository](https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest).
+It decides locally which model folders and executables are allowed. The
+dashboard won't silently fall back to running an offline agent's model on the
+main computer. Remote actions can time out with an *unknown* result, so inspect
+the agent's current state before trying an action again.
+
+[Managed servers and agents: setup & limits →](docs/llm-and-agents.md)
 
 ## Use it on another device
 
-The default address is **local to the computer running the app**. To open it on
-a phone or another computer, first enable private-network access in
-**Configuration → Site access**. On the other device, use the server's
-**private-network address**, not `localhost`; the address must match its
-certificate. Don't expose the dashboard directly to the public internet.
+By default, **https://localhost:8787** works only on the dashboard computer.
+To open it from a phone, choose a private network interface under
+**Configuration → Site access**. On the phone, use the computer's private
+address—not `localhost`, which would mean the phone itself. The address must
+match its HTTPS certificate. Do not expose the dashboard directly to the
+public internet.
 
-- [Private HTTPS and device trust](docs/private-https.md)
-- [Android 10+ · certificate and home-screen guide](docs/android.md)
-- [iPhone & iPad · certificate and home-screen guide](docs/ios.md)
+Install the public certificate on each device *after* verifying it against the
+host through a separate trusted channel. A browser warning bypass is not the
+same thing as trusting the right certificate. Once HTTPS works without a
+warning, add the dashboard to your home screen if you like. The server and
+private network or VPN must still be reachable when you open it.
 
-## Help and deeper guides
-
-| Need to… | Go to |
+| Your device | Guide |
 | --- | --- |
-| Install, update or back up your dashboard | [Install & everyday use](INSTALL.md) |
-| Fix a certificate warning or connect over a private network | [Private HTTPS](docs/private-https.md) |
-| Set up local models or a remote agent | [Agents & Managed LLM Servers](docs/llm-and-agents.md) |
-| Recover the owner account | [Local recovery](docs/architecture.md#local-owner-recovery) |
-| Understand data, security or implementation | [Architecture & data](docs/architecture.md) · [Product brief](docs/brief.md) |
+| Android 10+ | [Certificate and home-screen steps](docs/android.md) |
+| iPhone or iPad | [Certificate and home-screen steps](docs/ios.md) |
+| Another computer | [Private HTTPS and network access](docs/private-https.md) |
 
-The project is open source; your database, settings and certificates are not
-published with it.
+## Privacy, updates & further reading
+
+The dashboard stores its own settings in `data/` and private HTTPS keys in
+`.tls/`; neither belongs in a public repository or release. Back up
+`data/stats.sqlite3` **together with** its matching `data/secret.key`. Your
+OpenCode source database is read-only to this app, and your dashboard is not
+hosted by GitHub.
+
+Sessions stay in the current browser tab across reloads and service restarts,
+but expire after inactivity or when the tab closes. **Trust this device** is
+an optional, time-limited auto-login for a personal device; **Log Out** revokes
+it. For security trade-offs and exact boundaries, read the
+[architecture & data guide](docs/architecture.md).
+
+In **Configuration**, you can change the OpenCode database path, refresh
+interval, monitoring endpoints, appearance and site access. Windows users can
+also opt into a per-user auto-start check. The account menu lets you change
+your password; if you need to recover the owner account instead, stop the
+service before using the local recovery procedure below.
+
+Use **Configuration → Updates & service → Check Now** to look for published
+releases, then **Download & Install Update** if one is available. Back up your
+matching app database and secret key first. If you lose access to the owner
+account, follow [local recovery](docs/architecture.md#local-owner-recovery);
+never share the recovery code.
+
+**More detail:** [Install & everyday use](INSTALL.md) ·
+[Private HTTPS](docs/private-https.md) ·
+[Agents & Managed LLM Servers](docs/llm-and-agents.md) ·
+[Product brief](docs/brief.md)
