@@ -224,6 +224,10 @@ function lockTab() {
   agentRecords=[];
   remoteExecutionAvailable=false;
   llmEditorEpoch++;
+  llmFolderLocation=null;
+  llmRuntimeState=null;
+  llmRuntimeEpoch++;
+  llmRuntimeLoadingFor="";
   agentResources.clear();
   agentModelSnapshots.clear();
   agentMessages.clear();
@@ -2010,6 +2014,11 @@ let llmEditorEpoch=0;
 let llmFolderEpoch=0;
 let llmModelEpoch=0;
 let llmOptionEpoch=0;
+let llmFolderLocation=null;
+let llmRuntimeEpoch=0;
+let llmRuntimeLoadingFor="";
+let llmRuntimeLoadingEpoch=-1;
+let llmRuntimeState=null;
 let llmManagerSettings={max_active:1,mode:"native",idle_seconds:60};
 function editorTarget(){return $("#llm-execution-target").value;}
 function editorCurrent(epoch,target){
@@ -2018,6 +2027,82 @@ function editorCurrent(epoch,target){
 function editorAgent(target){
   if(!remoteExecutionAvailable) return null;
   return agentRecords.find(agent=>agent.id===target&&agentCanOperate(agent));
+}
+function editorHostLabel(target=editorTarget()){
+  if(target==="local") return "This Machine — dashboard host";
+  const agent=agentRecords.find(item=>item.id===target);
+  return agent?`${agent.name} (${agent.ip})`:"Saved agent — unavailable";
+}
+function editorUsesApprovedRuntime(target=editorTarget()){
+  return target!=="local"&&agentRecords.some(item=>item.id===target&&item.platform==="linux");
+}
+function approvedRuntimePaths(policy){
+  if(!Array.isArray(policy?.executables)||policy.executables.length>8) return [];
+  return [...new Set(policy.executables.filter(path=>typeof path==="string"&&!remoteEditorPathProblem(path)))];
+}
+function renderLlmRuntime(policy){
+  const paths=approvedRuntimePaths(policy),input=$("#llm-executable"),select=$("#llm-runtime-select");
+  llmRuntimeState={target:editorTarget(),paths};
+  if(!input.value&&paths.length===1) input.value=paths[0];
+  select.replaceChildren(llmOption("Select an approved runtime…"));
+  for(const path of paths) select.append(llmOption(path.replace(/\\/g,"/").split("/").pop()+" · "+path,path));
+  if(input.value&&!paths.includes(input.value)){
+    const unavailable=llmOption("Saved runtime is no longer approved",input.value);
+    unavailable.disabled=true;
+    select.append(unavailable);
+  }
+  select.value=input.value;
+  const ready=paths.includes(input.value);
+  select.hidden=paths.length===1&&ready;
+  select.disabled=!paths.length;
+  text($("#llm-runtime-status"),!paths.length
+    ?"No approved runtime is available. Configure llama-server on this agent locally, then refresh."
+    :ready?`Agent runtime ready · ${input.value.replace(/\\/g,"/").split("/").pop()} · ${editorHostLabel()}`
+    :"Choose one of this agent's locally approved runtimes."+
+      (input.value?" The saved executable has not been changed.":""));
+  return ready;
+}
+async function prepareLlmHostRuntime(force=false){
+  const target=editorTarget(),epoch=llmEditorEpoch,linux=editorUsesApprovedRuntime(target);
+  text($("#llm-library-host"),`Storage: ${editorHostLabel(target)}. Paths are on that host, not this browser. No NAS is required.`);
+  $("#llm-executable-field").hidden=linux;
+  $("#llm-runtime-field").hidden=!linux;
+  if(!linux){
+    llmRuntimeEpoch++;
+    llmRuntimeLoadingFor="";
+    llmRuntimeState=null;
+    return;
+  }
+  if(llmRuntimeLoadingFor===target&&llmRuntimeLoadingEpoch===epoch&&!force) return;
+  if(llamaOptionTarget!==target){
+    llamaOptionCatalog=[];
+    llamaOptionExecutable="";
+    $("#llm-option-list").replaceChildren();
+  }
+  const request=++llmRuntimeEpoch;
+  const active=()=>editorCurrent(epoch,target)&&request===llmRuntimeEpoch;
+  llmRuntimeState=null;
+  $("#llm-runtime-select").hidden=true;
+  text($("#llm-runtime-status"),"Loading this agent's approved LLM runtime…");
+  llmRuntimeLoadingFor=target;
+  llmRuntimeLoadingEpoch=epoch;
+  $("#llm-runtime-refresh").disabled=true;
+  try{
+    const policy=!force&&agentResources.has(target)?agentResources.get(target)
+      :await editorOperation(target,"describe",{},active);
+    if(!active()||policy===null) return;
+    agentResources.set(target,policy);
+    if(renderLlmRuntime(policy)&&
+       (llamaOptionTarget!==target||llamaOptionExecutable!==$("#llm-executable").value.trim()))
+      discoverLlmOptions();
+  }catch(error){
+    if(active()) text($("#llm-runtime-status"),`${error.message} No local executable fallback was used.`);
+  }finally{
+    if(request===llmRuntimeEpoch){
+      llmRuntimeLoadingFor="";
+      $("#llm-runtime-refresh").disabled=false;
+    }
+  }
 }
 async function editorOperation(target,name,payload,active){
   if(!editorAgent(target)) throw Error("Agent is offline, unavailable, or not approved for operations.");
@@ -2524,55 +2609,106 @@ async function scanLocalModels(){
     status.classList.add("llm-model-warning");
   }
 }
+function validatedFolderListing(result){
+  if(!result||typeof result.path!=="string"||typeof result.parent!=="string"||
+     result.path.length>2048||result.parent.length>2048||!Array.isArray(result.folders)||
+     result.folders.length>200||result.folders.some(folder=>!folder||
+       typeof folder.name!=="string"||folder.name.length>256||
+       typeof folder.path!=="string"||!folder.path||folder.path.length>2048))
+    throw Error("The selected host returned an invalid folder listing.");
+  return {path:result.path,parent:result.parent,folders:result.folders,truncated:result.truncated===true};
+}
+function folderParentLocation(listing,target){
+  return listing.parent||(target!=="local"&&listing.path?"":null);
+}
+function folderLocationCurrent(){
+  return llmFolderLocation&&editorCurrent(llmFolderLocation.epoch,llmFolderLocation.target)&&
+    llmFolderLocation.request===llmFolderEpoch&&$("#llm-folder-dialog").open;
+}
+function renderLlmFolders(){
+  if(!folderLocationCurrent()) return;
+  const {listing,target}=llmFolderLocation,list=$("#llm-folder-list");
+  const filter=$("#llm-folder-filter").value.trim().toLocaleLowerCase();
+  const folders=listing.folders.filter(folder=>folder.name.toLocaleLowerCase().includes(filter));
+  list.replaceChildren();
+  const parent=folderParentLocation(listing,target);
+  const up=make("button","llm-folder-up","↑  Go up a folder");
+  up.type="button";
+  up.disabled=parent===null;
+  up.title=parent===null?"Already at the top of browsable storage":"Open the parent folder";
+  up.addEventListener("click",()=>parent!==null?loadLlmFolder(parent):null);
+  list.append(up);
+  for(const folder of folders){
+    const button=make("button","llm-folder-row");
+    button.type="button";
+    button.append(make("span","llm-folder-icon","▰"),make("span","llm-folder-name",folder.name),
+      make("span","llm-folder-arrow","›"));
+    button.title=folder.path;
+    button.addEventListener("click",()=>loadLlmFolder(folder.path));
+    list.append(button);
+  }
+  if(!folders.length) list.append(make("p","llm-folder-empty",filter?"No folders match this filter.":
+    !listing.path?"No approved model roots are available.":"No subfolders here. You can use this folder."));
+  text($("#llm-folder-status"),`${folders.length}${filter?` of ${listing.folders.length}`:""} ${target!=="local"&&!listing.path?"approved model roots":"subfolders"}${listing.truncated?" · listing limit reached":""}. ${target==="local"?"Folders are on the dashboard host.":"Only this agent's approved storage is visible; its own disk works without a NAS."}`);
+}
+function invalidateLlmFolderSelection(){
+  $("#llm-folder-use").disabled=!folderLocationCurrent()||
+    !llmFolderLocation.listing.path||$("#llm-folder-path").value.trim()!==llmFolderLocation.listing.path;
+}
 async function loadLlmFolder(path){
   const status=$("#llm-folder-status"),list=$("#llm-folder-list");
   const epoch=llmEditorEpoch,request=++llmFolderEpoch,target=editorTarget();
   const active=()=>editorCurrent(epoch,target)&&request===llmFolderEpoch&&$("#llm-folder-dialog").open;
+  llmFolderLocation=null;
+  $("#llm-folder-use").disabled=true;
+  $("#llm-folder-filter").value="";
+  $("#llm-folder-filter").disabled=true;
+  $("#llm-folder-path").value=path||"";
+  $("#llm-folder-roots").hidden=target==="local";
+  text($("#llm-folder-host"),`Browsing: ${editorHostLabel(target)}. No files are uploaded or copied.`);
+  list.setAttribute("aria-busy","true");
+  list.replaceChildren(make("p","llm-folder-empty","Loading host folders…"));
   status.classList.remove("llm-model-warning");
   text(status,"Loading folders…");
   try{
     const result=target==="local"
       ?await api(`/api/llm-folders${path?`?path=${encodeURIComponent(path)}`:""}`)
       :await editorOperation(target,"list_folders",path?{path}:{},active);
-    if(!active()||result===null) return;
-    $("#llm-folder-path").value=result.path;
-    list.replaceChildren();
-    if(target!=="local"&&result.path){
-      const roots=make("button","","↖  Approved roots");
-      roots.type="button";
-      roots.addEventListener("click",()=>loadLlmFolder(""));
-      list.append(roots);
-    }
-    if(result.parent){
-      const up=make("button","","↖  Parent folder");
-      up.type="button";
-      up.addEventListener("click",()=>loadLlmFolder(result.parent));
-      list.append(up);
-    }
-    result.folders.forEach(folder=>{
-      const button=make("button","",`▸  ${folder.name}`);
-      button.type="button";
-      button.addEventListener("click",()=>loadLlmFolder(folder.path));
-      list.append(button);
-    });
-    text(status,`${result.folders.length} ${target!=="local"&&!result.path?"approved model roots":"subfolders"}${result.truncated?" (showing first 200)":""}. ${target==="local"?"Type a drive or path above to navigate elsewhere.":"Only agent-approved paths are browsable. Select a mounted NAS folder to reuse its GGUFs."}`);
+    if(!active()||result===null) return null;
+    const listing=validatedFolderListing(result);
+    $("#llm-folder-path").value=listing.path;
+    llmFolderLocation={listing,target,epoch,request};
+    $("#llm-folder-filter").disabled=false;
+    renderLlmFolders();
+    invalidateLlmFolderSelection();
+    return true;
   }catch(error){
-    if(!active()) return;
+    if(!active()) return null;
+    list.replaceChildren(make("p","llm-folder-empty","Folder unavailable. Open a valid path or refresh to try again."));
     text(status,error.message);
     status.classList.add("llm-model-warning");
+    return false;
+  }finally{
+    if(active()) list.setAttribute("aria-busy","false");
   }
 }
 async function openLlmFolderBrowser(){
   $("#llm-folder-dialog").showModal();
-  const path=$("#llm-model-directory").value.trim();
-  await loadLlmFolder(path);
-  if($("#llm-folder-status").classList.contains("llm-model-warning")) await loadLlmFolder("");
+  const path=$("#llm-model-directory").value.trim(),epoch=llmEditorEpoch,target=editorTarget();
+  const result=await loadLlmFolder(path);
+  if(result===false&&path&&editorCurrent(epoch,target)&&$("#llm-folder-dialog").open) await loadLlmFolder("");
 }
 function chooseLlmFolder(){
-  const path=$("#llm-folder-path").value.trim();
-  if(!path) return;
+  if(!folderLocationCurrent()) return;
+  const path=llmFolderLocation.listing.path;
+  if(!path||$("#llm-folder-path").value.trim()!==path) return;
+  if($("#llm-model-directory").value.trim()!==path){
+    $("#llm-model").value="";
+    $("#llm-mmproj").replaceChildren(llmOption("None"));
+    delete $("#llm-mmproj").dataset.savedPath;
+    availableModels=[];
+  }
   $("#llm-model-directory").value=path;
-  if(selectedModelPath&&$("#llm-model").value===selectedModelPath) $("#llm-model").value="";
   selectedModelPath="";
   $("#llm-folder-dialog").close();
   scanLocalModels();
@@ -2799,7 +2935,12 @@ function collectLlmServerForm(){
   const host=$("#llm-host").value.trim();
   if(!name||name.length>64) fail($("#llm-name"),"Enter a server name (1–64 characters).");
   if(remote&&!editorAgent(executionTarget)) fail($("#llm-execution-target"),"The selected agent must be approved, online and support operations.");
-  if(!executable) fail($("#llm-executable"),"Choose the llama-server executable path.");
+  if(editorUsesApprovedRuntime(executionTarget)&&
+     (llmRuntimeState?.target!==executionTarget||!llmRuntimeState.paths.includes(executable)))
+    fail($("#llm-runtime-select"),"Select an agent-approved runtime, or wait for runtime discovery to finish.");
+  if(!executable) fail($("#llm-executable"),editorUsesApprovedRuntime(executionTarget)
+    ?"Agent runtime is not ready. Refresh runtimes or configure llama-server locally on the agent."
+    :"Choose the llama-server executable path.");
   if(!modelPath) fail($("#llm-model"),"Enter a model file path or Hugging Face model identifier.");
   if(!remote&&source==="local"&&modelPath&&!/\.(gguf|bin)$/i.test(modelPath))
     fail($("#llm-model"),"Choose a local GGUF from the list or enter a local GGUF path.");
@@ -2897,6 +3038,7 @@ function switchLlmTarget(){
   llmFolderEpoch++;
   llmModelEpoch++;
   llmOptionEpoch++;
+  llmFolderLocation=null;
   $("#llm-folder-dialog").close();
   $("#llm-executable").value="";
   $("#llm-model").value="";
@@ -2912,6 +3054,8 @@ function switchLlmTarget(){
   llamaOptionCatalog=[];
   llamaOptionExecutable="";
   llamaOptionTarget="";
+  $("#llm-env-vars").replaceChildren();
+  prepareLlmHostRuntime();
   setLlmModelSource();
   text($("#llm-dialog-subtitle"),editorTarget()==="local"
     ?"The dashboard launches this process and supervises it locally."
@@ -2990,10 +3134,12 @@ function openLlmServerDialog(server=null){
   Object.entries(server?.env||{}).forEach(([key,value])=>addLlmPairRow($("#llm-env-vars"),key,String(value ?? ""),"env"));
   setLlmAdvanced(Object.keys(args).some(key=>!LLM_MANAGED_ARGS.has(key)||key in LLM_ADVANCED_FIELDS||key==="no-mmproj-offload"||key==="n-gpu-layers")||Object.keys(server?.env||{}).length>0);
   $("#llm-server-dialog").showModal();
+  prepareLlmHostRuntime();
   setLlmModelSource();
-  if(llamaOptionTarget!==editorTarget()||llamaOptionExecutable!==$("#llm-executable").value.trim()||!llamaOptionCatalog.length)
+  if(!editorUsesApprovedRuntime()&&
+     (llamaOptionTarget!==editorTarget()||llamaOptionExecutable!==$("#llm-executable").value.trim()||!llamaOptionCatalog.length))
     discoverLlmOptions();
-  else renderLlmOptionBrowser();
+  else if(llamaOptionTarget===editorTarget()) renderLlmOptionBrowser();
   $("#llm-name").focus();
 }
 async function submitLlmServerForm(event){
@@ -3334,6 +3480,8 @@ async function loadAgents(){
     text($("#agent-command-windows"),`py -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install -r agent\\requirements.txt\n.\\.venv\\Scripts\\python.exe agent\\client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name GPU-PC`);
     text($("#agent-command-linux"),`python3 -m venv .venv\n.venv/bin/python -m pip install -r agent/requirements.txt\n.venv/bin/python agent/client.py setup --host ${host} --port ${bind?.port||48761} --enrollment-token TOKEN_FROM_BELOW --name HomeVault`);
     refreshAgentTargets();
+    if($("#llm-server-dialog").open&&editorUsesApprovedRuntime()&&
+       llmRuntimeState?.target!==editorTarget()&&!llmRuntimeLoadingFor) prepareLlmHostRuntime();
     if(!$("#view-servers").classList.contains("hidden")&&
        !$("#llm-panel-managed").classList.contains("hidden")) renderManagedServers();
   }catch(error){if(token&&token===requestToken) text($("#agents-feedback"),error.message);}
@@ -3646,6 +3794,10 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#llm-folder-cancel").addEventListener("click",()=>$("#llm-folder-dialog").close());
   $("#llm-folder-use").addEventListener("click",chooseLlmFolder);
   $("#llm-folder-open").addEventListener("click",()=>loadLlmFolder($("#llm-folder-path").value.trim()));
+  $("#llm-folder-refresh").addEventListener("click",()=>loadLlmFolder($("#llm-folder-path").value.trim()));
+  $("#llm-folder-roots").addEventListener("click",()=>loadLlmFolder(""));
+  $("#llm-folder-filter").addEventListener("input",renderLlmFolders);
+  $("#llm-folder-path").addEventListener("input",invalidateLlmFolderSelection);
   $("#llm-folder-path").addEventListener("keydown",event=>{
     if(event.key==="Enter"){event.preventDefault();loadLlmFolder(event.currentTarget.value.trim());}
   });
@@ -3654,6 +3806,14 @@ document.addEventListener("DOMContentLoaded",async()=>{
   $("#llm-budget-slider").addEventListener("input",()=>updateLlmBudget(true));
   $("#llm-budget").addEventListener("input",()=>updateLlmBudget());
   $("#llm-discover-options")?.addEventListener("click",()=>discoverLlmOptions(true));
+  $("#llm-runtime-refresh").addEventListener("click",()=>prepareLlmHostRuntime(true));
+  $("#llm-runtime-select").addEventListener("change",()=>{
+    const path=$("#llm-runtime-select").value;
+    if(llmRuntimeState?.target!==editorTarget()||!llmRuntimeState.paths.includes(path)) return;
+    $("#llm-executable").value=path;
+    renderLlmRuntime({executables:llmRuntimeState.paths});
+    discoverLlmOptions();
+  });
   $("#llm-executable").addEventListener("input",()=>{
     llmOptionEpoch++;
     llamaOptionExecutable="";

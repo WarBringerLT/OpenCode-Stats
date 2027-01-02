@@ -34,6 +34,7 @@ jobs:
           node --check static/js/site.js
           node tests/test_charts.js
           node tests/test_agent_ui.js
+          node tests/test_llm_browser.js
 
   auto-merge-owner-pr:
     name: Auto-merge owner PR

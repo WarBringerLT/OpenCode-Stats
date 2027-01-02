@@ -315,6 +315,26 @@ revocation or client shutdown does not guarantee that running models stop.
 Server output may contain sensitive text; bounded results stay in main-server
 memory and are available only to the authenticated owner.
 
+The folder picker binds each listing to the editor generation, request sequence
+and execution target. A successful listing supplies the selectable path; the
+editable path field alone is never selection authority. Pending/failed requests
+invalidate the previous location and disable selection. Up is row zero: at an
+agent-approved root it returns to the virtual approved-root list, and at that
+virtual list (or a local filesystem root) it is disabled. Root shortcuts are
+outside the folder rows. Folder filtering is bounded to the returned listing,
+names/paths are text-only, and host changes close the picker and clear old model,
+projector and environment data. A newly selected folder clears model/projector
+choices belonging to the previous folder.
+
+Linux-agent executable UI uses existing `describe` results, not a new runtime
+operation. One approved executable is automatic; several require a selection
+from the reported list. Saved executables no longer reported as approved remain
+unavailable rather than silently changing. Discovery and form readiness are
+target/generation bound, with no local fallback. This is ordinary child-process
+management under the agent account, independent of whether that account runs
+inside an operator-created container. It neither manages Docker nor requests
+elevated privileges. Existing agent-local policy is still the execution authority.
+
 Agents exposes on-demand model snapshots and fixed owned-model lifecycle
 controls through that same operation API. It does not introduce a command proxy
 or bypass local policy. Each action submits once, requires confirmation, clears

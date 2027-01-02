@@ -40,6 +40,11 @@ PR. Checked implementation items are not claims of real-machine acceptance.
 - [x] Route resource discovery, folder/model browsing and executable inspection by host.
 - [x] Clear host-specific paths/catalog/results when switching target.
 - [x] Prevent stale asynchronous responses from changing the new target.
+- [x] Label storage by host, keep Up first, offer approved-root shortcuts/filtering,
+      and refuse selection during loading/failure or before a typed path is opened.
+- [x] Use reported approved Linux runtimes without a manual executable path;
+      auto-select one, require a deliberate choice for several, and never guess
+      or silently replace an unavailable saved runtime.
 - [x] Save/edit remote definitions through policy-restricted reconciliation.
 - [x] Show accurate Hosted on, connection state, pending and uncertain actions.
 - [x] Route start/stop/restart/disable/remove to the selected host only.
