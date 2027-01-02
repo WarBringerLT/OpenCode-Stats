@@ -28,3 +28,4 @@ dist/
 build/
 .opencode-update-stage-*/
 .opencode-update-backup-*/
+docs/.art-source/
