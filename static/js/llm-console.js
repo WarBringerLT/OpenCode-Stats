@@ -10,9 +10,14 @@ let sessionKey = null;
 let refreshTimer = null;
 let refreshing = false;
 let priorLines = [];
-let fontScale = 2;
 let remoteTarget = "";
 let remoteName = "";
+const DISPLAY_STORE_KEY = "stats.console-display";
+const FONT_SIZES = [50, 65, 80, 90, 100, 115, 130, 150];
+const DEFAULT_DISPLAY = {wrap: true, timestamps: true, autoScroll: true, font: 4};
+let display = {...DEFAULT_DISPLAY};
+let modalFont = 4;
+let modalOpener = null;
 
 function decodeUrlBytes(value){
   const padded=value.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-value.length%4)%4);
@@ -191,7 +196,7 @@ function renderLogs(logs){
   for(let index=common;index<logs.length;index++) fragment.append(makeLine(String(logs[index]),index));
   mount.append(fragment);
   priorLines=logs.map(String);
-  if(firstRender||nearBottom){
+  if(display.autoScroll&&(firstRender||nearBottom)){
     const toLatest=()=>{mount.scrollTop=mount.scrollHeight;};
     toLatest();
     window.requestAnimationFrame(toLatest);
@@ -203,8 +208,11 @@ async function refresh(){
   refreshing=true;
   try{
     const result=remoteTarget?await getRemoteSnapshot():await getLogs();
-    text($("#console-title"),result.name||remoteName||"Managed llama-server");
-    document.title=`OpenCode-Stats - Console - [${result.name||remoteName||"Managed llama-server"}]`;
+    const name=result.name||remoteName||"Managed llama-server";
+    text($("#console-title"),name);
+    text($("#console-model"),name);
+    $("#console-model").title=name;
+    document.title=`OpenCode-Stats - Console - [${name}]`;
     setStatus(result.status);
     const logs=Array.isArray(result.logs)?result.logs:[];
     renderLogs(logs);
@@ -220,10 +228,30 @@ async function refresh(){
   }finally{refreshing=false;}
 }
 
-function applyFontScale(){
+function loadDisplay(){
+  try{
+    const stored=JSON.parse(localStorage.getItem(DISPLAY_STORE_KEY)||"null");
+    if(!stored||typeof stored!=="object") return;
+    for(const key of ["wrap","timestamps","autoScroll"])
+      if(typeof stored[key]==="boolean") display[key]=stored[key];
+    if(Number.isInteger(stored.font)&&stored.font>=0&&stored.font<FONT_SIZES.length) display.font=stored.font;
+  }catch(_){/* Keep the defaults when storage is unavailable or the value is invalid. */}
+}
+
+function saveDisplay(){
+  try{localStorage.setItem(DISPLAY_STORE_KEY,JSON.stringify(display));}
+  catch(_){/* The settings still apply for this session. */}
+}
+
+function applyDisplay(){
   const mount=$("#console-lines");
-  mount.className=`console-lines console-font-${fontScale}${$("#console-wrap").checked?" console-wrap":""}`;
-  $("#console-font-label").textContent=`${[80,90,100,115,130,150][fontScale]}%`;
+  mount.className=`console-lines console-font-${display.font}${display.wrap?" console-wrap":""}${display.timestamps?"":" console-hide-times"}`;
+  text($("#console-font-label"),`${FONT_SIZES[display.font]}%`);
+}
+
+function setModalFont(step){
+  modalFont=Math.min(FONT_SIZES.length-1,Math.max(0,step));
+  text($("#console-font-label"),`${FONT_SIZES[modalFont]}%`);
 }
 
 function applyAppearance(){
@@ -236,17 +264,55 @@ function applyAppearance(){
   }catch(_){/* Keep the local dark/high-contrast defaults. */}
 }
 
+function openSettings(){
+  modalOpener=document.activeElement;
+  $("#console-setting-wrap").checked=display.wrap;
+  $("#console-setting-time").checked=display.timestamps;
+  $("#console-setting-scroll").checked=display.autoScroll;
+  setModalFont(display.font);
+  $("#console-settings-modal").hidden=false;
+  $("#console-setting-wrap").focus();
+}
+
+function closeSettings(){
+  $("#console-settings-modal").hidden=true;
+  if(modalOpener&&typeof modalOpener.focus==="function") modalOpener.focus();
+  modalOpener=null;
+}
+
+function saveSettings(){
+  display={
+    wrap:$("#console-setting-wrap").checked,
+    timestamps:$("#console-setting-time").checked,
+    autoScroll:$("#console-setting-scroll").checked,
+    font:modalFont,
+  };
+  saveDisplay();
+  applyDisplay();
+  closeSettings();
+}
+
 document.addEventListener("DOMContentLoaded",async()=>{
   applyAppearance();
-  $("#console-close").addEventListener("click",()=>window.close());
-  $("#console-wrap").addEventListener("change",applyFontScale);
-  $("#console-font-down").addEventListener("click",()=>{
-    fontScale=Math.max(0,fontScale-1);applyFontScale();
+  loadDisplay();
+  applyDisplay();
+  $("#console-settings").addEventListener("click",openSettings);
+  $("#console-settings-close").addEventListener("click",closeSettings);
+  $("#console-settings-save").addEventListener("click",saveSettings);
+  $(".console-modal-backdrop").addEventListener("click",closeSettings);
+  $("#console-font-down").addEventListener("click",()=>setModalFont(modalFont-1));
+  $("#console-font-up").addEventListener("click",()=>setModalFont(modalFont+1));
+  document.addEventListener("keydown",event=>{
+    const modal=$("#console-settings-modal");
+    if(modal.hidden) return;
+    if(event.key==="Escape"){event.preventDefault();closeSettings();return;}
+    if(event.key!=="Tab") return;
+    const focusable=[...modal.querySelectorAll("button,input")];
+    if(!focusable.length) return;
+    const first=focusable[0],last=focusable.at(-1);
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}
   });
-  $("#console-font-up").addEventListener("click",()=>{
-    fontScale=Math.min(5,fontScale+1);applyFontScale();
-  });
-  applyFontScale();
   if(!serverId){
     setNotice("No managed server was selected. Close this window and use Open Console on a server card.");
     return;

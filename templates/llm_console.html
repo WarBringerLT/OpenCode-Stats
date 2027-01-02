@@ -22,16 +22,13 @@
         <p class="console-eyebrow">READ-ONLY PROCESS OUTPUT</p>
         <h1 id="console-title">Connecting to server…</h1>
       </div>
-      <span id="console-status" class="console-status" data-state="loading">CONNECTING</span>
     </div>
-    <div class="console-toolbar" aria-label="Console display options">
-      <label class="console-wrap-control"><input id="console-wrap" type="checkbox" checked> Wrap lines</label>
-      <div class="console-font-control" role="group" aria-label="Console font size">
-        <button id="console-font-down" type="button" aria-label="Decrease font size">A−</button>
-        <span id="console-font-label" aria-live="polite">100%</span>
-        <button id="console-font-up" type="button" aria-label="Increase font size">A+</button>
-      </div>
-      <button id="console-close" class="console-close" type="button">Close window</button>
+    <div class="console-toolbar" aria-label="Console status and display options">
+      <span id="console-model" class="console-model">Managed llama-server</span>
+      <button id="console-settings" class="console-icon-button" type="button" aria-label="Console display settings" aria-haspopup="dialog" title="Console display settings">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
+      <span id="console-status" class="console-status" data-state="loading">CONNECTING</span>
     </div>
   </header>
   <main class="console-main">
@@ -40,12 +37,39 @@
       <span class="console-live"><i></i> LIVE · 1 SEC</span>
     </div>
     <div id="console-notice" class="console-notice" role="status"></div>
-    <section id="console-lines" class="console-lines console-font-2" tabindex="0"
+    <section id="console-lines" class="console-lines console-font-4" tabindex="0"
              aria-label="Read-only llama-server console output" aria-live="off"></section>
     <footer class="console-footer">
       <span>Read-only · newest 1,000 lines retained by the supervisor</span>
       <time id="console-updated">Not updated yet</time>
     </footer>
   </main>
+  <div id="console-settings-modal" class="console-modal" hidden>
+    <div class="console-modal-backdrop"></div>
+    <div class="console-modal-panel" role="dialog" aria-modal="true" aria-labelledby="console-settings-title">
+      <div class="console-modal-head">
+        <h2 id="console-settings-title">Console display settings</h2>
+        <button id="console-settings-close" class="console-icon-button" type="button" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="console-modal-body">
+        <label class="console-setting"><input id="console-setting-wrap" type="checkbox"> Word wrap</label>
+        <label class="console-setting"><input id="console-setting-time" type="checkbox"> Show timestamps</label>
+        <label class="console-setting"><input id="console-setting-scroll" type="checkbox"> Auto-scroll</label>
+        <div class="console-setting console-setting-font">
+          <span>Font size</span>
+          <div class="console-font-control" role="group" aria-label="Console font size">
+            <button id="console-font-down" type="button" aria-label="Decrease font size">A−</button>
+            <span id="console-font-label" aria-live="polite">100%</span>
+            <button id="console-font-up" type="button" aria-label="Increase font size">A+</button>
+          </div>
+        </div>
+      </div>
+      <div class="console-modal-foot">
+        <button id="console-settings-save" class="console-save" type="button">Save</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
