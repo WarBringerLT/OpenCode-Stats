@@ -1989,9 +1989,9 @@ const LLM_MANAGED_ARGS=new Set(["ctx-size","port","parallel","temp","top-k","top
 const LLM_ARG_NAME=/^[a-z][a-z0-9-]{0,63}$/;
 const LLM_ENV_NAME=/^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LLM_STATUS={
-  running:{label:"Running",cls:"running"},
+  running:{label:"Active, Idle",cls:"running"},
   processing:{label:"Processing",cls:"processing"},
-  standby:{label:"Standby",cls:"standby"},
+  standby:{label:"Active, Sleeping",cls:"standby"},
   standby_pending:{label:"Going to sleep",cls:"standby_pending"},
   starting:{label:"Starting",cls:"starting"},
   stopped:{label:"Stopped",cls:"stopped"},
@@ -2113,6 +2113,12 @@ function ctxStopLabel(value){
   if(value>=1048576) return "1024K";
   if(value>=1024) return (value/1024)+"K";
   return String(value);
+}
+function reasoningBudgetLabel(value){
+  const budget=Number(value);
+  if(value==null||value===""||!Number.isFinite(budget)) return "—";
+  if(budget===-1) return "Unlimited";
+  return `${Math.round(budget/1024)}K tokens`;
 }
 function managedStatus(server){
   if(typeof server==="object"&&server&&!managedIsLocal(server)){
@@ -2305,10 +2311,13 @@ function renderManagedCard(server){
     ["Reasoning",args["reasoning-effort"]??"—"],
     ["Parallel slots",args.parallel??"—"],
     ["Lazy tensors",lazyLabel],
-    ["Sleep idle",args["sleep-idle-seconds"]!=null?`${args["sleep-idle-seconds"]} sec`:"—"],
-    ["Context",`${ctxStopLabel(Number(args["ctx-size"])||0)} ctx`]
+    ["Sleep idle",args["sleep-idle-seconds"]!=null?`${args["sleep-idle-seconds"]} sec`:"—"]
   ];
   rows.forEach(([label,value])=>meta.append(make("dt","",label),make("dd","",value??"—")));
+  const contextValue=make("dd");
+  contextValue.append(document.createTextNode(`${ctxStopLabel(Number(args["ctx-size"])||0)} ctx · `));
+  contextValue.append(make("span","llm-meta-reasoning",`REASONING ${reasoningBudgetLabel(args["reasoning-budget"])}`));
+  meta.append(make("dt","","Context"),contextValue);
   card.append(meta);
   card.append(make("small","llm-hosted-on",managedHostedOn(server)));
   if(server.metrics?.enabled||["running","starting"].includes(server.status)){

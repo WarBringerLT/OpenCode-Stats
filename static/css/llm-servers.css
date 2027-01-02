@@ -133,6 +133,7 @@
 .llm-meta{display:grid;grid-template-columns:74px minmax(0,1fr);gap:2px 10px;margin:0;font-size:10.5px;line-height:1.45}
 .llm-meta dt{color:var(--faint);font-size:8.5px;font-weight:800;letter-spacing:1px;text-transform:uppercase;padding-top:2px}
 .llm-meta dd{margin:0;color:var(--text);overflow-wrap:anywhere}
+.llm-meta-reasoning{color:var(--muted)}
 .llm-pid{color:var(--faint);font-size:9px;letter-spacing:.6px}
 .llm-error{margin:0;color:#f06b70;font-size:10.5px;line-height:1.55;overflow-wrap:anywhere}
 [data-theme=light] .llm-error{color:#c93a44}
@@ -148,7 +149,7 @@
 .llm-btn-danger:hover:not(:disabled){border-color:#f06b70;background:rgba(240,107,112,.1);color:#f06b70}
 [data-theme=light] .llm-btn-danger,[data-theme=light] .llm-btn-danger:hover:not(:disabled){color:#c93a44}
 .llm-card-monitor{margin:4px -14px 0;padding:8px 14px;background:rgba(0,0,0,.16);border-top:1px solid var(--line)}
-.llm-monitor-link{border:0;background:none;padding:3px 0;color:var(--accent);font-size:10px;font-weight:750;text-decoration:underline;text-underline-offset:3px;text-align:left}
+.llm-monitor-link{border:0;background:none;padding:3px 0;width:100%;color:var(--accent);font-size:10px;font-weight:750;text-decoration:underline;text-underline-offset:3px;text-align:center}
 .llm-monitor-link:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 [data-theme=light] .llm-card-monitor{background:rgba(0,0,0,.045)}
 
