@@ -1,40 +1,33 @@
 # PROGRESS
 
 ## Status
-active — selected-host picker and approved Ubuntu runtime UI implemented and locally verified; preparing feature PR.
+active — Portainer/Docker agent setup tab implemented and locally verified; preparing feature PR.
 
 ## Goal
-- **Objective:** Make remote model setup unambiguous: browse the selected host's storage, choose its GGUFs, and select an approved Ubuntu runtime without entering an executable path.
-- **Verify:** Synthetic Linux/Windows host-routing, root/up navigation, failed/loading selection and stale-response tests; full Python/JS/compile checks; responsive three-theme browser checks and hosted CI.
-- **Scope:** Dashboard editor/browser only; preserve runtime/policy boundaries, existing user changes and other worktrees. No deployments, Docker control, privilege escalation, implicit installs or model transfers.
+- **Objective:** Add a "Linux (Portainer/Docker)" tab to the Connect-a-machine group box that shows the agent repository's `compose.yaml` verbatim in a code box, loaded on first click.
+- **Verify:** Proxy endpoint tests (session fail-closed, raw passthrough, size cap, 503), lazy-load/cache/retry UI tests, full Python/JS/compile checks, hosted CI.
+- **Scope:** Dashboard UI and a read-only GitHub proxy only. The agent repository is untouched; no Docker control or deployment from the dashboard.
 
 ## Decisions
-- Current `origin/master` (`67c4a60`) already contains remote editor/discovery and snapshot console PRs #77–#81. Verify/extend those sources rather than reconstructing old checkpoints.
-- The previous console task is merged in #81; its source/history remains intact. The older local continuation note was preserved in a named Git stash before branching.
-- Use `feat/host-aware-agent-editor` from current master.
-- User prefers ordinary agent-owned child processes: no Docker dependency or sudo for normal model operation. Existing approved binaries/GPU permissions remain local setup prerequisites.
-- Ubuntu editor uses agent-local `describe` executable approvals; one runtime is automatic, several use an approved-runtime selector, none/unavailable fail closed.
-- Folder browser is server/agent-side, not a native browser file picker. No NAS is required. Private-address outbound control can cross a VPN; do not silently enable public endpoints.
-- Up is the first folder row. Approved-root boundaries remain enforced by the agent; no arbitrary filesystem browsing or local fallback.
+- Branched from `origin/master` (`7e4399a`, PR #82 merged); the previous host-aware-editor note is closed as merged.
+- The agent repo already keeps `compose.yaml` at its root (user-confirmed); no duplicate `docker-compose.yml` is created there.
+- The browser never calls GitHub directly (CSP `connect-src 'self'`): authenticated `GET /api/agents/docker-compose` proxies the raw file server-side, the same pattern as `/api/changelog`.
+- The tab fetches once per page and caches; a failed load retries on the next click; compose text is inserted via `textContent` only.
 
 ## Key files / sources
-- `static/js/site.js`, `templates/index.html`, `static/css/llm-servers.css` — editor/runtime and folder browser.
-- `tests/test_agent_ui.js`, `tests/test_agents.py` — asynchronous UI and host routing coverage.
-- `agent_definitions.py`, `agent_sync.py`, `docs/agent-protocol.md` — existing routing boundary.
-- `docs/agent-roadmap.md` — broader acceptance checklist.
+- `app.py` — `AGENT_COMPOSE_URL`, `github_raw_text`, `/api/agents/docker-compose`.
+- `templates/index.html`, `static/js/site.js` — docker tab/panel and `loadAgentCompose()`.
+- `tests/test_app.py`, `tests/test_agent_ui.js` — proxy and lazy-load coverage.
+- `README.md`, `docs/architecture.md` — user guide and contract notes.
 
 ## Done (verified)
-- [x] Located current implementation and merged console checkpoint — git history through #81, selected-host discovery source and OS-agnostic remote validation.
-- [x] Inspected current agent master: approved process executables/model roots, separate container installer option and captured supervisor output already exist.
-- [x] Host-labelled browser, first-row Up, roots/filter controls and fail-closed selection — new `node tests/test_llm_browser.js` covers routing, stale/out-of-order responses, failed/loading/unopened paths and safe text.
-- [x] Ubuntu approved-runtime discovery and host-bound form readiness — automatic single runtime, deliberate multiple choice, missing/unavailable fail closed; no runtime or permission change.
-- [x] Verification — 227 Python tests, three JS suites, JS syntax, compileall and whitespace checks pass.
-- [x] Synthetic browser — 430px in dark/AMOLED/light and a 1100px frame: no horizontal overflow, footer controls visible, filter/root selection works, runtime path hidden, no console errors. Fixed clipped mobile footer; temporary fixtures removed.
+- [x] Server proxy — raw `compose.yaml` fetch with 64 KiB cap, 503 on GitHub trouble/oversize; 401 without a session.
+- [x] UI — third tab reuses the existing tablist/keyboard handling; panel links to the file on GitHub and explains `AGENT_SERVER`/`AGENT_ENROLLMENT_TOKEN`.
+- [x] Verification — 228 Python tests, three JS suites, JS syntax, compileall and whitespace checks pass.
 
 ## Failed / blocked (do not repeat)
-- Local checkout switch initially conflicted only with our old progress note; preserved it with a named stash, then branched successfully.
-- Real remote hardware/network/GPU acceptance is not yet verified; no host changes authorized here.
+- First JS test draft asserted call counts against mocks that did not record calls; fixed with a single mode-switching mock.
 
 ## Next
-1. Audit the source-only diff, commit/push this feature branch and open the PR; let owner CI control merge.
-2. Inspect hosted checks/merge, then record the checkpoint. Real machine/GPU/VPN acceptance remains separate.
+1. Audit the source-only diff, commit/push `feat/docker-compose-tab` and open the PR; let owner CI control merge.
+2. After merge, confirm the tab loads the live compose file from a running dashboard.

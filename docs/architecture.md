@@ -425,7 +425,10 @@ prereleases, caps bodies at 8 000 characters, and reports `has_more` from the
 raw batch size. The browser never calls GitHub itself — the site CSP keeps
 `connect-src 'self'` — and the client renders each body with the same
 release-notes parser the update dialog uses, loading further pages lazily as
-the scroll sentinel enters the viewport.
+the scroll sentinel enters the viewport. Likewise, authenticated
+`GET /api/agents/docker-compose` proxies the agent repository's public
+`compose.yaml` raw file (size-capped, 503 on failure) so the Portainer/Docker
+setup tab shows the current upstream stack definition verbatim as text.
 
 Settings persist the automatic update frequency (`never`, `12h`, or `24h`) and
 optional aggressive three-minute browser schedule in the encrypted config.

@@ -1222,6 +1222,47 @@ class DashboardTests(unittest.TestCase):
         with patch("app.build_opener", return_value=opener_for({"not": "a list"})):
             self.assertEqual(session.get("/api/changelog")[0], 503)
 
+    def test_agent_docker_compose_proxy_serves_raw_file_and_fails_closed(self):
+        seen_urls = []
+
+        class Response:
+            def __init__(self, data):
+                self.data = data
+                self.offset = 0
+            def __enter__(self):
+                return self
+            def __exit__(self, *_):
+                return False
+            def read(self, limit):
+                chunk = self.data[self.offset:self.offset + limit]
+                self.offset += len(chunk)
+                return chunk
+
+        def opener_for(data):
+            def open(_self, request, timeout):
+                seen_urls.append(request.full_url)
+                if isinstance(data, Exception):
+                    raise data
+                return Response(data)
+            return type("FakeOpener", (), {"open": open})()
+
+        compose = b"services:\n  opencode-stats-agent:\n    image: opencode-stats-agent:local\n"
+        session = self.setup()[0]
+        # Fail closed: the endpoint demands a session like every other /api route.
+        self.assertEqual(self.client.get("/api/agents/docker-compose").status_code, 401)
+        with patch("app.build_opener", return_value=opener_for(compose)):
+            status, result = session.get("/api/agents/docker-compose")
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["compose"], compose.decode())
+        self.assertEqual(seen_urls[-1],
+                         "https://raw.githubusercontent.com/WarBringerLT/OpenCode-Stats-agent/master/compose.yaml")
+        # Oversized content and GitHub trouble degrade to 503, never a crash.
+        with patch("app.build_opener", return_value=opener_for(b"x" * 70_000)):
+            self.assertEqual(session.get("/api/agents/docker-compose")[0], 503)
+        with patch("app.build_opener", return_value=opener_for(OSError("down"))):
+            status, result = session.get("/api/agents/docker-compose")
+        self.assertEqual((status, result["error"]), (503, "Compose file unavailable."))
+
     def test_update_apply_stages_release_from_successful_check_response(self):
         class Response:
             def __init__(self, value):

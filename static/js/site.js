@@ -3237,6 +3237,30 @@ const agentBusy=new Set();
 let agentUiEpoch=0;
 let agentLoading=false;
 let agentInvitationTimer=null;
+let agentComposeCache=null;
+let agentComposeLoading=false;
+// The Portainer/Docker tab shows the agent repository's compose.yaml verbatim.
+// It is fetched once per page through the dashboard's read-only GitHub proxy
+// (the browser never calls GitHub directly); a failed load retries on the next
+// tab click. Content is inserted as text only, never HTML.
+async function loadAgentCompose(){
+  if(agentComposeCache!==null||agentComposeLoading) return;
+  agentComposeLoading=true;
+  const status=$("#agent-compose-status");
+  const box=$("#agent-compose-box");
+  if(status) text(status,"Loading compose.yaml from the agent repository…");
+  if(box) box.hidden=true;
+  try{
+    const result=await api("/api/agents/docker-compose");
+    if(!token) return;
+    agentComposeCache=String(result?.compose??"");
+    text($("#agent-command-docker"),agentComposeCache);
+    if(status) text(status,"");
+    if(box) box.hidden=false;
+  }catch(error){
+    if(status) text(status,`Could not load compose.yaml (${error.message}). Open it on GitHub via the link above, or click the tab again to retry.`);
+  }finally{agentComposeLoading=false;}
+}
 function clearAgentInvitation(){
   clearTimeout(agentInvitationTimer);
   agentInvitationTimer=null;
@@ -3516,6 +3540,7 @@ function initAgents(){
       tab.tabIndex=active?0:-1;
       $("#agent-guide-"+tab.dataset.agentOs).hidden=!active;
     }
+    if(selected.dataset.agentOs==="docker") loadAgentCompose();
   };
   tabs.forEach((tab,index)=>{
     tab.addEventListener("click",()=>select(tab));

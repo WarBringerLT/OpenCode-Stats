@@ -60,6 +60,7 @@ REFRESH_MIN = 15
 REFRESH_MAX = 120
 GITHUB_REPO = "WarBringerLT/OpenCode-Stats"
 AGENT_REPOSITORY = "https://github.com/WarBringerLT/OpenCode-Stats-agent"
+AGENT_COMPOSE_URL = "https://raw.githubusercontent.com/WarBringerLT/OpenCode-Stats-agent/master/compose.yaml"
 # Per-session transport encryption: every login performs a fresh ECDH exchange;
 # the derived AES-256-GCM key lives only in server memory for that session.
 SESSION_KDF_SALT = b"opencode-stats-salt-v1"
@@ -92,6 +93,16 @@ def github_json(url: str):
     })
     with build_opener(ProxyHandler({})).open(req, timeout=8) as response:
         return json.loads(response.read(1_000_001))
+
+
+def github_raw_text(url: str, limit: int = 65_536) -> str:
+    """Fetch a small public raw file as text; only ever called with constants built in-app."""
+    req = Request(url, headers={"User-Agent": "OpenCode-Stats-update-check"})
+    with build_opener(ProxyHandler({})).open(req, timeout=8) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("File exceeds the size limit.")
+    return data.decode("utf-8")
 
 
 def windows_taskkill_available() -> bool:
@@ -509,6 +520,20 @@ def create_app(data_dir: str | Path | None = None, *, enable_monitor: bool = Tru
                             "remote_execution": True,
                             "agent_repository": AGENT_REPOSITORY,
                             "agent_releases_url": AGENT_REPOSITORY + "/releases/latest"})
+
+    @app.get("/api/agents/docker-compose")
+    def agents_docker_compose():
+        """Serve the agent repository's Portainer compose file for the setup guide.
+
+        The browser never calls GitHub directly (CSP connect-src 'self'); this is
+        the same trusted, read-only raw source the setup tab links to, proxied so
+        the guide always shows the current upstream stack definition.
+        """
+        try:
+            return jsonify({"compose": github_raw_text(AGENT_COMPOSE_URL)})
+        except (OSError, ValueError) as exc:
+            app.logger.info("Agent compose file unavailable: %s", exc)
+            return jsonify({"error": "Compose file unavailable."}), 503
 
     @app.post("/api/agents/invitations")
     def agents_invite():

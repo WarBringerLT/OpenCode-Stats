@@ -243,7 +243,7 @@ Stop the server first. Run `.\.venv\Scripts\python scripts\reset_owner.py` local
 
 The **Agents** sidebar page links to the independently released
 [OpenCode-Stats-agent](https://github.com/WarBringerLT/OpenCode-Stats-agent/releases/latest)
-and provides Windows/Ubuntu instructions, one-use invitations,
+and provides Windows/Ubuntu and Docker/Portainer instructions, one-use invitations,
 **Approve / Deny / Block**, revocation and live presence.
 Configured agents also support **Inspect resources**, **Refresh models**, and
 owned-model **Start / Stop / Restart / Disable / Remove definition** controls.
@@ -279,6 +279,10 @@ Open **Agents**, use **Get agent from GitHub**, choose its versioned source ZIP,
 and follow the platform tab. The package needs Python 3.10+; installation and
 local permissions are documented in the
 [agent repository](https://github.com/WarBringerLT/OpenCode-Stats-agent#readme).
+The **Linux (Portainer/Docker)** tab instead shows the agent repository's
+`compose.yaml` verbatim for Docker Compose or Portainer deployments; set
+`AGENT_SERVER` there to the dashboard listener URL and use
+`AGENT_ENROLLMENT_TOKEN` for the first enrollment.
 The dashboard displays a one-use enrollment token containing a fingerprint of
 its public CA. Pass it to the agent via `--enrollment-token`: the client
 downloads **only public CA material**, checks its fingerprint before sending

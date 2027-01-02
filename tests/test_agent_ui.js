@@ -240,6 +240,36 @@ async function main(){
   await run('agentModelAction(agent,server,"stop",button)');
   assert.equal(calls.length,1,"A stale agent snapshot cannot change a saved model on another host");
 
+  // The Portainer/Docker tab lazily loads the agent repository's compose file
+  // once per page, renders it as plain text, and retries after a failure.
+  run('token="synthetic-session";agentComposeCache=null;agentComposeLoading=false');
+  calls=[];
+  let composeMode="first";
+  context.mockApi=async url=>{
+    calls.push(url);
+    if(composeMode==="fail") throw Error("Synthetic outage");
+    return {compose:composeMode==="retry"?"volumes:\n  agent-state:":"services:\n  agent: local"};
+  };
+  await run("loadAgentCompose()");
+  assert.deepEqual(calls,["/api/agents/docker-compose"]);
+  assert.equal(getNode("#agent-command-docker").textContent,"services:\n  agent: local");
+  assert.equal(getNode("#agent-command-docker").innerHTML,undefined);
+  assert.equal(getNode("#agent-compose-box").hidden,false);
+  assert.equal(getNode("#agent-compose-status").textContent,"");
+  await run("loadAgentCompose()");
+  assert.equal(calls.length,1,"The compose file is fetched only once per page");
+  composeMode="fail";
+  run("agentComposeCache=null");
+  await run("loadAgentCompose()");
+  assert.equal(calls.length,2);
+  assert.match(getNode("#agent-compose-status").textContent,/Could not load compose\.yaml.*Synthetic outage/);
+  assert.equal(getNode("#agent-compose-box").hidden,true);
+  composeMode="retry";
+  await run("loadAgentCompose()");
+  assert.equal(calls.length,3,"A failed load retries on the next tab click");
+  assert.equal(getNode("#agent-command-docker").textContent,"volumes:\n  agent-state:");
+  assert.equal(getNode("#agent-compose-box").hidden,false);
+
   console.log("Agent operation and model-control UI tests passed");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
