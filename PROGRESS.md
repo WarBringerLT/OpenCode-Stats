@@ -1,42 +1,34 @@
 # PROGRESS
 
 ## Status
-complete — Managed LLM Console overhaul implemented and verified; committed locally on `feat/console-settings-modal` (not pushed). Awaiting orchestrator PR.
+complete — both Managed LLM UI tasks implemented in parallel worktrees, merged into `feat/managed-llm-ui-refresh`, fully verified, and pushed; PR against `master` with owner CI controlling the merge.
 
 ## Goal
-- **Objective:** Overhaul `/llm-console`: remove the Close-window button and toolbar wrap/font controls; add a gear-button overlay settings modal (word wrap, show timestamps, auto-scroll, font scale with 50% minimum, Save); pin the status tag right in the header on desktop and mobile; show the model name in the toolbar; guarantee the page never scrolls (only `#console-lines` scrolls); update the console assertion in `tests/test_app.py`.
-- **Verify:** `node --check static/js/llm-console.js`, `python -m unittest discover -s tests -v`, `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`, the three JS suites, `git diff --check`. — all done, see Done.
+- **Objective 1 (console):** Overhaul `/llm-console`: remove the Close-window button; pin the status tag right; replace the wrap checkbox + font controls with a gear-button overlay settings modal (Word Wrap, Show Timestamps, Auto-scroll, font size with 50% minimum, Save); show the model name in the toolbar; page never scrolls — only `#console-lines` scrolls.
+- **Objective 2 (cards):** Center "View Uptime & Response (ms)" in managed server cards; add `REASONING <budget>` rounded to 1K on the CONTEXT line; state badge `Active, Idle` when ready/idle and `Active, Sleeping` when asleep (PROCESSING unchanged).
+- **Verify:** `node --check` on both changed JS files, `python -m unittest discover -s tests -v`, `python -m compileall -q app.py analytics.py recovery.py run.py scripts tests`, the three JS suites, `git diff --check`. — all done, see Done.
 
 ## Decisions
-- Worktree `feat/console-settings-modal` off `origin/master` (`eb2d927`); stale enrollment-token progress rewritten for this task.
-- Status tag moved into the toolbar as the last item, so it is the rightmost header element on desktop (grid col 3) and mobile (row 1 col 2); `#console-status` id unchanged so `setStatus()` keeps working.
-- Display settings persist as one non-sensitive JSON key `stats.console-display` (`{wrap,timestamps,autoScroll,font}`); font is an index into `[50,65,80,90,100,115,130,150]`, default index 4 (100%). Loaded values are type-validated; invalid/absent storage falls back to defaults.
-- Modal edits are staged and only applied/persisted on Save; Escape, backdrop and the X button close without saving. Focus moves into the dialog on open, is trapped with Tab/Shift+Tab, and restores to the opener on close. `role="dialog"`, `aria-modal="true"`, `aria-labelledby`.
-- Timestamps toggle via a CSS class (`console-hide-times`) on the mount, not re-rendering; auto-scroll off disables every auto-scroll in `renderLogs()` including the first render.
-- Font scale extended downward: `console-font-0..7` = 6/8/10/11/12/14/16/18px (consistent with the old ~12px-per-100% ratio); template default class is now `console-font-4` (12px).
-- `tests/test_charts.js` executes `llm-console.js` in a VM with a minimal DOM mock and calls `renderLogs` directly — new state lives in top-level variables, no new DOM/localStorage access at load time, and auto-scroll defaults ON, so the VM harness needed no changes and still passes.
-- Viewport fit: desktop header grid `auto minmax(0,1fr) auto`, mobile grid `auto minmax(0,1fr)` (brand keeps content width; toolbar track shrinks so the model name ellipsizes instead of pushing the brand off-screen); `min-width:0` added to toolbar; model name capped at `min(38vw,420px)` with ellipsis; safe-area insets applied to header/main padding (`env(safe-area-inset-left/bottom)`, graceful when unsupported). Body keeps `100dvh; overflow:hidden`; only `#console-lines` scrolls.
-- Modal uses `var(--surface)/--line/--text/--accent` variables, so dark/AMOLED/light themes all work; panel is `min(340px,100%)` wide with `max-height:calc(100dvh - 32px)` (vh fallback) for small screens.
+- Orchestrated via two isolated worktrees off `origin/master` (`eb2d927`): `feat/console-settings-modal` (console) and `feat/managed-cards-tweaks` (cards); merged into integration branch `feat/managed-llm-ui-refresh` — disjoint file sets, clean merges.
+- Console: status tag moved into the toolbar as the last item (rightmost on desktop and mobile); `#console-status` id unchanged so `setStatus()` keeps working.
+- Console display settings persist as one non-sensitive JSON key `stats.console-display` (`{wrap,timestamps,autoScroll,font}`); font is an index into `[50,65,80,90,100,115,130,150]` (default 4 = 100%, minimum 50%); loaded values type-validated, defaults on invalid/absent storage.
+- Modal edits are staged and only applied/persisted on Save; Escape/backdrop/X discard. Focus moves in, is Tab-trapped, and restores to the opener; `role="dialog"`, `aria-modal="true"`, `aria-labelledby`. Timestamps toggle via a `console-hide-times` CSS class (no re-render); auto-scroll off disables all auto-scroll in `renderLogs()` including first render. Font classes `console-font-0..7` = 6/8/10/11/12/14/16/18px; template default `console-font-4`.
+- Console viewport fit: header grid `auto minmax(0,1fr) auto` (mobile `auto minmax(0,1fr)` so the model name ellipsizes instead of pushing the brand off-screen); `min-width:0` on toolbar; model name capped `min(38vw,420px)`; safe-area insets on header/main padding; body keeps `100dvh; overflow:hidden`.
+- Cards: `LLM_STATUS.running.label` → `Active, Idle`, `standby.label` → `Active, Sleeping`; `cls` values unchanged so badge colors apply; `processing` ("PROCESSING"), `standby_pending` ("Going to sleep") and the remote-agent branch untouched. `reasoningBudgetLabel()`: missing/non-numeric → `—`, `-1` → `Unlimited`, else `Math.round(budget/1024)` + `K tokens` (string args coerced). Context line renders `64K ctx · ` + muted `REASONING 16K tokens` span; effort row and Context formatting unchanged. Monitor link centered via `width:100%; text-align:center`.
+- `tests/test_app.py` console assertion updated (settings button/modal/model name present, `console-close` absent). No other tests asserted the changed labels/markup.
 
 ## Key files / sources
-- `templates/llm_console.html` — toolbar (model name + gear + pinned status), settings modal markup, inline SVG icons only.
-- `static/js/llm-console.js` — `loadDisplay/saveDisplay/applyDisplay/setModalFont`, modal open/close/save + focus handling, `renderLogs` auto-scroll gate, model-name sync in `refresh()`.
-- `static/css/llm-console.css` — toolbar/status/modal styles, font scale 0–7, `console-hide-times`, mobile grid fix, safe-area padding.
-- `tests/test_app.py` (~line 353) — now asserts `console-settings`, `console-settings-modal`, `console-model` present and `console-close` absent.
-- `tests/test_charts.js` (~line 377) — VM console harness, unchanged and passing.
+- `templates/llm_console.html`, `static/js/llm-console.js`, `static/css/llm-console.css` — console toolbar, settings modal, font scale, viewport fit.
+- `static/js/site.js` (`LLM_STATUS`, `reasoningBudgetLabel()`, `renderManagedCard()`), `static/css/llm-servers.css` — card labels, context line, centered monitor link.
+- `tests/test_app.py` (~line 353) — console markup assertion.
 
 ## Done (verified)
-- [x] Req 1: Close-window button removed (template, listener, `.console-close` CSS).
-- [x] Req 2: Status tag pinned right in the toolbar on desktop and mobile.
-- [x] Req 3: Settings gear button + overlay modal (word wrap, show timestamps, auto-scroll, font size A−/label/A+ with 50% minimum, Save); persisted in `stats.console-display`, restored on load; accessible dialog with focus move/trap/restore, Escape + backdrop close.
-- [x] Req 4: Model/server name in the toolbar (ellipsis, synced with `#console-title` from `result.name`/fallback in `refresh()`); heading block unchanged.
-- [x] Req 5: Viewport fit — page never scrolls; only `#console-lines` scrolls; mobile grid + `min-width:0` + safe-area insets; math checked at 360px (brand ~157px + toolbar track ~163px fits 332px content width) and desktop.
-- [x] Req 6: `tests/test_app.py` console assertion updated.
-- [x] Verification — `node --check static/js/llm-console.js` pass; `python -m unittest discover -s tests -v` 228 tests OK; `python -m compileall -q ...` pass; `node tests/test_charts.js`, `node tests/test_agent_ui.js`, `node tests/test_llm_browser.js` pass; `git diff --check` clean; diff limited to the five intended files (no `data/`, no VERSION bumps, `site.js` untouched).
+- [x] Console reqs 1–6 (close button removed, status pinned right, settings modal with Save + persistence + a11y, 50% font minimum, model name in toolbar, no page scroll, test updated).
+- [x] Card reqs 1–3 (centered monitor link, REASONING budget on the CONTEXT line with edge cases, `Active, Idle` / `Active, Sleeping` labels).
+- [x] Integration-branch verification — `node --check static/js/site.js` + `static/js/llm-console.js` pass; `python -m unittest discover -s tests` 228 tests OK; `python -m compileall -q ...` pass; `node tests/test_charts.js`, `node tests/test_agent_ui.js`, `node tests/test_llm_browser.js` pass; `git diff --check` clean; diff limited to the seven intended files (no `data/`, no VERSION/SUPERVISOR_VERSION bumps).
 
 ## Failed / blocked (do not repeat)
 - None. (Note: `tail` does not exist in this Windows shell — use `Select-Object -Last N`.)
 
 ## Next
-1. Orchestrator: audit the diff, push `feat/console-settings-modal` and open the PR; owner CI controls merge.
-2. Optional manual check in a browser at ~360px and desktop widths: settings modal in all three themes, auto-scroll off, timestamps off, 50% font.
+1. Confirm the PR merges via owner CI (auto-merge job); after merge, optionally spot-check the console at ~360px and desktop across the three themes (modal, auto-scroll off, timestamps off, 50% font) and a card's state badges on a running dashboard.
