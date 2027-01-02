@@ -350,7 +350,10 @@ class DashboardTests(unittest.TestCase):
         page = self.client.get(f"/llm-console?server={server_id}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"OpenCode-Stats - Console", page.data)
-        self.assertIn(b'id="console-wrap" type="checkbox" checked', page.data)
+        self.assertIn(b'id="console-settings"', page.data)
+        self.assertIn(b'id="console-settings-modal"', page.data)
+        self.assertIn(b'id="console-model"', page.data)
+        self.assertNotIn(b'id="console-close"', page.data)
 
     def test_llama_metrics_route_uses_compact_supervisor_snapshot_batch(self):
         session = self.setup()[0]
