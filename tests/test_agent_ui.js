@@ -157,6 +157,7 @@ async function main(){
     if(!nodes.has(id)) nodes.set(id,{
       value:"",open:true,disabled:false,dataset:{},children:[],classList:{remove(){},add(){},toggle(){},contains(){return false;}},
       replaceChildren(...children){this.children=children;},append(child){this.children.push(child);},
+      addEventListener(type,fn){if(type==="click") this.onclick=fn;},
       get options(){return this.children;},
     });
     return nodes.get(id);
@@ -269,6 +270,33 @@ async function main(){
   assert.equal(calls.length,3,"A failed load retries on the next tab click");
   assert.equal(getNode("#agent-command-docker").textContent,"volumes:\n  agent-state:");
   assert.equal(getNode("#agent-compose-box").hidden,false);
+
+  // Creating a one-use invitation fills the real token into both setup
+  // commands instead of a placeholder; clearing restores the placeholder.
+  context.clearTimeout=()=>{};
+  context.setTimeout=()=>0;
+  context.setInterval=()=>0;
+  context.document.querySelectorAll=()=>[];
+  run("initAgents()");
+  calls=[];
+  context.mockApi=async(url,options)=>{
+    calls.push({url,options});
+    return {enrollment_token:"os1.synthetic.one-use-token",expires_at:Math.floor(Date.now()/1000)+600};
+  };
+  run('token="synthetic-session";agentCommandHost="192.168.0.102";agentCommandPort=48761;agentInvitationToken=""');
+  await getNode("#agents-invite").onclick({currentTarget:getNode("#agents-invite")});
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/agents/invitations");
+  assert.equal(getNode("#agent-invitation-code").value,"os1.synthetic.one-use-token");
+  assert.equal(getNode("#agent-invitation").hidden,false);
+  assert.match(getNode("#agent-command-windows").textContent,/agent\\client\.py setup --host 192\.168\.0\.102 --port 48761 --enrollment-token os1\.synthetic\.one-use-token --name GPU-PC/);
+  assert.match(getNode("#agent-command-linux").textContent,/agent\/client\.py setup --host 192\.168\.0\.102 --port 48761 --enrollment-token os1\.synthetic\.one-use-token --name HomeVault/);
+  assert.match(getNode("#agent-invitation-expiry").textContent,/Filled into the commands above/);
+  run("clearAgentInvitation()");
+  assert.equal(run("agentInvitationToken"),"");
+  assert.equal(getNode("#agent-invitation").hidden,true);
+  assert.match(getNode("#agent-command-windows").textContent,/--enrollment-token TOKEN_FROM_BELOW --name GPU-PC/);
+  assert.match(getNode("#agent-command-linux").textContent,/--enrollment-token TOKEN_FROM_BELOW --name HomeVault/);
 
   console.log("Agent operation and model-control UI tests passed");
 }
